@@ -26,6 +26,7 @@ import {
   listStarredThreads,
   upsertStackOverride,
 } from './db/queries.js';
+import { searchLocalThreads } from './search/index.js';
 import type { SecretStore } from './secrets.js';
 import type { SyncManager } from './sync/manager.js';
 import type { OutboxActionService } from './sync/outbox.js';
@@ -258,6 +259,20 @@ export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDepen
     (_event, messageId: number, mode: 'reply' | 'reply-all' | 'forward') => {
       if (!deps.compose) return null;
       return deps.compose.getReplyContext(messageId, mode);
+    },
+  );
+
+  ipc.handle(IPC_CHANNELS.searchThreads, (_event, query: string, accountId?: string | null) => {
+    return searchLocalThreads(deps.db, query, { accountId });
+  });
+
+  ipc.handle(
+    IPC_CHANNELS.searchRemoteThreads,
+    async (_event, query: string, accountId?: string | null) => {
+      if (!deps.syncManager) {
+        return { results: searchLocalThreads(deps.db, query, { accountId }), fetchedRemote: 0 };
+      }
+      return deps.syncManager.searchRemote(query, accountId);
     },
   );
 

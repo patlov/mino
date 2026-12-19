@@ -47,6 +47,10 @@ export interface MailStoreState {
   selectedAccountId: string | null;
   activeView: ActiveView;
   searchQuery: string;
+  searchResults: ThreadListItem[];
+  searchLoading: boolean;
+  remoteSearchLoading: boolean;
+  remoteSearchStatus: string | null;
   stacksMeta: StackRow[];
   personalThreads: ThreadListItem[];
   stackGroups: StackGroupItem[];
@@ -77,6 +81,8 @@ export interface MailStoreState {
   selectAccount: (id: string | null) => Promise<void>;
   setActiveView: (view: ActiveView) => void;
   setSearchQuery: (query: string) => void;
+  runLocalSearch: (query?: string) => Promise<void>;
+  runRemoteSearch: () => Promise<void>;
   toggleStack: (key: string) => void;
   collapseStack: () => void;
   setFocusedRowKey: (key: string | null) => void;
@@ -115,11 +121,18 @@ function toStatusMap(statuses: SyncStatus[]): Record<string, SyncStatus> {
   return map;
 }
 
+let localSearchNonce = 0;
+let remoteSearchNonce = 0;
+
 export const useMailStore = create<MailStoreState>((set, get) => ({
   accounts: [],
   selectedAccountId: null,
   activeView: 'inbox',
   searchQuery: '',
+  searchResults: [],
+  searchLoading: false,
+  remoteSearchLoading: false,
+  remoteSearchStatus: null,
   stacksMeta: [],
   personalThreads: [],
   stackGroups: [],
@@ -220,6 +233,7 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
     if (activeView === 'starred') {
       for (const t of starredThreads) visibleIds.add(t.id);
     } else if (activeView === 'search') {
+      for (const t of get().searchResults) visibleIds.add(t.id);
       for (const t of inbox.personal) visibleIds.add(t.id);
       for (const g of inbox.stacks) {
         for (const t of g.threads) visibleIds.add(t.id);
@@ -278,6 +292,10 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
         }
       }
     }
+
+    if (get().activeView === 'search' && get().searchQuery.trim() && !get().remoteSearchLoading) {
+      void get().runLocalSearch();
+    }
   },
 
   refreshDrafts: async () => {
@@ -299,6 +317,9 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
       hoveredLinkUrl: '',
     });
     await get().refreshInbox();
+    if (get().searchQuery.trim()) {
+      void get().runLocalSearch();
+    }
   },
 
   setActiveView: (view) => {
@@ -306,7 +327,65 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
   },
 
   setSearchQuery: (query) => {
-    set({ searchQuery: query });
+    // Invalidate any in-flight remote search for the previous query and clear stale batch selections.
+    remoteSearchNonce += 1;
+    set({
+      searchQuery: query,
+      selectedThreadIds: [],
+      remoteSearchLoading: false,
+      remoteSearchStatus: null,
+    });
+    void get().runLocalSearch(query);
+  },
+
+  runLocalSearch: async (queryOverride) => {
+    const query = (queryOverride ?? get().searchQuery).trim();
+    const accountId = get().selectedAccountId;
+    const reqId = ++localSearchNonce;
+    if (!query) {
+      set({ searchResults: [], searchLoading: false, remoteSearchStatus: null });
+      return;
+    }
+    set({ searchLoading: true });
+    try {
+      const results = await window.mail.searchThreads(query, accountId);
+      if (reqId !== localSearchNonce) return;
+      set({ searchResults: results, searchLoading: false });
+    } catch {
+      if (reqId !== localSearchNonce) return;
+      set({ searchResults: [], searchLoading: false });
+    }
+  },
+
+  runRemoteSearch: async () => {
+    const query = get().searchQuery.trim();
+    const accountId = get().selectedAccountId;
+    if (!query) return;
+    const reqId = ++remoteSearchNonce;
+    set({ remoteSearchLoading: true, remoteSearchStatus: null });
+    try {
+      const res = await window.mail.searchRemoteThreads(query, accountId);
+      if (reqId !== remoteSearchNonce) return;
+      set({
+        searchResults: res.results,
+        remoteSearchLoading: false,
+        remoteSearchStatus: res.error
+          ? `Server search error: ${res.error}`
+          : res.fetchedRemote > 0
+            ? `Fetched ${res.fetchedRemote} message${res.fetchedRemote === 1 ? '' : 's'} from server`
+            : 'No additional older mail found on server',
+      });
+    } catch {
+      if (reqId !== remoteSearchNonce) return;
+      set({
+        remoteSearchLoading: false,
+        remoteSearchStatus: 'Could not reach server for older mail',
+      });
+    } finally {
+      if (reqId === remoteSearchNonce && get().remoteSearchLoading) {
+        set({ remoteSearchLoading: false });
+      }
+    }
   },
 
   toggleStack: (key) => {

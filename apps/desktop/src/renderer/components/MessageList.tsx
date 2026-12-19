@@ -35,6 +35,7 @@ export type DisplayRow =
 export interface BuildInboxDisplayRowsInput {
   activeView: ActiveView;
   searchQuery: string;
+  searchResults?: ThreadListItem[];
   personalThreads: ThreadListItem[];
   stackGroups: StackGroupItem[];
   starredThreads: ThreadListItem[];
@@ -63,6 +64,7 @@ export function getRowStack(row: DisplayRow): StackGroupItem | null {
 export function buildInboxDisplayRows({
   activeView,
   searchQuery,
+  searchResults,
   personalThreads,
   stackGroups,
   starredThreads,
@@ -90,43 +92,17 @@ export function buildInboxDisplayRows({
   }
 
   if (activeView === 'search') {
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim();
     if (q) {
-      const seen = new Set<number>();
-      const combined: ThreadListItem[] = [];
-      for (const thread of personalThreads) {
-        if (!seen.has(thread.id)) {
-          seen.add(thread.id);
-          combined.push(thread);
-        }
-      }
-      for (const group of stackGroups) {
-        for (const thread of group.threads) {
-          if (!seen.has(thread.id)) {
-            seen.add(thread.id);
-            combined.push(thread);
-          }
-        }
-      }
-      for (const thread of starredThreads) {
-        if (!seen.has(thread.id)) {
-          seen.add(thread.id);
-          combined.push(thread);
-        }
-      }
-      combined.sort((a, b) => b.lastDate - a.lastDate);
-
-      return combined
-        .filter((t) => matchesQuery(t, q))
-        .map((thread) => ({
-          key: `search:${thread.id}`,
-          kind: 'thread' as const,
-          thread,
-          bucketLabel:
-            thread.bucket !== 'personal'
-              ? (stackTitleByKey.get(thread.bucket) ?? thread.bucket)
-              : undefined,
-        }));
+      return (searchResults ?? []).map((thread) => ({
+        key: `search:${thread.id}`,
+        kind: 'thread' as const,
+        thread,
+        bucketLabel:
+          thread.bucket !== 'personal'
+            ? (stackTitleByKey.get(thread.bucket) ?? thread.bucket)
+            : undefined,
+      }));
     }
   }
 
@@ -247,20 +223,6 @@ function formatThreadSender(thread: ThreadListItem): string {
     }
   }
   return thread.fromName.trim() || thread.fromAddr || '(Unknown sender)';
-}
-
-function matchesQuery(thread: ThreadListItem, query: string): boolean {
-  if (
-    thread.subject.toLowerCase().includes(query) ||
-    thread.fromName.toLowerCase().includes(query) ||
-    thread.fromAddr.toLowerCase().includes(query) ||
-    thread.snippet.toLowerCase().includes(query)
-  ) {
-    return true;
-  }
-  return thread.participants.some(
-    (p) => p.name.toLowerCase().includes(query) || p.address.toLowerCase().includes(query),
-  );
 }
 
 function PaperclipIcon() {
@@ -574,6 +536,10 @@ export function MessageList() {
   const focusedRowKey = useMailStore((s) => s.focusedRowKey);
   const activeView = useMailStore((s) => s.activeView);
   const searchQuery = useMailStore((s) => s.searchQuery);
+  const searchResults = useMailStore((s) => s.searchResults);
+  const searchLoading = useMailStore((s) => s.searchLoading);
+  const remoteSearchLoading = useMailStore((s) => s.remoteSearchLoading);
+  const remoteSearchStatus = useMailStore((s) => s.remoteSearchStatus);
   const selectedThreadId = useMailStore((s) => s.selectedThreadId);
   const selectedThreadIds = useMailStore((s) => s.selectedThreadIds);
   const selectThread = useMailStore((s) => s.selectThread);
@@ -588,6 +554,7 @@ export function MessageList() {
   const archiveStack = useMailStore((s) => s.archiveStack);
   const markStackRead = useMailStore((s) => s.markStackRead);
   const setSearchQuery = useMailStore((s) => s.setSearchQuery);
+  const runRemoteSearch = useMailStore((s) => s.runRemoteSearch);
   const setShowAccountModal = useMailStore((s) => s.setShowAccountModal);
 
   const parentRef = useRef<HTMLDivElement>(null);
@@ -597,6 +564,7 @@ export function MessageList() {
       buildInboxDisplayRows({
         activeView,
         searchQuery,
+        searchResults,
         personalThreads,
         stackGroups,
         starredThreads,
@@ -606,6 +574,7 @@ export function MessageList() {
     [
       activeView,
       searchQuery,
+      searchResults,
       personalThreads,
       stackGroups,
       starredThreads,
@@ -632,13 +601,16 @@ export function MessageList() {
     for (const thread of starredThreads) {
       byId.set(thread.id, thread);
     }
+    for (const thread of searchResults) {
+      byId.set(thread.id, thread);
+    }
     const selectedThreads = selectedThreadIds
       .map((id) => byId.get(id))
       .filter((t): t is ThreadListItem => t !== undefined);
     const allStarred = selectedThreads.length > 0 && selectedThreads.every((t) => t.isStarred);
     const hasUnread = selectedThreads.some((t) => t.unreadCount > 0);
     return { allStarred, hasUnread };
-  }, [selectedThreadIds, personalThreads, stackGroups, starredThreads]);
+  }, [selectedThreadIds, personalThreads, stackGroups, starredThreads, searchResults]);
 
   const virtualizer = useVirtualizer({
     count: displayRows.length,
@@ -734,10 +706,61 @@ export function MessageList() {
             data-search-input="true"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search sender, subject, or preview…"
+            placeholder="Search all mail… (from:, to:, subject:, has:attachment, in:receipts)"
             aria-label="Search threads"
             className="h-8 w-full rounded-md border border-neutral-200 bg-neutral-50 px-2.5 text-[13px] text-neutral-900 placeholder:text-neutral-400 outline-none transition-colors focus:border-blue-500 focus:bg-white dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100 dark:placeholder:text-neutral-500 dark:focus:border-blue-500 dark:focus:bg-neutral-950"
           />
+          <div className="mt-1.5 flex flex-wrap items-center gap-1">
+            {(
+              [
+                'from:',
+                'to:',
+                'subject:',
+                'has:attachment',
+                'in:receipts',
+                'in:newsletters',
+              ] as const
+            ).map((op) => (
+              <button
+                key={op}
+                type="button"
+                onClick={() => {
+                  const base = searchQuery.trim();
+                  const next = base ? `${base} ${op}` : op;
+                  setSearchQuery(next);
+                  const input = document.querySelector<HTMLInputElement>(
+                    '[data-search-input="true"]',
+                  );
+                  input?.focus();
+                }}
+                className="rounded border border-neutral-200 bg-neutral-50 px-1.5 py-0.5 text-[10px] font-medium text-neutral-600 transition-colors hover:border-neutral-300 hover:bg-neutral-100 hover:text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-400 dark:hover:border-neutral-600 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+              >
+                {op}
+              </button>
+            ))}
+          </div>
+          {searchQuery.trim() && (
+            <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-neutral-500 dark:text-neutral-400">
+              <span>
+                {searchLoading
+                  ? 'Searching…'
+                  : `${searchResults.length} local match${searchResults.length === 1 ? '' : 'es'}`}
+              </span>
+              <button
+                type="button"
+                disabled={remoteSearchLoading}
+                onClick={() => void runRemoteSearch()}
+                className="font-medium text-blue-600 transition-colors hover:text-blue-700 disabled:opacity-50 dark:text-blue-400 dark:hover:text-blue-300"
+              >
+                {remoteSearchLoading ? 'Searching server…' : 'Search older mail on server'}
+              </button>
+            </div>
+          )}
+          {remoteSearchStatus && (
+            <p className="mt-1 text-[11px] text-neutral-500 dark:text-neutral-400">
+              {remoteSearchStatus}
+            </p>
+          )}
         </div>
       )}
 
@@ -764,14 +787,26 @@ export function MessageList() {
             {activeView === 'starred'
               ? 'No starred conversations'
               : activeView === 'search' && searchQuery.trim()
-                ? 'No matching conversations'
+                ? searchLoading
+                  ? 'Searching…'
+                  : 'No local matches'
                 : 'Your inbox is empty'}
           </p>
           <p className="mt-1 text-[13px] text-neutral-500 dark:text-neutral-400">
             {activeView === 'search' && searchQuery.trim()
-              ? 'Try a different sender, subject, or keyword.'
+              ? 'Try another keyword, operator, or search mail older than your local sync window.'
               : 'New mail will appear here automatically.'}
           </p>
+          {activeView === 'search' && searchQuery.trim() && !searchLoading && (
+            <button
+              type="button"
+              disabled={remoteSearchLoading}
+              onClick={() => void runRemoteSearch()}
+              className="mt-3 inline-flex h-8 items-center rounded-md border border-neutral-200 bg-white px-3 text-[12px] font-medium text-neutral-800 shadow-xs transition-colors hover:bg-neutral-50 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
+            >
+              {remoteSearchLoading ? 'Searching server…' : 'Search older mail on server'}
+            </button>
+          )}
         </div>
       ) : (
         <div ref={parentRef} className="flex-1 overflow-y-auto">

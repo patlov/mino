@@ -70,7 +70,7 @@ export interface SyncState {
 }
 
 export type Change =
-  | { type: 'upsert'; message: RawMessage }
+  | { type: 'upsert'; message: RawMessage; isNewArrival?: boolean }
   | { type: 'delete'; remoteId: string; folderRemoteId?: string }
   | { type: 'flags'; remoteId: string; isRead: boolean; isStarred: boolean; flags: string[] }
   | { type: 'folder_resync'; folderRemoteId: string; messages: RawMessage[] };
@@ -110,4 +110,5 @@ export interface MailProvider {
     opts?: { threadId?: string },
   ): Promise<{ remoteId: string; draftId?: string }>;
   deleteDraft?(remoteId: string): Promise<void>;
+  searchRemote?(query: string, opts?: { limit?: number }): Promise<RawMessage[]>;
 }

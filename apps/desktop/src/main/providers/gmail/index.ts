@@ -1,4 +1,5 @@
 import { simpleParser } from 'mailparser';
+import { buildGmailSearchQuery } from '../../search/index.js';
 import type {
   Change,
   EmailAddress,
@@ -374,7 +375,7 @@ export class GmailProvider implements MailProvider {
         all.push(...batch);
       });
       return {
-        changes: all.map((message) => ({ type: 'upsert', message })),
+        changes: [{ type: 'folder_resync', folderRemoteId: '*', messages: all }],
         state: next,
       };
     }
@@ -408,12 +409,14 @@ export class GmailProvider implements MailProvider {
       } while (pageToken);
 
       const upsertIds = new Set<string>();
+      const addedIds = new Set<string>();
       const deletedIds = new Set<string>();
 
       for (const rec of records) {
         for (const added of rec.messagesAdded ?? []) {
           deletedIds.delete(added.message.id);
           upsertIds.add(added.message.id);
+          addedIds.add(added.message.id);
         }
         for (const mod of rec.labelsAdded ?? []) {
           if (!deletedIds.has(mod.message.id)) {
@@ -427,6 +430,7 @@ export class GmailProvider implements MailProvider {
         }
         for (const del of rec.messagesDeleted ?? []) {
           upsertIds.delete(del.message.id);
+          addedIds.delete(del.message.id);
           deletedIds.add(del.message.id);
         }
       }
@@ -436,7 +440,11 @@ export class GmailProvider implements MailProvider {
       for (let i = 0; i < idsToFetch.length; i += this.batchSize) {
         const fetched = await this.fetchMetadataBatch(idsToFetch.slice(i, i + this.batchSize));
         for (const message of fetched) {
-          changes.push({ type: 'upsert', message });
+          changes.push({
+            type: 'upsert',
+            message,
+            isNewArrival: addedIds.has(message.remoteId),
+          });
         }
       }
       for (const remoteId of deletedIds) {
@@ -616,6 +624,31 @@ export class GmailProvider implements MailProvider {
       }
       throw err;
     }
+  }
+
+  async searchRemote(query: string, opts?: { limit?: number }): Promise<RawMessage[]> {
+    const gmailQuery = buildGmailSearchQuery(query);
+    if (!gmailQuery) return [];
+    const limit = Math.max(1, Math.min(100, opts?.limit ?? 50));
+    const params = new URLSearchParams({
+      q: gmailQuery,
+      maxResults: String(limit),
+    });
+    const hasAttachmentFilter = /\bhas:attachment\b/i.test(gmailQuery);
+    const [page, attPage] = await Promise.all([
+      this.requestJson<{ messages?: Array<{ id: string }> }>(`/messages?${params.toString()}`),
+      hasAttachmentFilter
+        ? Promise.resolve(null)
+        : this.requestJson<{ messages?: Array<{ id: string }> }>(
+            `/messages?${new URLSearchParams({ q: `${gmailQuery} has:attachment`, maxResults: String(limit) }).toString()}`,
+          ).catch(() => null),
+    ]);
+    const ids = (page.messages ?? []).map((m) => m.id).slice(0, limit);
+    if (ids.length === 0) return [];
+    const attachmentSet = hasAttachmentFilter
+      ? new Set(ids)
+      : new Set((attPage?.messages ?? []).map((m) => m.id));
+    return this.fetchMetadataBatch(ids, attachmentSet);
   }
 
   private rescheduleWatch(): void {

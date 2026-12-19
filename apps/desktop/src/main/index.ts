@@ -5,6 +5,7 @@ import { IPC_CHANNELS } from '../shared/ipc.js';
 import { ComposeService } from './compose/service.js';
 import { type MailDatabase, openDatabase } from './db/index.js';
 import { registerIpcHandlers } from './ipc.js';
+import { NotificationService } from './notifications.js';
 import { GmailProvider } from './providers/gmail/index.js';
 import { type OAuthTokens, runGmailOAuthLoopback } from './providers/gmail/oauth.js';
 import { autodiscoverImap } from './providers/imap/autodiscover.js';
@@ -163,6 +164,8 @@ app.whenReady().then(() => {
   db = openDatabase(dbPath);
   const secrets = createFileSecretStore(join(userData, 'secrets.json'), safeStorage);
 
+  const notifications = new NotificationService();
+
   syncManager = new SyncManager(
     db,
     (account) => {
@@ -212,6 +215,11 @@ app.whenReady().then(() => {
       onSyncStatusChanged: (status) => broadcast(IPC_CHANNELS.syncStatusChanged, status),
       onBeforeSync: async (accountId) => {
         await outboxService?.resetAndFlushAccount(accountId);
+      },
+      onNewMessages: (messageIds) => {
+        if (db) {
+          notifications.notifyForNewMessages(db, messageIds);
+        }
       },
     },
   );
