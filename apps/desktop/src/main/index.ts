@@ -77,6 +77,13 @@ function createMainWindow(): BrowserWindow {
     }
   });
 
+  win.webContents.on('will-frame-navigate', (event) => {
+    if (!isAllowedAppNavigation(event.url, devServerUrl)) {
+      event.preventDefault();
+      void openExternalSafely(event.url);
+    }
+  });
+
   win.webContents.on('update-target-url', (_event, url) => {
     if (!win.isDestroyed()) {
       win.webContents.send(IPC_CHANNELS.linkHoverChanged, url);

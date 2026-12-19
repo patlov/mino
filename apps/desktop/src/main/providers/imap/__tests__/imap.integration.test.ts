@@ -823,16 +823,19 @@ describe('ImapProvider integration (mock IMAP4rev1 server)', () => {
       expect(destroyed).toBe(1);
 
       // Wait for exponential backoff reconnect to establish a second IDLE session.
+      // Reconnecting also triggers onChange so mail missed during disconnect is synced.
       await waitFor(
         () =>
           (server?.idleConnectionsCount ?? 0) >= 2 &&
-          server?.hasActiveIdleSession('INBOX') === true,
+          server?.hasActiveIdleSession('INBOX') === true &&
+          changeCount >= 2,
       );
+      const countAfterReconnect = changeCount;
 
       // Push another message on the reconnected IDLE session -> onChange fires again.
       server.appendMessage('INBOX', { subject: 'Live Push 2' });
-      await waitFor(() => changeCount >= 2);
-      expect(changeCount).toBe(2);
+      await waitFor(() => changeCount > countAfterReconnect);
+      expect(changeCount).toBe(countAfterReconnect + 1);
     } finally {
       unsubscribe();
     }

@@ -546,8 +546,8 @@ function postProcessDomTree(
     styleEl.textContent = css;
   }
 
-  // Process links: target, rel, title, deceptive link warnings.
-  const anchors = Array.from(container.querySelectorAll('a'));
+  // Process links (<a href> and image-map <area href>): target, rel, title, deceptive link warnings.
+  const anchors = Array.from(container.querySelectorAll('a, area'));
   const doc = container.ownerDocument;
   for (const anchor of anchors) {
     const href = (anchor.getAttribute('href') ?? '').trim();

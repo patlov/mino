@@ -34,7 +34,9 @@ export class SyncManager {
   private readonly watchers = new Map<string, Unsubscribe>();
   private readonly statuses = new Map<string, SyncStatus>();
   private readonly inFlightSync = new Set<string>();
+  private readonly pendingResync = new Set<string>();
   private readonly inFlightPrefetch = new Set<string>();
+  private readonly inFlightBodyFetch = new Map<number, Promise<MessageDetail | null>>();
   private readonly cidCache = new Map<number, Record<string, string>>();
   private readonly sinceDays: number;
 
@@ -112,6 +114,7 @@ export class SyncManager {
 
   async syncAccount(accountId: string): Promise<void> {
     if (this.inFlightSync.has(accountId)) {
+      this.pendingResync.add(accountId);
       return;
     }
     const account = getAccount(this.db, accountId);
@@ -203,10 +206,26 @@ export class SyncManager {
       });
     } finally {
       this.inFlightSync.delete(accountId);
+      if (this.pendingResync.delete(accountId) && this.providers.has(accountId)) {
+        void this.syncAccount(accountId);
+      }
     }
   }
 
   async getMessageDetail(messageId: number): Promise<MessageDetail | null> {
+    const existing = this.inFlightBodyFetch.get(messageId);
+    if (existing) {
+      return existing;
+    }
+
+    const promise = this.loadMessageDetail(messageId).finally(() => {
+      this.inFlightBodyFetch.delete(messageId);
+    });
+    this.inFlightBodyFetch.set(messageId, promise);
+    return promise;
+  }
+
+  private async loadMessageDetail(messageId: number): Promise<MessageDetail | null> {
     let row = getMessageRow(this.db, messageId);
     if (!row) {
       return null;
@@ -220,7 +239,19 @@ export class SyncManager {
       if (provider) {
         await provider.connect();
         const parsed = await provider.fetchBody(row.remote_id);
-        saveMessageBody(this.db, messageId, parsed);
+        const localPathsByPartId: Record<string, string> = {};
+        for (const att of parsed.attachments) {
+          if (att.contentId && att.content) {
+            localPathsByPartId[att.partId] = writeAttachmentToCache(
+              this.attachmentCacheRoot,
+              row.account_id,
+              messageId,
+              `${att.partId}-${att.filename}`,
+              att.content,
+            );
+          }
+        }
+        saveMessageBody(this.db, messageId, parsed, localPathsByPartId);
         cidMap = parsed.cidMap;
         this.cidCache.set(messageId, cidMap);
         row = getMessageRow(this.db, messageId) ?? row;

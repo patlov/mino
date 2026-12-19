@@ -1,5 +1,37 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, extname, join } from 'node:path';
+
+const EXECUTABLE_EXTENSIONS = new Set([
+  '.app',
+  '.applescript',
+  '.bash',
+  '.bat',
+  '.cjs',
+  '.cmd',
+  '.com',
+  '.command',
+  '.dmg',
+  '.exe',
+  '.jar',
+  '.js',
+  '.jse',
+  '.mjs',
+  '.msi',
+  '.pkg',
+  '.ps1',
+  '.scpt',
+  '.scr',
+  '.sh',
+  '.terminal',
+  '.vbs',
+  '.workflow',
+  '.zsh',
+]);
+
+export function isExecutableAttachment(filename: string): boolean {
+  const ext = extname(sanitizeFilename(filename)).toLowerCase();
+  return EXECUTABLE_EXTENSIONS.has(ext);
+}
 
 export function sanitizeFilename(rawName: string): string {
   const base = basename(rawName.replace(/\\/g, '/'));

@@ -8,6 +8,7 @@ import {
   type ImapAccountInput,
   IPC_CHANNELS,
 } from '../shared/ipc.js';
+import { isExecutableAttachment } from './attachments.js';
 import type { MailDatabase } from './db/index.js';
 import {
   deleteAccount,
@@ -139,6 +140,12 @@ export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDepen
     }
     try {
       const cached = await deps.syncManager.ensureAttachmentCached(attachmentId);
+      if (isExecutableAttachment(cached.filename)) {
+        return {
+          ok: false,
+          error: 'Executable or script attachments cannot be opened directly; use Save instead.',
+        };
+      }
       const errMsg = await deps.openPath(cached.path);
       return errMsg ? { ok: false, error: errMsg } : { ok: true };
     } catch (err) {

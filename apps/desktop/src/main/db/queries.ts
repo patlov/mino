@@ -431,8 +431,14 @@ export function updateAttachmentLocalPath(
   db.prepare('UPDATE attachments SET local_path = ? WHERE id = ?').run(localPath, attachmentId);
 }
 
-export function saveMessageBody(db: MailDatabase, messageId: number, parsed: ParsedBody): void {
+export function saveMessageBody(
+  db: MailDatabase,
+  messageId: number,
+  parsed: ParsedBody,
+  localPathsByPartId: Record<string, string> = {},
+): void {
   const snippet = (parsed.bodyText ?? '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  const storedBodyText = parsed.bodyText ?? (parsed.bodyHtml === null ? '' : null);
 
   const tx = db.transaction(() => {
     db.prepare(`
@@ -443,7 +449,7 @@ export function saveMessageBody(db: MailDatabase, messageId: number, parsed: Par
           snippet = CASE WHEN snippet = '' AND ? != '' THEN ? ELSE snippet END
       WHERE id = ?
     `).run(
-      parsed.bodyText,
+      storedBodyText,
       parsed.bodyHtml,
       parsed.attachments.length > 0 ? 1 : 0,
       snippet,
@@ -454,10 +460,18 @@ export function saveMessageBody(db: MailDatabase, messageId: number, parsed: Par
     db.prepare('DELETE FROM attachments WHERE message_id = ?').run(messageId);
     const insertAtt = db.prepare(`
       INSERT INTO attachments (message_id, filename, mime, size, content_id, part_id, local_path)
-      VALUES (?, ?, ?, ?, ?, ?, NULL)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
     `);
     for (const att of parsed.attachments) {
-      insertAtt.run(messageId, att.filename, att.mime, att.size, att.contentId, att.partId);
+      insertAtt.run(
+        messageId,
+        att.filename,
+        att.mime,
+        att.size,
+        att.contentId,
+        att.partId,
+        localPathsByPartId[att.partId] ?? null,
+      );
     }
   });
   tx();

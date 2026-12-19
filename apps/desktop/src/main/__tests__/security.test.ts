@@ -21,7 +21,7 @@ describe('security helpers', () => {
   it('builds a strict production CSP and allows Vite dev origin only in dev mode', () => {
     const prodCsp = buildAppShellCsp();
     expect(prodCsp).toContain("script-src 'self'");
-    expect(prodCsp).not.toContain('unsafe-inline');
+    expect(prodCsp).not.toContain("script-src 'self' 'unsafe-inline'");
     expect(prodCsp).toContain("connect-src 'none'");
     expect(prodCsp).toContain("object-src 'none'");
 

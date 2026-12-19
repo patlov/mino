@@ -766,6 +766,7 @@ export class ImapProvider implements MailProvider {
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let idleClient: ImapFlow | null = null;
     let attempt = 0;
+    let hasConnectedOnce = false;
 
     const clearReconnectTimer = () => {
       if (reconnectTimer !== null) {
@@ -814,6 +815,8 @@ export class ImapProvider implements MailProvider {
         }
 
         // Connected and selected INBOX successfully: reset exponential backoff.
+        const shouldResyncAfterReconnect = hasConnectedOnce || attempt > 0;
+        hasConnectedOnce = true;
         attempt = 0;
 
         const handleChange = () => {
@@ -825,6 +828,10 @@ export class ImapProvider implements MailProvider {
         client.on('exists', handleChange);
         client.on('expunge', handleChange);
         client.on('flags', handleChange);
+
+        if (shouldResyncAfterReconnect) {
+          handleChange();
+        }
 
         while (!stopped && client.usable) {
           const idleResult = await client.idle();

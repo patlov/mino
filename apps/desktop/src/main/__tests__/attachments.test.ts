@@ -2,9 +2,21 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { sanitizeFilename, writeAttachmentToCache } from '../attachments.js';
+import {
+  isExecutableAttachment,
+  sanitizeFilename,
+  writeAttachmentToCache,
+} from '../attachments.js';
 
 describe('attachment sanitization and cache', () => {
+  it('blocks executable and script extensions from one-click open', () => {
+    expect(isExecutableAttachment('setup.exe')).toBe(true);
+    expect(isExecutableAttachment('run.command')).toBe(true);
+    expect(isExecutableAttachment('install.SH')).toBe(true);
+    expect(isExecutableAttachment('payload.js')).toBe(true);
+    expect(isExecutableAttachment('report.pdf')).toBe(false);
+    expect(isExecutableAttachment('photo.png')).toBe(false);
+  });
   it('strips path traversal, control chars, and invalid filename characters', () => {
     expect(sanitizeFilename('../../etc/passwd')).toBe('passwd');
     expect(sanitizeFilename('..\\..\\windows\\system.ini')).toBe('system.ini');
