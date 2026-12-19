@@ -1,108 +1,56 @@
-import { useEffect, useState } from 'react';
-import type { HealthResponse, StackRow } from '../shared/ipc.js';
-
-interface BootState {
-  health: HealthResponse | null;
-  stacks: StackRow[];
-  error: string | null;
-}
+import { useEffect } from 'react';
+import { AccountSetupModal } from './components/AccountSetupModal.js';
+import { MessageList } from './components/MessageList.js';
+import { ReaderPane } from './components/ReaderPane.js';
+import { TopBar } from './components/TopBar.js';
+import { useMailStore } from './store.js';
 
 export function App() {
-  const [state, setState] = useState<BootState>({
-    health: null,
-    stacks: [],
-    error: null,
-  });
+  const bootstrap = useMailStore((s) => s.bootstrap);
+  const refreshMessages = useMailStore((s) => s.refreshMessages);
+  const updateSyncStatus = useMailStore((s) => s.updateSyncStatus);
+  const setHoveredLinkUrl = useMailStore((s) => s.setHoveredLinkUrl);
+  const bootError = useMailStore((s) => s.bootError);
 
   useEffect(() => {
-    let cancelled = false;
+    void bootstrap();
 
-    async function load() {
-      try {
-        const [health, stacks] = await Promise.all([
-          window.mail.getHealth(),
-          window.mail.listStacks(),
-        ]);
-        if (!cancelled) {
-          setState({ health, stacks, error: null });
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setState({
-            health: null,
-            stacks: [],
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      }
-    }
+    const unsubThreads = window.mail.onThreadsChanged(() => {
+      void refreshMessages();
+    });
+    const unsubSyncStatus = window.mail.onSyncStatusChanged((status) => {
+      updateSyncStatus(status);
+    });
+    const unsubLinkHover = window.mail.onLinkHoverChanged((url) => {
+      setHoveredLinkUrl(url);
+    });
 
-    void load();
     return () => {
-      cancelled = true;
+      unsubThreads();
+      unsubSyncStatus();
+      unsubLinkHover();
     };
-  }, []);
+  }, [bootstrap, refreshMessages, updateSyncStatus, setHoveredLinkUrl]);
 
   return (
-    <div className="flex h-screen flex-col select-none">
-      <header className="flex h-11 shrink-0 items-center justify-between border-b border-neutral-200 px-4 dark:border-neutral-800">
-        <div className="flex items-center gap-4 text-[13px] font-medium">
-          <span className="text-neutral-900 dark:text-neutral-100">Inbox</span>
-          <span className="text-neutral-400 dark:text-neutral-500">Starred</span>
-          <span className="text-neutral-400 dark:text-neutral-500">Search</span>
-        </div>
-        <div className="flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400">
-          <span
-            className={`inline-block h-2 w-2 rounded-full ${
-              state.error
-                ? 'bg-red-500'
-                : state.health
-                  ? 'bg-emerald-500'
-                  : 'bg-neutral-300 dark:bg-neutral-700'
-            }`}
-          />
-          <span>
-            {state.error
-              ? 'Database error'
-              : state.health
-                ? `SQLite ${state.health.sqliteVersion} · Schema v${state.health.schemaVersion}`
-                : 'Starting…'}
-          </span>
-        </div>
-      </header>
+    <div className="flex h-screen flex-col overflow-hidden bg-white text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
+      <TopBar />
 
-      <main className="flex flex-1 items-center justify-center p-8">
-        <div className="w-full max-w-sm space-y-4 text-center">
-          <h1 className="text-base font-medium tracking-tight text-neutral-900 dark:text-neutral-100">
-            Stack Mail
-          </h1>
-          {state.error ? (
-            <p className="text-xs text-red-600 dark:text-red-400">{state.error}</p>
-          ) : (
-            <p className="text-[13px] text-neutral-500 dark:text-neutral-400">
-              Your inbox is empty. No accounts connected yet.
-            </p>
-          )}
-          {state.stacks.length > 0 && (
-            <div className="pt-2 text-left">
-              <div className="mb-1.5 text-[11px] font-medium tracking-wide text-neutral-400 uppercase dark:text-neutral-500">
-                Default stacks ({state.stacks.length})
-              </div>
-              <ul className="divide-y divide-neutral-100 rounded-lg border border-neutral-200 dark:divide-neutral-800/80 dark:border-neutral-800">
-                {state.stacks.map((stack) => (
-                  <li
-                    key={stack.key}
-                    className="flex items-center justify-between px-3 py-1.5 text-[13px]"
-                  >
-                    <span className="text-neutral-800 dark:text-neutral-200">{stack.title}</span>
-                    <span className="text-xs text-neutral-400 dark:text-neutral-500">0</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+      {bootError && (
+        <div
+          role="alert"
+          className="shrink-0 border-b border-red-200 bg-red-50 px-4 py-1.5 text-[12px] text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+        >
+          {bootError}
         </div>
+      )}
+
+      <main className="flex min-h-0 flex-1 overflow-hidden">
+        <MessageList />
+        <ReaderPane />
       </main>
+
+      <AccountSetupModal />
     </div>
   );
 }

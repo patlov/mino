@@ -29,3 +29,15 @@
 - **Decision:** Use `better-sqlite3@13.2.0` without `@electron/rebuild`.
 - **Why:** `better-sqlite3` v13 targets Node-API (`node-addon-api`) with prebuilt binaries that load cleanly in both system Node (Vitest) and Electron's embedded Node runtime without ABI rebuilds.
 - **Alternatives:** Pinning `better-sqlite3` v11/v12 and running `@electron/rebuild` on every switch between Electron and Vitest.
+
+## 2026-12-19 — Sandboxed reader iframe with `sandbox="allow-popups"` and main-process link interception
+
+- **Decision:** Render DOMPurify-sanitized email HTML in `<iframe sandbox="allow-popups">` (no `allow-scripts`, no `allow-same-origin`) with a strict inline CSP (`default-src 'none'; style-src 'unsafe-inline'; img-src data: cid:`), routing link clicks through Electron's `setWindowOpenHandler` and link hover through `update-target-url`.
+- **Why:** Keeps email HTML scriptless and opaque-origin while still allowing clicked links to pass through `openExternalSafely` (opening `https:` in the default browser and confirming non-`https:`) and showing real hover targets natively.
+- **Alternatives:** Completely empty `sandbox=""` (breaks clicking links in HTML mail) or `allow-scripts` with a postMessage bridge (increases attack surface).
+
+## 2026-12-19 — In-process RFC-compliant TCP IMAP4rev1 mock server for CI integration tests
+
+- **Decision:** Test `ImapProvider` against a real `node:net` IMAP4rev1 + `IDLE` + `UIDPLUS` server in Vitest instead of requiring Docker GreenMail/Dovecot in every CI run.
+- **Why:** Exercises real `imapflow` TCP wire traffic (batched metadata fetch, incremental sync, `UIDVALIDITY` change resync, `IDLE` push, socket drop reconnect, MIME parsing) deterministically in under 3 seconds in orbs and GitHub Actions without container startup overhead.
+- **Alternatives:** Docker GreenMail or Dovecot sidecar (slower startup and unavailable inside containerless sandboxes).

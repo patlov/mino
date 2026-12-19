@@ -1,0 +1,351 @@
+import { existsSync, readFileSync } from 'node:fs';
+import type { MessageDetail, SyncStatus } from '../../shared/ipc.js';
+import { writeAttachmentToCache } from '../attachments.js';
+import type { MailDatabase } from '../db/index.js';
+import {
+  clearFolderMessages,
+  deleteMessageByRemoteId,
+  getAccount,
+  getAttachmentWithMessage,
+  getMessageRow,
+  getUnfetchedTopInboxMessageIds,
+  listAccounts,
+  listMessageAttachments,
+  type StoredAccount,
+  saveMessageBody,
+  toMessageDetail,
+  updateAccountSyncState,
+  updateAttachmentLocalPath,
+  updateMessageFlagsByRemoteId,
+  upsertFolders,
+  upsertMessagesBatch,
+} from '../db/queries.js';
+import type { MailProvider, Unsubscribe } from '../providers/types.js';
+
+export type ProviderFactory = (account: StoredAccount) => MailProvider | null;
+
+export interface SyncManagerEvents {
+  onThreadsChanged?: (accountId: string) => void;
+  onSyncStatusChanged?: (status: SyncStatus) => void;
+}
+
+export class SyncManager {
+  private readonly providers = new Map<string, MailProvider>();
+  private readonly watchers = new Map<string, Unsubscribe>();
+  private readonly statuses = new Map<string, SyncStatus>();
+  private readonly inFlightSync = new Set<string>();
+  private readonly pendingResync = new Set<string>();
+  private readonly inFlightPrefetch = new Set<string>();
+  private readonly inFlightBodyFetch = new Map<number, Promise<MessageDetail | null>>();
+  private readonly cidCache = new Map<number, Record<string, string>>();
+  private readonly sinceDays: number;
+
+  constructor(
+    private readonly db: MailDatabase,
+    private readonly createProvider: ProviderFactory,
+    private readonly attachmentCacheRoot: string,
+    private readonly events: SyncManagerEvents = {},
+    opts: { sinceDays?: number } = {},
+  ) {
+    this.sinceDays = opts.sinceDays ?? 90;
+  }
+
+  startAll(): void {
+    for (const account of listAccounts(this.db)) {
+      void this.startAccount(account.id);
+    }
+  }
+
+  async startAccount(accountId: string): Promise<void> {
+    const account = getAccount(this.db, accountId);
+    if (!account) {
+      return;
+    }
+    const provider = this.getOrCreateProvider(account);
+    if (!provider) {
+      return;
+    }
+
+    await this.syncAccount(accountId);
+
+    if (!this.watchers.has(accountId)) {
+      const unsubscribe = provider.watch(() => {
+        void this.syncAccount(accountId);
+      });
+      this.watchers.set(accountId, unsubscribe);
+    }
+  }
+
+  async stopAccount(accountId: string): Promise<void> {
+    const unsub = this.watchers.get(accountId);
+    if (unsub) {
+      unsub();
+      this.watchers.delete(accountId);
+    }
+    const provider = this.providers.get(accountId);
+    if (provider) {
+      this.providers.delete(accountId);
+      try {
+        await provider.disconnect();
+      } catch {
+        // Ignore teardown errors on already-closed connections.
+      }
+    }
+    this.statuses.delete(accountId);
+  }
+
+  async stopAll(): Promise<void> {
+    const ids = [...new Set([...this.providers.keys(), ...this.watchers.keys()])];
+    await Promise.all(ids.map((id) => this.stopAccount(id)));
+  }
+
+  getStatuses(): SyncStatus[] {
+    return listAccounts(this.db).map(
+      (acc) =>
+        this.statuses.get(acc.id) ?? {
+          accountId: acc.id,
+          state: 'idle',
+          lastSyncedAt: null,
+          error: null,
+          syncedCount: 0,
+        },
+    );
+  }
+
+  async syncAccount(accountId: string): Promise<void> {
+    if (this.inFlightSync.has(accountId)) {
+      this.pendingResync.add(accountId);
+      return;
+    }
+    const account = getAccount(this.db, accountId);
+    if (!account) {
+      return;
+    }
+    const provider = this.getOrCreateProvider(account);
+    if (!provider) {
+      return;
+    }
+
+    this.inFlightSync.add(accountId);
+    const prev = this.statuses.get(accountId);
+    this.setStatus({
+      accountId,
+      state: 'syncing',
+      lastSyncedAt: prev?.lastSyncedAt ?? null,
+      error: null,
+      syncedCount: prev?.syncedCount ?? 0,
+    });
+
+    try {
+      await provider.connect();
+      const folders = await provider.listFolders();
+      const folderIdMap = upsertFolders(this.db, accountId, folders);
+
+      const hasExistingState =
+        Boolean(account.syncState.historyId) ||
+        Boolean(account.syncState.folders && Object.keys(account.syncState.folders).length > 0);
+
+      let syncedCount = prev?.syncedCount ?? 0;
+
+      if (!hasExistingState) {
+        const nextState = await provider.initialSync({ sinceDays: this.sinceDays }, (batch) => {
+          syncedCount += upsertMessagesBatch(this.db, accountId, batch, folderIdMap);
+          this.setStatus({
+            accountId,
+            state: 'syncing',
+            lastSyncedAt: prev?.lastSyncedAt ?? null,
+            error: null,
+            syncedCount,
+          });
+          this.events.onThreadsChanged?.(accountId);
+        });
+        updateAccountSyncState(this.db, accountId, nextState);
+      } else {
+        const { changes, state: nextState } = await provider.incrementalSync(account.syncState);
+        for (const change of changes) {
+          if (change.type === 'folder_resync') {
+            clearFolderMessages(this.db, accountId, change.folderRemoteId);
+            syncedCount += upsertMessagesBatch(this.db, accountId, change.messages, folderIdMap);
+          } else if (change.type === 'upsert') {
+            syncedCount += upsertMessagesBatch(this.db, accountId, [change.message], folderIdMap);
+          } else if (change.type === 'delete') {
+            deleteMessageByRemoteId(this.db, accountId, change.remoteId);
+          } else if (change.type === 'flags') {
+            updateMessageFlagsByRemoteId(
+              this.db,
+              accountId,
+              change.remoteId,
+              change.isRead,
+              change.isStarred,
+              change.flags,
+            );
+          }
+        }
+        updateAccountSyncState(this.db, accountId, nextState);
+        if (changes.length > 0) {
+          this.events.onThreadsChanged?.(accountId);
+        }
+      }
+
+      this.setStatus({
+        accountId,
+        state: 'idle',
+        lastSyncedAt: Date.now(),
+        error: null,
+        syncedCount,
+      });
+
+      void this.prefetchTopInboxBodies(accountId);
+    } catch (err) {
+      this.setStatus({
+        accountId,
+        state: 'error',
+        lastSyncedAt: prev?.lastSyncedAt ?? null,
+        error: err instanceof Error ? err.message : String(err),
+        syncedCount: prev?.syncedCount ?? 0,
+      });
+    } finally {
+      this.inFlightSync.delete(accountId);
+      if (this.pendingResync.delete(accountId) && this.providers.has(accountId)) {
+        void this.syncAccount(accountId);
+      }
+    }
+  }
+
+  async getMessageDetail(messageId: number): Promise<MessageDetail | null> {
+    const existing = this.inFlightBodyFetch.get(messageId);
+    if (existing) {
+      return existing;
+    }
+
+    const promise = this.loadMessageDetail(messageId).finally(() => {
+      this.inFlightBodyFetch.delete(messageId);
+    });
+    this.inFlightBodyFetch.set(messageId, promise);
+    return promise;
+  }
+
+  private async loadMessageDetail(messageId: number): Promise<MessageDetail | null> {
+    let row = getMessageRow(this.db, messageId);
+    if (!row) {
+      return null;
+    }
+
+    let cidMap = this.cidCache.get(messageId) ?? {};
+
+    if (row.body_text === null && row.body_html === null) {
+      const account = getAccount(this.db, row.account_id);
+      const provider = account ? this.getOrCreateProvider(account) : null;
+      if (provider) {
+        await provider.connect();
+        const parsed = await provider.fetchBody(row.remote_id);
+        const localPathsByPartId: Record<string, string> = {};
+        for (const att of parsed.attachments) {
+          if (att.contentId && att.content) {
+            localPathsByPartId[att.partId] = writeAttachmentToCache(
+              this.attachmentCacheRoot,
+              row.account_id,
+              messageId,
+              `${att.partId}-${att.filename}`,
+              att.content,
+            );
+          }
+        }
+        saveMessageBody(this.db, messageId, parsed, localPathsByPartId);
+        cidMap = parsed.cidMap;
+        this.cidCache.set(messageId, cidMap);
+        row = getMessageRow(this.db, messageId) ?? row;
+      }
+    }
+
+    const attachments = listMessageAttachments(this.db, messageId);
+    if (Object.keys(cidMap).length === 0) {
+      cidMap = this.loadCachedCidMap(attachments);
+    }
+
+    return toMessageDetail(row, attachments, cidMap);
+  }
+
+  async ensureAttachmentCached(attachmentId: number): Promise<{ path: string; filename: string }> {
+    const att = getAttachmentWithMessage(this.db, attachmentId);
+    if (!att) {
+      throw new Error(`Attachment ${attachmentId} not found`);
+    }
+    if (att.localPath && existsSync(att.localPath)) {
+      return { path: att.localPath, filename: att.filename };
+    }
+
+    const account = getAccount(this.db, att.accountId);
+    const provider = account ? this.getOrCreateProvider(account) : null;
+    if (!provider) {
+      throw new Error('Mail provider unavailable for account');
+    }
+    await provider.connect();
+    const content = await provider.fetchAttachment(att.remoteId, att.partId);
+    const localPath = writeAttachmentToCache(
+      this.attachmentCacheRoot,
+      att.accountId,
+      att.messageId,
+      att.filename,
+      content,
+    );
+    updateAttachmentLocalPath(this.db, attachmentId, localPath);
+    return { path: localPath, filename: att.filename };
+  }
+
+  private async prefetchTopInboxBodies(accountId: string): Promise<void> {
+    if (this.inFlightPrefetch.has(accountId)) {
+      return;
+    }
+    this.inFlightPrefetch.add(accountId);
+    try {
+      const ids = getUnfetchedTopInboxMessageIds(this.db, accountId, 50);
+      for (const id of ids) {
+        if (!this.providers.has(accountId)) {
+          break;
+        }
+        try {
+          await this.getMessageDetail(id);
+        } catch {
+          // Best-effort background prefetch; individual failures will retry on open.
+        }
+      }
+    } finally {
+      this.inFlightPrefetch.delete(accountId);
+    }
+  }
+
+  private loadCachedCidMap(
+    attachments: Array<{ id: number; contentId: string | null; mime: string }>,
+  ): Record<string, string> {
+    const map: Record<string, string> = {};
+    for (const att of attachments) {
+      if (!att.contentId) {
+        continue;
+      }
+      const full = getAttachmentWithMessage(this.db, att.id);
+      if (full?.localPath && existsSync(full.localPath)) {
+        const b64 = readFileSync(full.localPath).toString('base64');
+        map[att.contentId] = `data:${att.mime};base64,${b64}`;
+      }
+    }
+    return map;
+  }
+
+  private getOrCreateProvider(account: StoredAccount): MailProvider | null {
+    const existing = this.providers.get(account.id);
+    if (existing) {
+      return existing;
+    }
+    const created = this.createProvider(account);
+    if (created) {
+      this.providers.set(account.id, created);
+    }
+    return created;
+  }
+
+  private setStatus(status: SyncStatus): void {
+    this.statuses.set(status.accountId, status);
+    this.events.onSyncStatusChanged?.(status);
+  }
+}

@@ -1,7 +1,24 @@
 export const IPC_CHANNELS = {
   getHealth: 'mail:get-health',
   listStacks: 'mail:list-stacks',
+  listAccounts: 'mail:list-accounts',
+  autodiscoverImap: 'mail:autodiscover-imap',
+  testImapConnection: 'mail:test-imap-connection',
+  addImapAccount: 'mail:add-imap-account',
+  removeAccount: 'mail:remove-account',
+  triggerSync: 'mail:trigger-sync',
+  getSyncStatus: 'mail:get-sync-status',
+  listInboxMessages: 'mail:list-inbox-messages',
+  getMessageDetail: 'mail:get-message-detail',
+  openAttachment: 'mail:open-attachment',
+  saveAttachment: 'mail:save-attachment',
+  // Main -> Renderer push events
+  threadsChanged: 'mail:threads-changed',
+  syncStatusChanged: 'mail:sync-status-changed',
+  linkHoverChanged: 'mail:link-hover-changed',
 } as const;
+
+export type TlsMode = 'tls' | 'starttls' | 'proton-bridge';
 
 export interface StackRow {
   key: string;
@@ -17,7 +34,102 @@ export interface HealthResponse {
   sqliteVersion: string;
 }
 
+export interface AccountSummary {
+  id: string;
+  kind: 'gmail' | 'imap';
+  email: string;
+  displayName: string;
+  imapHost: string | null;
+  imapPort: number | null;
+  smtpHost: string | null;
+  smtpPort: number | null;
+  tlsMode: TlsMode | null;
+  createdAt: number;
+}
+
+export interface ImapAccountInput {
+  email: string;
+  displayName: string;
+  password: string;
+  imapHost: string;
+  imapPort: number;
+  smtpHost: string;
+  smtpPort: number;
+  tlsMode: TlsMode;
+}
+
+export interface AutodiscoverResult {
+  source: 'ispdb' | 'guess' | 'proton-bridge';
+  imapHost: string;
+  imapPort: number;
+  smtpHost: string;
+  smtpPort: number;
+  tlsMode: TlsMode;
+}
+
+export interface ConnectionTestResult {
+  ok: boolean;
+  error?: string;
+  folderCount?: number;
+}
+
+export interface SyncStatus {
+  accountId: string;
+  state: 'idle' | 'syncing' | 'error';
+  lastSyncedAt: number | null;
+  error: string | null;
+  syncedCount: number;
+}
+
+export interface MessageListItem {
+  id: number;
+  accountId: string;
+  remoteId: string;
+  threadId: number | null;
+  fromAddr: string;
+  fromName: string;
+  subject: string;
+  snippet: string;
+  date: number;
+  isRead: boolean;
+  isStarred: boolean;
+  hasAttachments: boolean;
+}
+
+export interface AttachmentInfo {
+  id: number;
+  messageId: number;
+  filename: string;
+  mime: string;
+  size: number;
+  contentId: string | null;
+  partId: string;
+}
+
+export interface MessageDetail extends MessageListItem {
+  to: Array<{ name: string; address: string }>;
+  cc: Array<{ name: string; address: string }>;
+  bodyText: string | null;
+  bodyHtml: string | null;
+  attachments: AttachmentInfo[];
+  cidMap: Record<string, string>;
+}
+
 export interface MailApi {
   getHealth(): Promise<HealthResponse>;
   listStacks(): Promise<StackRow[]>;
+  listAccounts(): Promise<AccountSummary[]>;
+  autodiscoverImap(email: string, protonBridge?: boolean): Promise<AutodiscoverResult>;
+  testImapConnection(input: ImapAccountInput): Promise<ConnectionTestResult>;
+  addImapAccount(input: ImapAccountInput): Promise<AccountSummary>;
+  removeAccount(accountId: string): Promise<void>;
+  triggerSync(accountId?: string): Promise<void>;
+  getSyncStatus(): Promise<SyncStatus[]>;
+  listInboxMessages(accountId?: string | null): Promise<MessageListItem[]>;
+  getMessageDetail(messageId: number): Promise<MessageDetail | null>;
+  openAttachment(attachmentId: number): Promise<{ ok: boolean; error?: string }>;
+  saveAttachment(attachmentId: number): Promise<{ ok: boolean; path?: string; error?: string }>;
+  onThreadsChanged(listener: (accountId: string) => void): () => void;
+  onSyncStatusChanged(listener: (status: SyncStatus) => void): () => void;
+  onLinkHoverChanged(listener: (url: string) => void): () => void;
 }

@@ -1,9 +1,172 @@
+import { randomUUID } from 'node:crypto';
+import { copyFileSync } from 'node:fs';
 import type { IpcMain } from 'electron';
-import { IPC_CHANNELS } from '../shared/ipc.js';
+import {
+  type AccountSummary,
+  type AutodiscoverResult,
+  type ConnectionTestResult,
+  type ImapAccountInput,
+  IPC_CHANNELS,
+} from '../shared/ipc.js';
+import { isExecutableAttachment } from './attachments.js';
 import type { MailDatabase } from './db/index.js';
-import { getHealth, listStacks } from './db/queries.js';
+import {
+  deleteAccount,
+  getHealth,
+  insertAccount,
+  listAccounts,
+  listInboxMessages,
+  listStacks,
+} from './db/queries.js';
+import type { SecretStore } from './secrets.js';
+import type { SyncManager } from './sync/manager.js';
 
-export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, db: MailDatabase): void {
+export interface IpcDependencies {
+  db: MailDatabase;
+  secrets?: SecretStore;
+  syncManager?: SyncManager;
+  autodiscoverImap?: (email: string, protonBridge?: boolean) => Promise<AutodiscoverResult>;
+  testImapConnection?: (input: ImapAccountInput) => Promise<ConnectionTestResult>;
+  openPath?: (filePath: string) => Promise<string>;
+  showSaveDialog?: (defaultFilename: string) => Promise<string | null>;
+}
+
+function toAccountSummary(account: AccountSummary): AccountSummary {
+  return {
+    id: account.id,
+    kind: account.kind,
+    email: account.email,
+    displayName: account.displayName,
+    imapHost: account.imapHost,
+    imapPort: account.imapPort,
+    smtpHost: account.smtpHost,
+    smtpPort: account.smtpPort,
+    tlsMode: account.tlsMode,
+    createdAt: account.createdAt,
+  };
+}
+
+export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDependencies): void {
+  const { db } = deps;
+
   ipc.handle(IPC_CHANNELS.getHealth, () => getHealth(db));
   ipc.handle(IPC_CHANNELS.listStacks, () => listStacks(db));
+  ipc.handle(IPC_CHANNELS.listAccounts, () => listAccounts(db).map(toAccountSummary));
+
+  ipc.handle(
+    IPC_CHANNELS.autodiscoverImap,
+    async (_event, email: string, protonBridge?: boolean) => {
+      if (!deps.autodiscoverImap) {
+        throw new Error('IMAP autodiscover not configured');
+      }
+      return deps.autodiscoverImap(email, protonBridge);
+    },
+  );
+
+  ipc.handle(IPC_CHANNELS.testImapConnection, async (_event, input: ImapAccountInput) => {
+    if (!deps.testImapConnection) {
+      throw new Error('IMAP connection tester not configured');
+    }
+    return deps.testImapConnection(input);
+  });
+
+  ipc.handle(IPC_CHANNELS.addImapAccount, async (_event, input: ImapAccountInput) => {
+    if (!deps.secrets) {
+      throw new Error('Secret store not configured');
+    }
+    if (deps.testImapConnection) {
+      const check = await deps.testImapConnection(input);
+      if (!check.ok) {
+        throw new Error(check.error ?? 'Connection test failed');
+      }
+    }
+
+    const id = randomUUID();
+    deps.secrets.set(`account:${id}:password`, input.password);
+    const created = insertAccount(db, {
+      id,
+      kind: 'imap',
+      email: input.email.trim(),
+      displayName: input.displayName.trim() || input.email.trim(),
+      imapHost: input.imapHost.trim(),
+      imapPort: input.imapPort,
+      smtpHost: input.smtpHost.trim(),
+      smtpPort: input.smtpPort,
+      tlsMode: input.tlsMode,
+    });
+
+    if (deps.syncManager) {
+      void deps.syncManager.startAccount(id);
+    }
+
+    return toAccountSummary(created);
+  });
+
+  ipc.handle(IPC_CHANNELS.removeAccount, async (_event, accountId: string) => {
+    await deps.syncManager?.stopAccount(accountId);
+    deps.secrets?.delete(`account:${accountId}:password`);
+    deleteAccount(db, accountId);
+  });
+
+  ipc.handle(IPC_CHANNELS.triggerSync, async (_event, accountId?: string) => {
+    if (!deps.syncManager) {
+      return;
+    }
+    if (accountId) {
+      await deps.syncManager.syncAccount(accountId);
+    } else {
+      for (const account of listAccounts(db)) {
+        void deps.syncManager.syncAccount(account.id);
+      }
+    }
+  });
+
+  ipc.handle(IPC_CHANNELS.getSyncStatus, () => deps.syncManager?.getStatuses() ?? []);
+
+  ipc.handle(IPC_CHANNELS.listInboxMessages, (_event, accountId?: string | null) =>
+    listInboxMessages(db, accountId),
+  );
+
+  ipc.handle(IPC_CHANNELS.getMessageDetail, async (_event, messageId: number) => {
+    if (!deps.syncManager) {
+      return null;
+    }
+    return deps.syncManager.getMessageDetail(messageId);
+  });
+
+  ipc.handle(IPC_CHANNELS.openAttachment, async (_event, attachmentId: number) => {
+    if (!deps.syncManager || !deps.openPath) {
+      return { ok: false, error: 'Attachment opening unavailable' };
+    }
+    try {
+      const cached = await deps.syncManager.ensureAttachmentCached(attachmentId);
+      if (isExecutableAttachment(cached.filename)) {
+        return {
+          ok: false,
+          error: 'Executable or script attachments cannot be opened directly; use Save instead.',
+        };
+      }
+      const errMsg = await deps.openPath(cached.path);
+      return errMsg ? { ok: false, error: errMsg } : { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipc.handle(IPC_CHANNELS.saveAttachment, async (_event, attachmentId: number) => {
+    if (!deps.syncManager || !deps.showSaveDialog) {
+      return { ok: false, error: 'Attachment saving unavailable' };
+    }
+    try {
+      const cached = await deps.syncManager.ensureAttachmentCached(attachmentId);
+      const dest = await deps.showSaveDialog(cached.filename);
+      if (!dest) {
+        return { ok: false };
+      }
+      copyFileSync(cached.path, dest);
+      return { ok: true, path: dest };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
 }
