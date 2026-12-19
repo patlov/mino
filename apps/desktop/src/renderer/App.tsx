@@ -10,7 +10,9 @@ import {
   isFocusableRow,
   MessageList,
 } from './components/MessageList.js';
+import { PaperCutModal } from './components/PaperCutModal.js';
 import { ReaderPane } from './components/ReaderPane.js';
+import { SettingsModal } from './components/SettingsModal.js';
 import { TopBar } from './components/TopBar.js';
 import { UndoToast } from './components/UndoToast.js';
 import { type MailStoreState, useMailStore } from './store.js';
@@ -106,6 +108,14 @@ export function App() {
         return;
       }
 
+      // Cmd+, / Ctrl+, opens Settings.
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key === ',') {
+        event.preventDefault();
+        gPrefixUntilRef.current = 0;
+        state.setShowSettingsModal(!state.showSettingsModal);
+        return;
+      }
+
       // Escape works everywhere unless already handled (e.g. ReaderPane popovers).
       if (event.key === 'Escape') {
         if (event.defaultPrevented) {
@@ -149,6 +159,8 @@ export function App() {
       if (
         state.showCommandPalette ||
         state.showAccountModal ||
+        state.showSettingsModal ||
+        state.showPaperCutModal ||
         isModalComposerOpen ||
         isEditableTarget(event.target)
       ) {
@@ -442,6 +454,8 @@ export function App() {
       </main>
 
       <AccountSetupModal />
+      <SettingsModal />
+      <PaperCutModal />
       {composer && composer.inlineThreadId === null && <Composer variant="modal" />}
       <CommandPalette />
       <UndoToast />

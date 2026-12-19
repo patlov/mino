@@ -71,6 +71,8 @@ export function CommandPalette() {
   const undoLastAction = useMailStore((s) => s.undoLastAction);
   const rerunClassifier = useMailStore((s) => s.rerunClassifier);
   const setShowAccountModal = useMailStore((s) => s.setShowAccountModal);
+  const setShowSettingsModal = useMailStore((s) => s.setShowSettingsModal);
+  const openPaperCutModal = useMailStore((s) => s.openPaperCutModal);
   const showToast = useMailStore((s) => s.showToast);
 
   const [query, setQuery] = useState('');
@@ -339,6 +341,19 @@ export function CommandPalette() {
         run: () => setShowAccountModal(true),
       },
       {
+        id: 'open-settings',
+        label: 'Open settings',
+        keywords: 'settings preferences sync window llm ai remote images allowlist',
+        shortcut: ['⌘', ','],
+        run: () => setShowSettingsModal(true),
+      },
+      {
+        id: 'report-paper-cut',
+        label: 'Report paper cut…',
+        keywords: 'feedback bug issue github screenshot report',
+        run: () => void openPaperCutModal(),
+      },
+      {
         id: 'collapse-stack',
         label: 'Collapse expanded stack',
         keywords: 'collapse close stack group',
@@ -376,6 +391,8 @@ export function CommandPalette() {
     setActiveView,
     rerunClassifier,
     setShowAccountModal,
+    setShowSettingsModal,
+    openPaperCutModal,
     collapseStack,
     showToast,
   ]);

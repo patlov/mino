@@ -125,11 +125,18 @@ function ConversationMessageCard({
   onToggleExpand,
 }: MessageCardProps) {
   const [viewMode, setViewMode] = useState<'html' | 'text'>('html');
-  const [allowRemoteImages, setAllowRemoteImages] = useState(false);
+  const [allowRemoteImagesOnce, setAllowRemoteImagesOnce] = useState(false);
   const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
+  const allowedImageSenders = useMailStore((s) => s.allowedImageSenders);
+  const allowImageSender = useMailStore((s) => s.allowImageSender);
 
   const senderName = message.fromName.trim() || message.fromAddr || '(Unknown sender)';
   const senderAddress = message.fromAddr || '';
+  const senderNormalized = senderAddress.trim().toLowerCase();
+  const isSenderAllowlisted =
+    senderNormalized.length > 0 &&
+    allowedImageSenders.some((item) => item.address === senderNormalized);
+  const allowRemoteImages = allowRemoteImagesOnce || isSenderAllowlisted;
 
   const hasHtml = Boolean(message.bodyHtml?.trim());
   const hasText = Boolean(message.bodyText?.trim());
@@ -322,13 +329,24 @@ function ConversationMessageCard({
             Remote images blocked to protect your privacy
             {sanitized.blockedRemoteImages > 1 ? ` (${sanitized.blockedRemoteImages})` : ''}
           </span>
-          <button
-            type="button"
-            onClick={() => setAllowRemoteImages(true)}
-            className="shrink-0 rounded-md border border-neutral-300 bg-white px-2.5 py-1 text-[12px] font-medium text-neutral-800 transition-colors hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100 dark:hover:bg-neutral-700"
-          >
-            Load images
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setAllowRemoteImagesOnce(true)}
+              className="rounded-md border border-neutral-300 bg-white px-2.5 py-1 text-[12px] font-medium text-neutral-800 transition-colors hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100 dark:hover:bg-neutral-700"
+            >
+              Load once
+            </button>
+            {senderNormalized && (
+              <button
+                type="button"
+                onClick={() => void allowImageSender(senderNormalized)}
+                className="rounded-md border border-neutral-300 bg-white px-2.5 py-1 text-[12px] font-medium text-neutral-800 transition-colors hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100 dark:hover:bg-neutral-700"
+              >
+                Always for this sender
+              </button>
+            )}
+          </div>
         </div>
       )}
 

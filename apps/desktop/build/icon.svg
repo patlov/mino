@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <title>Stack Mail</title>
+  <!-- macOS squircle base -->
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="#141417"/>
+  <rect x="68" y="68" width="888" height="888" rx="204" stroke="#2E2E35" stroke-width="6"/>
+
+  <!-- Bottom collapsed stacks (automated mail) -->
+  <rect x="252" y="676" width="520" height="108" rx="34" fill="#27272A" stroke="#3F3F46" stroke-width="4"/>
+  <rect x="220" y="592" width="584" height="120" rx="38" fill="#3F3F46" stroke="#52525B" stroke-width="4"/>
+
+  <!-- Top personal mail card -->
+  <rect x="184" y="216" width="656" height="396" rx="48" fill="#FAFAFA"/>
+  <!-- Envelope fold accent -->
+  <polygon points="236,274 256,248 512,422 768,248 788,274 512,464" fill="#2563EB"/>
+</svg>

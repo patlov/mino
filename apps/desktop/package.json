@@ -9,7 +9,8 @@
     "build": "electron-vite build",
     "preview": "electron-vite preview",
     "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "package:mac": "pnpm build && npx electron-builder --mac dmg"
   },
   "dependencies": {
     "@tanstack/react-virtual": "^3.15.3",

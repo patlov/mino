@@ -10,8 +10,13 @@ import {
   type ImapAccountInput,
   IPC_CHANNELS,
   type MoveSenderInput,
+  type PaperCutContext,
+  type SubmitPaperCutInput,
+  type SubmitPaperCutResult,
+  type UpdateAppSettingsInput,
 } from '../shared/ipc.js';
 import { isExecutableAttachment } from './attachments.js';
+import { runLlmFallbackForAccount } from './classify/llm.js';
 import type { ComposeService } from './compose/service.js';
 import type { MailDatabase } from './db/index.js';
 import {
@@ -28,6 +33,13 @@ import {
 } from './db/queries.js';
 import { searchLocalThreads } from './search/index.js';
 import type { SecretStore } from './secrets.js';
+import {
+  allowImageSender,
+  getAppSettings,
+  listAllowedImageSenders,
+  revokeImageSender,
+  updateAppSettings,
+} from './settings.js';
 import type { SyncManager } from './sync/manager.js';
 import type { OutboxActionService } from './sync/outbox.js';
 
@@ -47,6 +59,8 @@ export interface IpcDependencies {
   }>;
   openPath?: (filePath: string) => Promise<string>;
   showSaveDialog?: (defaultFilename: string) => Promise<string | null>;
+  capturePaperCutContext?: () => Promise<PaperCutContext>;
+  submitPaperCutReport?: (input: SubmitPaperCutInput) => Promise<SubmitPaperCutResult>;
   onThreadsChanged?: (accountId: string) => void;
 }
 
@@ -188,8 +202,14 @@ export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDepen
     return { updatedThreads };
   });
 
-  ipc.handle(IPC_CHANNELS.rerunClassifier, () => {
-    const updatedThreads = classifyAllThreads(db);
+  ipc.handle(IPC_CHANNELS.rerunClassifier, async () => {
+    let updatedThreads = classifyAllThreads(db);
+    if (getAppSettings(db, deps.secrets).llmEnabled) {
+      for (const account of listAccounts(db)) {
+        const llmRes = await runLlmFallbackForAccount(db, deps.secrets, account.id);
+        updatedThreads += llmRes.updatedThreads;
+      }
+    }
     deps.onThreadsChanged?.('*');
     return { updatedThreads };
   });
@@ -275,6 +295,49 @@ export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDepen
       return deps.syncManager.searchRemote(query, accountId);
     },
   );
+
+  ipc.handle(IPC_CHANNELS.getSettings, () => {
+    return getAppSettings(deps.db, deps.secrets);
+  });
+
+  ipc.handle(IPC_CHANNELS.updateSettings, (_event, input: UpdateAppSettingsInput) => {
+    return updateAppSettings(deps.db, deps.secrets, input);
+  });
+
+  ipc.handle(IPC_CHANNELS.listAllowedImageSenders, () => {
+    return listAllowedImageSenders(deps.db);
+  });
+
+  ipc.handle(IPC_CHANNELS.allowImageSender, (_event, address: string) => {
+    return allowImageSender(deps.db, address);
+  });
+
+  ipc.handle(IPC_CHANNELS.revokeImageSender, (_event, address: string) => {
+    return revokeImageSender(deps.db, address);
+  });
+
+  ipc.handle(IPC_CHANNELS.capturePaperCutContext, async () => {
+    if (!deps.capturePaperCutContext) {
+      return {
+        appVersion: '0.1.0',
+        electronVersion: process.versions.electron ?? 'unknown',
+        osInfo: `${process.platform} (${process.arch})`,
+        repo: getAppSettings(deps.db, deps.secrets).paperCutRepo,
+        screenshotDataUrl: null,
+      };
+    }
+    return deps.capturePaperCutContext();
+  });
+
+  ipc.handle(IPC_CHANNELS.submitPaperCutReport, async (_event, input: SubmitPaperCutInput) => {
+    if (!deps.submitPaperCutReport) {
+      return { ok: false, error: 'Paper-cut submission unavailable.' };
+    }
+    if (input.repo.trim()) {
+      updateAppSettings(deps.db, deps.secrets, { paperCutRepo: input.repo.trim() });
+    }
+    return deps.submitPaperCutReport(input);
+  });
 
   ipc.handle(IPC_CHANNELS.getMessageDetail, async (_event, messageId: number) => {
     if (!deps.syncManager) {

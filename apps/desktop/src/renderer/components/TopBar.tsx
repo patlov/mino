@@ -44,6 +44,8 @@ export function TopBar() {
   const selectAccount = useMailStore((s) => s.selectAccount);
   const triggerSync = useMailStore((s) => s.triggerSync);
   const setShowAccountModal = useMailStore((s) => s.setShowAccountModal);
+  const setShowSettingsModal = useMailStore((s) => s.setShowSettingsModal);
+  const openPaperCutModal = useMailStore((s) => s.openPaperCutModal);
   const openNewComposer = useMailStore((s) => s.openNewComposer);
   const openDraftComposer = useMailStore((s) => s.openDraftComposer);
 
@@ -261,6 +263,49 @@ export function TopBar() {
           className="inline-flex h-7 items-center rounded-md bg-neutral-900 px-2.5 text-[12px] font-medium text-white transition-colors hover:bg-neutral-800 dark:bg-neutral-100 dark:text-neutral-900 dark:hover:bg-neutral-200"
         >
           + Account
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void openPaperCutModal()}
+          title="Report paper cut"
+          aria-label="Report paper cut"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-neutral-200 bg-white text-neutral-600 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+        >
+          <svg
+            aria-hidden="true"
+            className="h-3.5 w-3.5"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M3 13V3h7l-1.5 3L10 9H3" />
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setShowSettingsModal(true)}
+          title="Settings (⌘,)"
+          aria-label="Open settings"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-neutral-200 bg-white text-neutral-600 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+        >
+          <svg
+            aria-hidden="true"
+            className="h-3.5 w-3.5"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <circle cx="8" cy="8" r="2.2" />
+            <path d="M13 8a5 5 0 0 0-.1-.9l1.3-1-.9-1.6-1.5.5a5 5 0 0 0-1.5-.9L10 2.5H8l-.3 1.6a5 5 0 0 0-1.5.9l-1.5-.5-.9 1.6 1.3 1a5 5 0 0 0 0 1.8l-1.3 1 .9 1.6 1.5-.5a5 5 0 0 0 1.5.9L8 13.5h2l.3-1.6a5 5 0 0 0 1.5-.9l1.5.5.9-1.6-1.3-1c.1-.3.1-.6.1-.9Z" />
+          </svg>
         </button>
       </div>
     </header>

@@ -31,6 +31,13 @@ export const IPC_CHANNELS = {
   getReplyContext: 'mail:get-reply-context',
   searchThreads: 'mail:search-threads',
   searchRemoteThreads: 'mail:search-remote-threads',
+  getSettings: 'mail:get-settings',
+  updateSettings: 'mail:update-settings',
+  listAllowedImageSenders: 'mail:list-allowed-image-senders',
+  allowImageSender: 'mail:allow-image-sender',
+  revokeImageSender: 'mail:revoke-image-sender',
+  capturePaperCutContext: 'mail:capture-papercut-context',
+  submitPaperCutReport: 'mail:submit-papercut-report',
   getMessageDetail: 'mail:get-message-detail',
   openAttachment: 'mail:open-attachment',
   saveAttachment: 'mail:save-attachment',
@@ -262,6 +269,60 @@ export interface ReplyContext {
   quotedHtml: string;
 }
 
+export type LlmProviderKind = 'anthropic' | 'openai' | 'ollama' | 'custom';
+
+export interface AppSettings {
+  syncWindowDays: number;
+  paperCutRepo: string;
+  llmEnabled: boolean;
+  llmProvider: LlmProviderKind;
+  llmEndpoint: string;
+  llmModel: string;
+  llmHasApiKey: boolean;
+}
+
+export interface UpdateAppSettingsInput {
+  syncWindowDays?: number;
+  paperCutRepo?: string;
+  llmEnabled?: boolean;
+  llmProvider?: LlmProviderKind;
+  llmEndpoint?: string;
+  llmModel?: string;
+  llmApiKey?: string | null;
+}
+
+export interface AllowedImageSender {
+  address: string;
+  createdAt: number;
+}
+
+export interface PaperCutContext {
+  appVersion: string;
+  electronVersion: string;
+  osInfo: string;
+  repo: string;
+  screenshotDataUrl: string | null;
+}
+
+export interface SubmitPaperCutInput {
+  title: string;
+  description: string;
+  repo: string;
+  includeScreenshot: boolean;
+  screenshotDataUrl: string | null;
+  appVersion: string;
+  electronVersion: string;
+  osInfo: string;
+}
+
+export interface SubmitPaperCutResult {
+  ok: boolean;
+  mode?: 'api' | 'browser';
+  issueUrl?: string;
+  screenshotPath?: string;
+  error?: string;
+}
+
 export interface MailApi {
   getHealth(): Promise<HealthResponse>;
   listStacks(): Promise<StackRow[]>;
@@ -301,6 +362,13 @@ export interface MailApi {
     query: string,
     accountId?: string | null,
   ): Promise<{ results: ThreadListItem[]; fetchedRemote: number; error?: string }>;
+  getSettings(): Promise<AppSettings>;
+  updateSettings(input: UpdateAppSettingsInput): Promise<AppSettings>;
+  listAllowedImageSenders(): Promise<AllowedImageSender[]>;
+  allowImageSender(address: string): Promise<AllowedImageSender[]>;
+  revokeImageSender(address: string): Promise<AllowedImageSender[]>;
+  capturePaperCutContext(): Promise<PaperCutContext>;
+  submitPaperCutReport(input: SubmitPaperCutInput): Promise<SubmitPaperCutResult>;
   getMessageDetail(messageId: number): Promise<MessageDetail | null>;
   openAttachment(attachmentId: number): Promise<{ ok: boolean; error?: string }>;
   saveAttachment(attachmentId: number): Promise<{ ok: boolean; path?: string; error?: string }>;

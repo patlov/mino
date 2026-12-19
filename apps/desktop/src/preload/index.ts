@@ -53,6 +53,13 @@ const mailApi: MailApi = {
     ipcRenderer.invoke(IPC_CHANNELS.searchThreads, query, accountId),
   searchRemoteThreads: (query, accountId) =>
     ipcRenderer.invoke(IPC_CHANNELS.searchRemoteThreads, query, accountId),
+  getSettings: () => ipcRenderer.invoke(IPC_CHANNELS.getSettings),
+  updateSettings: (input) => ipcRenderer.invoke(IPC_CHANNELS.updateSettings, input),
+  listAllowedImageSenders: () => ipcRenderer.invoke(IPC_CHANNELS.listAllowedImageSenders),
+  allowImageSender: (address) => ipcRenderer.invoke(IPC_CHANNELS.allowImageSender, address),
+  revokeImageSender: (address) => ipcRenderer.invoke(IPC_CHANNELS.revokeImageSender, address),
+  capturePaperCutContext: () => ipcRenderer.invoke(IPC_CHANNELS.capturePaperCutContext),
+  submitPaperCutReport: (input) => ipcRenderer.invoke(IPC_CHANNELS.submitPaperCutReport, input),
   getMessageDetail: (messageId) => ipcRenderer.invoke(IPC_CHANNELS.getMessageDetail, messageId),
   openAttachment: (attachmentId) => ipcRenderer.invoke(IPC_CHANNELS.openAttachment, attachmentId),
   saveAttachment: (attachmentId) => ipcRenderer.invoke(IPC_CHANNELS.saveAttachment, attachmentId),

@@ -221,4 +221,26 @@ export const MIGRATIONS: readonly Migration[] = [
       INSERT INTO messages_fts(messages_fts) VALUES('rebuild');
     `,
   },
+  {
+    version: 4,
+    name: '0004_settings_allowlist_and_llm_cache',
+    sql: `
+      CREATE TABLE app_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
+      CREATE TABLE sender_image_allowlist (
+        address TEXT PRIMARY KEY,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE llm_sender_cache (
+        address TEXT PRIMARY KEY,
+        bucket TEXT NOT NULL,
+        confidence REAL NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+    `,
+  },
 ];
