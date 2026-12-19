@@ -17,6 +17,7 @@ mac:
   gatekeeperAssess: false
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
+  notarize: false
   target:
     - target: dmg
       arch:
@@ -31,4 +32,3 @@ dmg:
       y: 220
       type: link
       path: /Applications
-notarize: false

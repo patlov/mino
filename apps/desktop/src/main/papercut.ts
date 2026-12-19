@@ -6,7 +6,12 @@ import type { PaperCutContext, SubmitPaperCutInput, SubmitPaperCutResult } from 
 const REPO_SLUG_REGEX = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 export function isValidGitHubRepoSlug(repo: string): boolean {
-  return REPO_SLUG_REGEX.test(repo.trim());
+  const trimmed = repo.trim();
+  if (!REPO_SLUG_REGEX.test(trimmed)) return false;
+  const [owner, name] = trimmed.split('/');
+  if (!owner || !name) return false;
+  if (owner === '.' || owner === '..' || name === '.' || name === '..') return false;
+  return true;
 }
 
 export function formatPaperCutIssueBody(input: {

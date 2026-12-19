@@ -27,8 +27,8 @@ import type { SecretStore } from '../secrets.js';
 import {
   allowImageSender,
   getAppSettings,
-  LLM_API_KEY_SECRET,
   listAllowedImageSenders,
+  llmApiKeySecretName,
   revokeImageSender,
   updateAppSettings,
 } from '../settings.js';
@@ -107,7 +107,12 @@ describe('Settings & Remote-image Allowlist', () => {
       expect(updated.paperCutRepo).toBe('acme/stack-mail');
       expect(updated.llmEnabled).toBe(true);
       expect(updated.llmHasApiKey).toBe(true);
-      expect(secrets.get(LLM_API_KEY_SECRET)).toBe('sk-test-secret-123');
+      expect(secrets.get(llmApiKeySecretName('openai'))).toBe('sk-test-secret-123');
+
+      // Switching provider does not reuse OpenAI's API key for Anthropic
+      const switched = updateAppSettings(db, secrets, { llmProvider: 'anthropic' });
+      expect(switched.llmHasApiKey).toBe(false);
+      updateAppSettings(db, secrets, { llmProvider: 'openai' });
 
       // Verify secret is NEVER stored in SQLite app_settings table
       const rows = db.prepare('SELECT key, value FROM app_settings').all() as Array<{
@@ -118,7 +123,7 @@ describe('Settings & Remote-image Allowlist', () => {
 
       const cleared = updateAppSettings(db, secrets, { llmApiKey: null });
       expect(cleared.llmHasApiKey).toBe(false);
-      expect(secrets.get(LLM_API_KEY_SECRET)).toBeNull();
+      expect(secrets.get(llmApiKeySecretName('openai'))).toBeNull();
     } finally {
       db.close();
     }
@@ -221,6 +226,15 @@ describe('Optional LLM Classifier Fallback', () => {
             snippet: 'Automated status.',
             date: now - 4000,
           }),
+          makeRaw({
+            remoteId: 'INBOX:5',
+            rfcMessageId: '<esp1@founder.example>',
+            from: { name: 'Anna Founder', address: 'anna@founder.example' },
+            subject: 'Checking in after demo',
+            snippet: 'Great chatting yesterday!',
+            headers: { received: 'from o2.ptr123.sendgrid.net' },
+            date: now - 5000,
+          }),
         ],
         folderMap,
       );
@@ -237,7 +251,8 @@ describe('Optional LLM Classifier Fallback', () => {
         ) as { senderAddress?: string };
 
         const decision =
-          userPayload.senderAddress === 'hello@craft.example'
+          userPayload.senderAddress === 'hello@craft.example' ||
+          userPayload.senderAddress === 'anna@founder.example'
             ? { bucket: 'personal', confidence: 0.88 }
             : { bucket: 'marketing', confidence: 0.52 }; // below 0.7 threshold
 
@@ -266,11 +281,11 @@ describe('Optional LLM Classifier Fallback', () => {
       const onRes = await runLlmFallbackForAccount(db, secrets, accountId, {
         fetchImpl: mockFetch,
       });
-      // Only 2 unique weak-signal senders called (`hello@craft.example` once for both threads, `team@unclear.example` once).
+      // 3 unique weak-signal senders called (`hello@craft.example`, `team@unclear.example`, and ESP-only `anna@founder.example` whose source is 'header').
       // `noreply@system.example` was NOT called because weakSingleSoftSignal is false!
-      expect(onRes.networkCalls).toBe(2);
-      // Both threads from `hello@craft.example` updated (confidence 0.88 >= 0.7); `team@unclear.example` stayed `other` (0.52 < 0.7)
-      expect(onRes.updatedThreads).toBe(2);
+      expect(onRes.networkCalls).toBe(3);
+      // Both threads from `hello@craft.example` + ESP-only `anna@founder.example` updated (0.88 >= 0.7); `team@unclear.example` stayed `other` (0.52 < 0.7)
+      expect(onRes.updatedThreads).toBe(3);
 
       const rows = db
         .prepare('SELECT subject, bucket, bucket_source AS source FROM threads ORDER BY id ASC')
@@ -311,6 +326,8 @@ describe('Paper-Cut Reporter', () => {
 
     expect(isValidGitHubRepoSlug('acme/stack-mail')).toBe(true);
     expect(isValidGitHubRepoSlug('not a repo')).toBe(false);
+    expect(isValidGitHubRepoSlug('../..')).toBe(false);
+    expect(isValidGitHubRepoSlug('./repo')).toBe(false);
 
     const body = formatPaperCutIssueBody({
       description: 'Search focus shortcut misses when reader iframe was clicked.',

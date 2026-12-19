@@ -7,7 +7,19 @@ import type {
 import type { MailDatabase } from './db/index.js';
 import type { SecretStore } from './secrets.js';
 
-export const LLM_API_KEY_SECRET = 'llm:classifier:api-key';
+export function llmApiKeySecretName(provider: LlmProviderKind): string {
+  return `llm:classifier:api-key:${provider}`;
+}
+
+export function getStoredSyncWindowDays(db: MailDatabase): number | null {
+  const row = db.prepare(`SELECT value FROM app_settings WHERE key = 'sync_window_days'`).get() as
+    | { value: string }
+    | undefined;
+  if (!row) return null;
+  const parsed = Number(row.value);
+  if (!Number.isFinite(parsed) || parsed < 7 || parsed > 3650) return null;
+  return Math.round(parsed);
+}
 
 const VALID_PROVIDERS: ReadonlySet<LlmProviderKind> = new Set([
   'anthropic',
@@ -58,7 +70,7 @@ export function getAppSettings(db: MailDatabase, secrets?: SecretStore): AppSett
 
   const llmEndpoint = (raw.get('llm_endpoint') ?? '').trim() || DEFAULT_LLM_ENDPOINTS[llmProvider];
   const llmModel = (raw.get('llm_model') ?? '').trim() || DEFAULT_LLM_MODELS[llmProvider];
-  const llmHasApiKey = Boolean(secrets?.get(LLM_API_KEY_SECRET)?.trim());
+  const llmHasApiKey = Boolean(secrets?.get(llmApiKeySecretName(llmProvider))?.trim());
 
   return {
     syncWindowDays,
@@ -99,11 +111,14 @@ export function updateAppSettings(
   });
   tx();
 
+  const currentSettings = getAppSettings(db, secrets);
+  const secretKey = llmApiKeySecretName(currentSettings.llmProvider);
+
   if (secrets && input.llmApiKey !== undefined) {
     if (input.llmApiKey === null || input.llmApiKey.trim() === '') {
-      secrets.delete(LLM_API_KEY_SECRET);
+      secrets.delete(secretKey);
     } else {
-      secrets.set(LLM_API_KEY_SECRET, input.llmApiKey.trim());
+      secrets.set(secretKey, input.llmApiKey.trim());
     }
   }
 

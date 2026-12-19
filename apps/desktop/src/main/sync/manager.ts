@@ -33,7 +33,7 @@ import {
   resolveInFilters,
   searchLocalThreads,
 } from '../search/index.js';
-import { getAppSettings } from '../settings.js';
+import { getStoredSyncWindowDays } from '../settings.js';
 
 export type ProviderFactory = (account: StoredAccount) => MailProvider | null;
 
@@ -170,7 +170,7 @@ export class SyncManager {
         Boolean(account.syncState.folders && Object.keys(account.syncState.folders).length > 0);
 
       let syncedCount = prev?.syncedCount ?? 0;
-      const effectiveSinceDays = getAppSettings(this.db).syncWindowDays || this.sinceDays;
+      const effectiveSinceDays = getStoredSyncWindowDays(this.db) ?? this.sinceDays;
       const syncWindowMinDate = Date.now() - effectiveSinceDays * 86_400_000;
 
       if (!hasExistingState) {

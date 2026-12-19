@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { LlmProviderKind } from '../../shared/ipc.js';
 import { useMailStore } from '../store.js';
 
@@ -39,9 +39,15 @@ export function SettingsModal() {
   const [llmApiKeyInput, setLlmApiKeyInput] = useState('');
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const initializedForOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!showSettingsModal || !settings) return;
+    if (!showSettingsModal) {
+      initializedForOpenRef.current = false;
+      return;
+    }
+    if (!settings || initializedForOpenRef.current) return;
+    initializedForOpenRef.current = true;
     setSyncWindowDays(settings.syncWindowDays);
     setPaperCutRepo(settings.paperCutRepo);
     setLlmEnabled(settings.llmEnabled);
@@ -181,7 +187,8 @@ export function SettingsModal() {
                   Local sync window
                 </span>
                 <p className="text-[11.5px] text-neutral-500 dark:text-neutral-400">
-                  Older mail stays searchable on the server via Search.
+                  Applies to newly added accounts and full resyncs. Older mail stays searchable via
+                  Search.
                 </p>
               </div>
               <select

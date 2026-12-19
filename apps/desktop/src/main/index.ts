@@ -338,7 +338,6 @@ app.whenReady().then(() => {
     submitPaperCutReport: async (input) =>
       submitPaperCut(input, {
         openExternal: (url) => shell.openExternal(url),
-        githubToken: process.env.GITHUB_TOKEN ?? null,
       }),
     showSaveDialog: async (defaultFilename) => {
       const result = await dialog.showSaveDialog({ defaultPath: defaultFilename });

@@ -5,7 +5,7 @@ import type { SecretStore } from '../secrets.js';
 import {
   getAppSettings,
   getCachedLlmDecision,
-  LLM_API_KEY_SECRET,
+  llmApiKeySecretName,
   setCachedLlmDecision,
 } from '../settings.js';
 import { type ClassifierMessage, classify } from './index.js';
@@ -126,10 +126,13 @@ export async function callLlmClassifier(
 
   const userContent = JSON.stringify(payload);
 
+  const timeoutSignal = AbortSignal.timeout(10_000);
+
   if (settings.llmProvider === 'anthropic') {
     if (!apiKey) return null;
     const res = await fetchImpl(endpoint, {
       method: 'POST',
+      signal: timeoutSignal,
       headers: {
         'content-type': 'application/json',
         'x-api-key': apiKey,
@@ -154,6 +157,7 @@ export async function callLlmClassifier(
   if (settings.llmProvider === 'ollama') {
     const res = await fetchImpl(endpoint, {
       method: 'POST',
+      signal: timeoutSignal,
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         model: settings.llmModel,
@@ -178,6 +182,7 @@ export async function callLlmClassifier(
   }
   const res = await fetchImpl(endpoint, {
     method: 'POST',
+    signal: timeoutSignal,
     headers,
     body: JSON.stringify({
       model: settings.llmModel,
@@ -221,7 +226,7 @@ export async function runLlmFallbackForAccount(
     return { updatedThreads: 0, networkCalls: 0 };
   }
 
-  const apiKey = secrets?.get(LLM_API_KEY_SECRET)?.trim() || null;
+  const apiKey = secrets?.get(llmApiKeySecretName(settings.llmProvider))?.trim() || null;
   if (settings.llmProvider !== 'ollama' && !apiKey && settings.llmProvider !== 'custom') {
     return { updatedThreads: 0, networkCalls: 0 };
   }
@@ -231,10 +236,11 @@ export async function runLlmFallbackForAccount(
   const senderStats = loadSenderStatsMap(db);
   const overrides = loadStackOverrides(db);
 
-  // Only inspect threads currently placed in `other` by rules (never override user/header/strong rules).
+  // Inspect threads placed in `other` by rules or soft header fingerprints (ESP-only threads store source='header').
+  // Strong headers & user overrides are still excluded by the weakSingleSoftSignal check below.
   const candidateThreads = db
     .prepare(
-      `SELECT id, subject FROM threads WHERE account_id = ? AND bucket = 'other' AND bucket_source = 'rule'`,
+      `SELECT id, subject FROM threads WHERE account_id = ? AND bucket = 'other' AND bucket_source IN ('rule', 'header')`,
     )
     .all(accountId) as Array<{ id: number; subject: string }>;
 
