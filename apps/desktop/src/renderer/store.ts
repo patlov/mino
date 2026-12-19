@@ -1,6 +1,9 @@
 import { create } from 'zustand';
 import type {
   AccountSummary,
+  ComposeAttachmentInput,
+  ComposeMode,
+  DraftRecord,
   HealthResponse,
   MoveSenderInput,
   StackGroupItem,
@@ -11,6 +14,23 @@ import type {
 } from '../shared/ipc.js';
 
 export type ActiveView = 'inbox' | 'starred' | 'search';
+
+export interface ComposerState {
+  mode: ComposeMode;
+  inlineThreadId: number | null;
+  draftId?: number;
+  accountId: string;
+  to: string[];
+  cc: string[];
+  subject: string;
+  bodyHtml: string;
+  bodyText: string;
+  inReplyTo: string | null;
+  references: string[];
+  quotedText: string;
+  quotedHtml: string;
+  attachments?: ComposeAttachmentInput[];
+}
 
 export interface ToastState {
   id: string;
@@ -31,6 +51,9 @@ export interface MailStoreState {
   personalThreads: ThreadListItem[];
   stackGroups: StackGroupItem[];
   starredThreads: ThreadListItem[];
+  drafts: DraftRecord[];
+  composer: ComposerState | null;
+  composerSessionId: number;
   expandedStackKey: string | null;
   focusedRowKey: string | null;
   selectedThreadId: number | null;
@@ -50,6 +73,7 @@ export interface MailStoreState {
   bootstrap: () => Promise<void>;
   refreshAccounts: () => Promise<void>;
   refreshInbox: () => Promise<void>;
+  refreshDrafts: () => Promise<void>;
   selectAccount: (id: string | null) => Promise<void>;
   setActiveView: (view: ActiveView) => void;
   setSearchQuery: (query: string) => void;
@@ -63,6 +87,11 @@ export interface MailStoreState {
   requestMovePopover: () => void;
   showToast: (label: string, actionId?: string, undoable?: boolean) => void;
   dismissToast: () => void;
+  openNewComposer: () => void;
+  openReplyComposer: (messageId: number, mode: 'reply' | 'reply-all' | 'forward') => Promise<void>;
+  openDraftComposer: (draft: DraftRecord) => Promise<void>;
+  closeComposer: () => void;
+  setComposerDraftId: (draftId: number) => void;
   archiveThreads: (threadIds: number[]) => Promise<void>;
   starThreads: (threadIds: number[], starred: boolean) => Promise<void>;
   markThreadsRead: (threadIds: number[], read: boolean) => Promise<void>;
@@ -95,6 +124,9 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
   personalThreads: [],
   stackGroups: [],
   starredThreads: [],
+  drafts: [],
+  composer: null,
+  composerSessionId: 0,
   expandedStackKey: null,
   focusedRowKey: null,
   selectedThreadId: null,
@@ -114,11 +146,12 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
   bootstrap: async () => {
     try {
       const selectedAccountId = get().selectedAccountId;
-      const [health, stacksMeta, accounts, statuses] = await Promise.all([
+      const [health, stacksMeta, accounts, statuses, drafts] = await Promise.all([
         window.mail.getHealth(),
         window.mail.listStacks(),
         window.mail.listAccounts(),
         window.mail.getSyncStatus(),
+        window.mail.listDrafts(selectedAccountId),
       ]);
 
       const validSelectedAccountId =
@@ -130,6 +163,7 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
         health,
         stacksMeta,
         accounts,
+        drafts,
         selectedAccountId: validSelectedAccountId,
         syncStatuses: toStatusMap(statuses),
         bootError: null,
@@ -166,10 +200,11 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
 
   refreshInbox: async () => {
     const selectedAccountId = get().selectedAccountId;
-    const [inbox, starredThreads, outboxCount] = await Promise.all([
+    const [inbox, starredThreads, outboxCount, drafts] = await Promise.all([
       window.mail.listInboxThreads(selectedAccountId),
       window.mail.listStarredThreads(selectedAccountId),
       window.mail.getOutboxCount(),
+      window.mail.listDrafts(selectedAccountId),
     ]);
 
     // Guard against stale response if account changed while in flight.
@@ -213,6 +248,7 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
         personalThreads: inbox.personal,
         stackGroups: inbox.stacks,
         starredThreads,
+        drafts,
         outboxCount,
         selectedThreadId: stillExists ? currentSelectedId : null,
         selectedThreadIds: nextSelectedIds,
@@ -242,6 +278,15 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
         }
       }
     }
+  },
+
+  refreshDrafts: async () => {
+    const selectedAccountId = get().selectedAccountId;
+    const drafts = await window.mail.listDrafts(selectedAccountId);
+    if (get().selectedAccountId !== selectedAccountId) {
+      return;
+    }
+    set({ drafts });
   },
 
   selectAccount: async (id) => {
@@ -279,10 +324,16 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
   },
 
   selectThread: async (threadId) => {
-    set({
+    set((state) => ({
       selectedThreadId: threadId,
       hoveredLinkUrl: '',
-    });
+      composer:
+        state.composer &&
+        state.composer.inlineThreadId !== null &&
+        state.composer.inlineThreadId !== threadId
+          ? null
+          : state.composer,
+    }));
 
     if (threadId === null) {
       set({ loadingThreadId: null });
@@ -349,6 +400,142 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
 
   dismissToast: () => {
     set({ toast: null });
+  },
+
+  openNewComposer: () => {
+    const { accounts, selectedAccountId } = get();
+    if (accounts.length === 0) {
+      get().showToast('Connect an account before composing', undefined, false);
+      return;
+    }
+    const defaultAccountId =
+      selectedAccountId && accounts.some((a) => a.id === selectedAccountId)
+        ? selectedAccountId
+        : (accounts[0]?.id ?? '');
+
+    set((state) => ({
+      composerSessionId: state.composerSessionId + 1,
+      composer: {
+        mode: 'new',
+        inlineThreadId: null,
+        accountId: defaultAccountId,
+        to: [],
+        cc: [],
+        subject: '',
+        bodyHtml: '',
+        bodyText: '',
+        inReplyTo: null,
+        references: [],
+        quotedText: '',
+        quotedHtml: '',
+      },
+    }));
+  },
+
+  openReplyComposer: async (messageId, mode) => {
+    const { accounts } = get();
+    if (accounts.length === 0) {
+      get().showToast('Connect an account before composing', undefined, false);
+      return;
+    }
+    const ctx = await window.mail.getReplyContext(messageId, mode);
+    if (!ctx) {
+      return;
+    }
+
+    const inlineThreadId = ctx.threadId ?? get().selectedThreadId;
+    if (inlineThreadId !== null && get().selectedThreadId !== inlineThreadId) {
+      await get().selectThread(inlineThreadId);
+    }
+
+    const fallbackAccountId = get().selectedAccountId ?? get().accounts[0]?.id ?? '';
+    set((state) => ({
+      composerSessionId: state.composerSessionId + 1,
+      composer: {
+        mode,
+        inlineThreadId,
+        accountId: ctx.accountId || fallbackAccountId,
+        to: ctx.to,
+        cc: ctx.cc,
+        subject: ctx.subject,
+        bodyHtml: '',
+        bodyText: '',
+        inReplyTo: ctx.inReplyTo,
+        references: ctx.references,
+        quotedText: ctx.quotedText,
+        quotedHtml: ctx.quotedHtml,
+      },
+    }));
+  },
+
+  openDraftComposer: async (draft) => {
+    let inlineThreadId: number | null = null;
+    if (draft.threadId !== null) {
+      const state = get();
+      const inList =
+        state.personalThreads.some((t) => t.id === draft.threadId) ||
+        state.stackGroups.some((g) => g.threads.some((t) => t.id === draft.threadId)) ||
+        state.starredThreads.some((t) => t.id === draft.threadId);
+      if (inList) {
+        await get().selectThread(draft.threadId);
+        inlineThreadId = draft.threadId;
+      } else {
+        try {
+          const detail = await window.mail.getThreadDetail(draft.threadId);
+          if (detail) {
+            set((s) => ({
+              selectedThreadId: draft.threadId,
+              threadDetails: { ...s.threadDetails, [detail.id]: detail },
+              loadingThreadId: null,
+            }));
+            inlineThreadId = draft.threadId;
+          }
+        } catch {
+          // Thread is unavailable; fall back to modal composer.
+        }
+      }
+    }
+
+    const fallbackAccountId = get().selectedAccountId ?? get().accounts[0]?.id ?? '';
+    const mode: ComposeMode = draft.inReplyTo || inlineThreadId !== null ? 'reply' : 'new';
+
+    set((state) => ({
+      composerSessionId: state.composerSessionId + 1,
+      composer: {
+        mode,
+        inlineThreadId,
+        draftId: draft.id,
+        accountId: draft.accountId || fallbackAccountId,
+        to: draft.to,
+        cc: draft.cc,
+        subject: draft.subject,
+        bodyHtml: draft.bodyHtml,
+        bodyText: draft.bodyText,
+        inReplyTo: draft.inReplyTo,
+        references: draft.references,
+        quotedText: draft.quotedText ?? '',
+        quotedHtml: draft.quotedHtml ?? '',
+        attachments: draft.attachments ?? [],
+      },
+    }));
+  },
+
+  closeComposer: () => {
+    set({ composer: null });
+  },
+
+  setComposerDraftId: (draftId) => {
+    set((state) => {
+      if (!state.composer) {
+        return state;
+      }
+      return {
+        composer: {
+          ...state.composer,
+          draftId,
+        },
+      };
+    });
   },
 
   archiveThreads: async (threadIds) => {

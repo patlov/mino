@@ -103,6 +103,11 @@ export interface MailProvider {
   fetchBody(remoteId: string): Promise<ParsedBody>;
   fetchAttachment(remoteId: string, partId: string): Promise<Buffer>;
   apply(op: OutboxOp): Promise<ApplyResult | undefined>;
-  send(mime: Buffer): Promise<{ remoteId: string }>;
-  saveDraft(mime: Buffer, existingId?: string): Promise<{ remoteId: string }>;
+  send(mime: Buffer, opts?: { threadId?: string }): Promise<{ remoteId: string }>;
+  saveDraft(
+    mime: Buffer,
+    existingId?: string,
+    opts?: { threadId?: string },
+  ): Promise<{ remoteId: string; draftId?: string }>;
+  deleteDraft?(remoteId: string): Promise<void>;
 }

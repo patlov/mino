@@ -1,7 +1,8 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, safeStorage, session, shell } from 'electron';
 import { IPC_CHANNELS } from '../shared/ipc.js';
+import { ComposeService } from './compose/service.js';
 import { type MailDatabase, openDatabase } from './db/index.js';
 import { registerIpcHandlers } from './ipc.js';
 import { GmailProvider } from './providers/gmail/index.js';
@@ -223,11 +224,32 @@ app.whenReady().then(() => {
     },
   );
 
+  const composeService = new ComposeService({
+    db,
+    getProvider: (accountId) => syncManager?.getProviderForAccount(accountId) ?? null,
+    ensureBodyLoaded: async (messageId) => {
+      await syncManager?.getMessageDetail(messageId);
+    },
+    onThreadsChanged: (accountId) => broadcast(IPC_CHANNELS.threadsChanged, accountId),
+  });
+
   registerIpcHandlers(ipcMain, {
     db,
     secrets,
     syncManager,
     outbox: outboxService,
+    compose: composeService,
+    pickAttachments: async () => {
+      const res = await dialog.showOpenDialog({
+        properties: ['openFile', 'multiSelections'],
+      });
+      if (res.canceled) return [];
+      return res.filePaths.map((filePath) => ({
+        filename: basename(filePath),
+        path: filePath,
+        size: statSync(filePath).size,
+      }));
+    },
     autodiscoverImap: (email, protonBridge) => autodiscoverImap(email, protonBridge),
     testImapConnection: (input) =>
       testImapConnection({

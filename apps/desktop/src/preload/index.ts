@@ -42,6 +42,13 @@ const mailApi: MailApi = {
     ipcRenderer.invoke(IPC_CHANNELS.markStackRead, stackKey, accountId),
   undoAction: (actionId) => ipcRenderer.invoke(IPC_CHANNELS.undoAction, actionId),
   getOutboxCount: () => ipcRenderer.invoke(IPC_CHANNELS.getOutboxCount),
+  listDrafts: (accountId) => ipcRenderer.invoke(IPC_CHANNELS.listDrafts, accountId),
+  saveDraft: (input) => ipcRenderer.invoke(IPC_CHANNELS.saveDraft, input),
+  deleteDraft: (draftId) => ipcRenderer.invoke(IPC_CHANNELS.deleteDraft, draftId),
+  sendMail: (input) => ipcRenderer.invoke(IPC_CHANNELS.sendMail, input),
+  pickAttachments: () => ipcRenderer.invoke(IPC_CHANNELS.pickAttachments),
+  getReplyContext: (messageId, mode) =>
+    ipcRenderer.invoke(IPC_CHANNELS.getReplyContext, messageId, mode),
   getMessageDetail: (messageId) => ipcRenderer.invoke(IPC_CHANNELS.getMessageDetail, messageId),
   openAttachment: (attachmentId) => ipcRenderer.invoke(IPC_CHANNELS.openAttachment, attachmentId),
   saveAttachment: (attachmentId) => ipcRenderer.invoke(IPC_CHANNELS.saveAttachment, attachmentId),

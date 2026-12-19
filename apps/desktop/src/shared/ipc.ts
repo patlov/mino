@@ -23,6 +23,12 @@ export const IPC_CHANNELS = {
   markStackRead: 'mail:mark-stack-read',
   undoAction: 'mail:undo-action',
   getOutboxCount: 'mail:get-outbox-count',
+  listDrafts: 'mail:list-drafts',
+  saveDraft: 'mail:save-draft',
+  deleteDraft: 'mail:delete-draft',
+  sendMail: 'mail:send-mail',
+  pickAttachments: 'mail:pick-attachments',
+  getReplyContext: 'mail:get-reply-context',
   getMessageDetail: 'mail:get-message-detail',
   openAttachment: 'mail:open-attachment',
   saveAttachment: 'mail:save-attachment',
@@ -196,6 +202,63 @@ export interface ActionResult {
   undoable: boolean;
 }
 
+export type ComposeMode = 'new' | 'reply' | 'reply-all' | 'forward';
+
+export interface ComposeAttachmentInput {
+  filename: string;
+  path: string;
+  mime?: string;
+  size: number;
+}
+
+export interface ComposeDraftInput {
+  draftId?: number;
+  accountId: string;
+  to: string[];
+  cc: string[];
+  subject: string;
+  bodyText: string;
+  bodyHtml: string;
+  quotedText?: string;
+  quotedHtml?: string;
+  inReplyTo?: string | null;
+  references?: string[];
+  threadId?: number | null;
+  attachments?: ComposeAttachmentInput[];
+}
+
+export interface DraftRecord {
+  id: number;
+  accountId: string;
+  remoteId: string;
+  providerDraftId?: string | null;
+  threadId: number | null;
+  to: string[];
+  cc: string[];
+  subject: string;
+  bodyText: string;
+  bodyHtml: string;
+  quotedText: string;
+  quotedHtml: string;
+  attachments: ComposeAttachmentInput[];
+  inReplyTo: string | null;
+  references: string[];
+  updatedAt: number;
+}
+
+export interface ReplyContext {
+  mode: ComposeMode;
+  accountId: string;
+  threadId: number | null;
+  to: string[];
+  cc: string[];
+  subject: string;
+  inReplyTo: string | null;
+  references: string[];
+  quotedText: string;
+  quotedHtml: string;
+}
+
 export interface MailApi {
   getHealth(): Promise<HealthResponse>;
   listStacks(): Promise<StackRow[]>;
@@ -221,6 +284,15 @@ export interface MailApi {
   markStackRead(stackKey: string, accountId?: string | null): Promise<ActionResult>;
   undoAction(actionId: string): Promise<{ ok: boolean; label?: string }>;
   getOutboxCount(): Promise<number>;
+  listDrafts(accountId?: string | null): Promise<DraftRecord[]>;
+  saveDraft(input: ComposeDraftInput): Promise<DraftRecord>;
+  deleteDraft(draftId: number): Promise<void>;
+  sendMail(input: ComposeDraftInput): Promise<{ ok: true; remoteId: string }>;
+  pickAttachments(): Promise<ComposeAttachmentInput[]>;
+  getReplyContext(
+    messageId: number,
+    mode: 'reply' | 'reply-all' | 'forward',
+  ): Promise<ReplyContext | null>;
   getMessageDetail(messageId: number): Promise<MessageDetail | null>;
   openAttachment(attachmentId: number): Promise<{ ok: boolean; error?: string }>;
   saveAttachment(attachmentId: number): Promise<{ ok: boolean; path?: string; error?: string }>;
