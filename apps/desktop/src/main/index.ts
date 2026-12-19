@@ -2,16 +2,19 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, safeStorage, session, shell } from 'electron';
 import { IPC_CHANNELS } from '../shared/ipc.js';
+import { runLlmFallbackForAccount } from './classify/llm.js';
 import { ComposeService } from './compose/service.js';
 import { type MailDatabase, openDatabase } from './db/index.js';
 import { registerIpcHandlers } from './ipc.js';
 import { NotificationService } from './notifications.js';
+import { buildPaperCutContext, submitPaperCut } from './papercut.js';
 import { GmailProvider } from './providers/gmail/index.js';
 import { type OAuthTokens, runGmailOAuthLoopback } from './providers/gmail/oauth.js';
 import { autodiscoverImap } from './providers/imap/autodiscover.js';
 import { ImapProvider, testImapConnection } from './providers/imap/index.js';
 import { createFileSecretStore } from './secrets.js';
 import { buildAppShellCsp, classifyExternalUrl, isAllowedAppNavigation } from './security.js';
+import { getAppSettings } from './settings.js';
 import { SyncManager } from './sync/manager.js';
 import { OutboxActionService } from './sync/outbox.js';
 
@@ -221,6 +224,19 @@ app.whenReady().then(() => {
           notifications.notifyForNewMessages(db, messageIds);
         }
       },
+      onAfterClassify: (accountId) => {
+        if (!db) return;
+        const currentDb = db;
+        void runLlmFallbackForAccount(currentDb, secrets, accountId)
+          .then((res) => {
+            if (res.updatedThreads > 0) {
+              broadcast(IPC_CHANNELS.threadsChanged, accountId);
+            }
+          })
+          .catch(() => {
+            // Optional LLM fallback never disrupts sync.
+          });
+      },
     },
   );
 
@@ -299,6 +315,31 @@ app.whenReady().then(() => {
       };
     },
     openPath: (filePath) => shell.openPath(filePath),
+    capturePaperCutContext: async () => {
+      let screenshotDataUrl: string | null = null;
+      const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+      if (win && !win.isDestroyed()) {
+        try {
+          const image = await win.webContents.capturePage();
+          const size = image.getSize();
+          const resized = size.width > 1280 ? image.resize({ width: 1280 }) : image;
+          screenshotDataUrl = `data:image/png;base64,${resized.toPNG().toString('base64')}`;
+        } catch {
+          screenshotDataUrl = null;
+        }
+      }
+      return buildPaperCutContext({
+        appVersion: app.getVersion(),
+        electronVersion: process.versions.electron ?? 'unknown',
+        repo: db ? getAppSettings(db, secrets).paperCutRepo : '',
+        screenshotDataUrl,
+      });
+    },
+    submitPaperCutReport: async (input) =>
+      submitPaperCut(input, {
+        openExternal: (url) => shell.openExternal(url),
+        githubToken: process.env.GITHUB_TOKEN ?? null,
+      }),
     showSaveDialog: async (defaultFilename) => {
       const result = await dialog.showSaveDialog({ defaultPath: defaultFilename });
       return result.canceled ? null : (result.filePath ?? null);

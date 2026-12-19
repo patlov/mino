@@ -47,3 +47,15 @@
 - **Decision:** Call Gmail REST API v1 and Google OAuth 2.0 endpoints directly with Node's built-in `fetch` instead of installing the `googleapis` monorepo package.
 - **Why:** `googleapis` pulls in ~180 MB of unrelated Google APIs; direct typed `fetch` uses zero extra dependencies, bundles cleanly, and tests deterministically against local HTTP fixtures.
 - **Alternatives:** Installing `googleapis` or `@googleapis/gmail`.
+
+## 2026-12-19 — Index `snippet` alongside `body_text` in `messages_fts` (migration v3)
+
+- **Decision:** Rebuild `messages_fts` to index `(subject, from_name, from_addr, to_text, snippet, body_text)` via forward-only migration `0003_fts_include_snippet`.
+- **Why:** Messages synced in metadata-only mode (before lazy body download) have `body_text = NULL` while `snippet` holds the preview text. Indexing `snippet` makes every synced message immediately searchable via FTS5 without downloading every body upfront.
+- **Alternatives:** Eagerly downloading all 90 days of full message bodies on initial sync (too slow and bandwidth-heavy).
+
+## 2026-12-19 — Optional LLM classifier fallback via direct `fetch` and `safeStorage`
+
+- **Decision:** Keep the optional LLM classifier fallback off by default, call Anthropic/OpenAI/Ollama endpoints via native `fetch` without vendor SDKs, store any API key only in `safeStorage`, and gate invocations strictly to threads where the deterministic classifier returned `weakSingleSoftSignal === true`.
+- **Why:** Zero added bundle weight, no data sent to any third party unless explicitly enabled by the user, minimal 500-char payload (never attachments), and sender-level SQLite caching (`llm_sender_cache`) prevents redundant API calls.
+- **Alternatives:** Bundling `@anthropic-ai/sdk` and `openai` SDKs (unnecessary weight for one JSON-returning prompt).

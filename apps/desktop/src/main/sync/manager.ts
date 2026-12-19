@@ -33,6 +33,7 @@ import {
   resolveInFilters,
   searchLocalThreads,
 } from '../search/index.js';
+import { getAppSettings } from '../settings.js';
 
 export type ProviderFactory = (account: StoredAccount) => MailProvider | null;
 
@@ -41,6 +42,7 @@ export interface SyncManagerEvents {
   onSyncStatusChanged?: (status: SyncStatus) => void;
   onBeforeSync?: (accountId: string) => Promise<void> | void;
   onNewMessages?: (messageIds: number[]) => void;
+  onAfterClassify?: (accountId: string) => void;
 }
 
 export class SyncManager {
@@ -168,11 +170,12 @@ export class SyncManager {
         Boolean(account.syncState.folders && Object.keys(account.syncState.folders).length > 0);
 
       let syncedCount = prev?.syncedCount ?? 0;
-      const syncWindowMinDate = Date.now() - this.sinceDays * 86_400_000;
+      const effectiveSinceDays = getAppSettings(this.db).syncWindowDays || this.sinceDays;
+      const syncWindowMinDate = Date.now() - effectiveSinceDays * 86_400_000;
 
       if (!hasExistingState) {
         const seenRemoteIds: string[] = [];
-        const nextState = await provider.initialSync({ sinceDays: this.sinceDays }, (batch) => {
+        const nextState = await provider.initialSync({ sinceDays: effectiveSinceDays }, (batch) => {
           for (const msg of batch) {
             seenRemoteIds.push(msg.remoteId);
           }
@@ -323,6 +326,7 @@ export class SyncManager {
     }
     refreshSenderStats(this.db, account.id, account.email);
     classifyAccountThreads(this.db, account.id);
+    this.events.onAfterClassify?.(account.id);
   }
 
   async getMessageDetail(messageId: number): Promise<MessageDetail | null> {

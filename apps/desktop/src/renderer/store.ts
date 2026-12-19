@@ -1,16 +1,20 @@
 import { create } from 'zustand';
 import type {
   AccountSummary,
+  AllowedImageSender,
+  AppSettings,
   ComposeAttachmentInput,
   ComposeMode,
   DraftRecord,
   HealthResponse,
   MoveSenderInput,
+  PaperCutContext,
   StackGroupItem,
   StackRow,
   SyncStatus,
   ThreadDetail,
   ThreadListItem,
+  UpdateAppSettingsInput,
 } from '../shared/ipc.js';
 
 export type ActiveView = 'inbox' | 'starred' | 'search';
@@ -65,7 +69,12 @@ export interface MailStoreState {
   threadDetails: Record<number, ThreadDetail>;
   loadingThreadId: number | null;
   syncStatuses: Record<string, SyncStatus>;
+  settings: AppSettings | null;
+  allowedImageSenders: AllowedImageSender[];
   showAccountModal: boolean;
+  showSettingsModal: boolean;
+  showPaperCutModal: boolean;
+  paperCutContext: PaperCutContext | null;
   showCommandPalette: boolean;
   movePopoverNonce: number;
   toast: ToastState | null;
@@ -109,6 +118,13 @@ export interface MailStoreState {
   rerunClassifier: () => Promise<void>;
   triggerSync: (accountId?: string) => Promise<void>;
   setShowAccountModal: (open: boolean) => void;
+  setShowSettingsModal: (open: boolean) => void;
+  openPaperCutModal: () => Promise<void>;
+  closePaperCutModal: () => void;
+  updateSettings: (input: UpdateAppSettingsInput) => Promise<void>;
+  allowImageSender: (address: string) => Promise<void>;
+  revokeImageSender: (address: string) => Promise<void>;
+  removeAccount: (accountId: string) => Promise<void>;
   setHoveredLinkUrl: (url: string) => void;
   updateSyncStatus: (status: SyncStatus) => void;
 }
@@ -147,7 +163,12 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
   threadDetails: {},
   loadingThreadId: null,
   syncStatuses: {},
+  settings: null,
+  allowedImageSenders: [],
   showAccountModal: false,
+  showSettingsModal: false,
+  showPaperCutModal: false,
+  paperCutContext: null,
   showCommandPalette: false,
   movePopoverNonce: 0,
   toast: null,
@@ -159,13 +180,16 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
   bootstrap: async () => {
     try {
       const selectedAccountId = get().selectedAccountId;
-      const [health, stacksMeta, accounts, statuses, drafts] = await Promise.all([
-        window.mail.getHealth(),
-        window.mail.listStacks(),
-        window.mail.listAccounts(),
-        window.mail.getSyncStatus(),
-        window.mail.listDrafts(selectedAccountId),
-      ]);
+      const [health, stacksMeta, accounts, statuses, drafts, settings, allowedImageSenders] =
+        await Promise.all([
+          window.mail.getHealth(),
+          window.mail.listStacks(),
+          window.mail.listAccounts(),
+          window.mail.getSyncStatus(),
+          window.mail.listDrafts(selectedAccountId),
+          window.mail.getSettings(),
+          window.mail.listAllowedImageSenders(),
+        ]);
 
       const validSelectedAccountId =
         selectedAccountId && accounts.some((a) => a.id === selectedAccountId)
@@ -177,6 +201,8 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
         stacksMeta,
         accounts,
         drafts,
+        settings,
+        allowedImageSenders,
         selectedAccountId: validSelectedAccountId,
         syncStatuses: toStatusMap(statuses),
         bootError: null,
@@ -735,6 +761,47 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
 
   setShowAccountModal: (open) => {
     set({ showAccountModal: open });
+  },
+
+  setShowSettingsModal: (open) => {
+    set({ showSettingsModal: open });
+    if (open) {
+      void Promise.all([window.mail.getSettings(), window.mail.listAllowedImageSenders()]).then(
+        ([settings, allowedImageSenders]) => {
+          set({ settings, allowedImageSenders });
+        },
+      );
+    }
+  },
+
+  openPaperCutModal: async () => {
+    const context = await window.mail.capturePaperCutContext();
+    set({ paperCutContext: context, showPaperCutModal: true });
+  },
+
+  closePaperCutModal: () => {
+    set({ showPaperCutModal: false, paperCutContext: null });
+  },
+
+  updateSettings: async (input) => {
+    const settings = await window.mail.updateSettings(input);
+    set({ settings });
+  },
+
+  allowImageSender: async (address) => {
+    const allowedImageSenders = await window.mail.allowImageSender(address);
+    set({ allowedImageSenders });
+  },
+
+  revokeImageSender: async (address) => {
+    const allowedImageSenders = await window.mail.revokeImageSender(address);
+    set({ allowedImageSenders });
+  },
+
+  removeAccount: async (accountId) => {
+    await window.mail.removeAccount(accountId);
+    await get().refreshAccounts();
+    await get().refreshInbox();
   },
 
   setHoveredLinkUrl: (url) => {
