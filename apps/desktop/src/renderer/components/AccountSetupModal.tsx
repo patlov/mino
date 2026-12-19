@@ -31,6 +31,9 @@ export function AccountSetupModal() {
   const setShowAccountModal = useMailStore((s) => s.setShowAccountModal);
   const refreshAccounts = useMailStore((s) => s.refreshAccounts);
 
+  const [providerTab, setProviderTab] = useState<'gmail' | 'imap'>('gmail');
+  const [gmailClientId, setGmailClientId] = useState('');
+  const [connectingGmail, setConnectingGmail] = useState(false);
   const [form, setForm] = useState<FormState>(INITIAL_FORM);
   const [discovering, setDiscovering] = useState(false);
   const [discoverNote, setDiscoverNote] = useState<string | null>(null);
@@ -203,6 +206,21 @@ export function AccountSetupModal() {
     }
   }
 
+  async function handleConnectGmail() {
+    setConnectingGmail(true);
+    setSubmitError(null);
+    try {
+      await window.mail.connectGmailAccount(gmailClientId.trim() || undefined);
+      await refreshAccounts();
+      setGmailClientId('');
+      setShowAccountModal(false);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Google sign-in failed.');
+    } finally {
+      setConnectingGmail(false);
+    }
+  }
+
   function handleClose() {
     setShowAccountModal(false);
   }
@@ -225,7 +243,7 @@ export function AccountSetupModal() {
             id="account-modal-title"
             className="text-[14.5px] font-semibold text-neutral-950 dark:text-neutral-50"
           >
-            Connect IMAP Account
+            Connect Account
           </h2>
           <button
             type="button"
@@ -237,230 +255,299 @@ export function AccountSetupModal() {
           </button>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5 px-5 py-4">
-          <div>
-            <label
-              htmlFor="account-email"
-              className="mb-1 block text-[12px] font-medium text-neutral-700 dark:text-neutral-300"
-            >
-              Email address
-            </label>
-            <div className="flex gap-2">
-              <input
-                id="account-email"
-                type="email"
-                required
-                value={form.email}
-                onChange={(e) => updateField('email', e.target.value)}
-                placeholder="you@example.com"
-                className="h-8 min-w-0 flex-1 rounded-md border border-neutral-300 bg-white px-2.5 text-[13px] text-neutral-900 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
-              />
-              <button
-                type="button"
-                disabled={discovering}
-                onClick={() => void runAutodiscover(form.email, form.protonBridge)}
-                className="h-8 shrink-0 rounded-md border border-neutral-300 bg-neutral-50 px-2.5 text-[12px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
-              >
-                {discovering ? 'Detecting…' : 'Autodiscover'}
-              </button>
-            </div>
-          </div>
+        <div className="flex border-b border-neutral-200 px-5 pt-2 dark:border-neutral-800">
+          <button
+            type="button"
+            onClick={() => {
+              setProviderTab('gmail');
+              setSubmitError(null);
+            }}
+            className={`border-b-2 px-3 pb-2 text-[13px] font-medium transition-colors ${
+              providerTab === 'gmail'
+                ? 'border-neutral-900 text-neutral-950 dark:border-neutral-100 dark:text-neutral-50'
+                : 'border-transparent text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200'
+            }`}
+          >
+            Gmail
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setProviderTab('imap');
+              setSubmitError(null);
+            }}
+            className={`border-b-2 px-3 pb-2 text-[13px] font-medium transition-colors ${
+              providerTab === 'imap'
+                ? 'border-neutral-900 text-neutral-950 dark:border-neutral-100 dark:text-neutral-50'
+                : 'border-transparent text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200'
+            }`}
+          >
+            IMAP / Proton Bridge
+          </button>
+        </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label
-                htmlFor="account-password"
-                className="mb-1 block text-[12px] font-medium text-neutral-700 dark:text-neutral-300"
-              >
-                App Password
-              </label>
-              <input
-                id="account-password"
-                type="password"
-                required
-                value={form.password}
-                onChange={(e) => updateField('password', e.target.value)}
-                placeholder="••••••••••••"
-                className="h-8 w-full rounded-md border border-neutral-300 bg-white px-2.5 text-[13px] text-neutral-900 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="account-name"
-                className="mb-1 block text-[12px] font-medium text-neutral-700 dark:text-neutral-300"
-              >
-                Display name
-              </label>
-              <input
-                id="account-name"
-                type="text"
-                value={form.displayName}
-                onChange={(e) => updateField('displayName', e.target.value)}
-                placeholder="Optional"
-                className="h-8 w-full rounded-md border border-neutral-300 bg-white px-2.5 text-[13px] text-neutral-900 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
-              />
-            </div>
-          </div>
-
-          <label className="flex cursor-pointer items-center justify-between rounded-lg border border-neutral-200 bg-neutral-50/80 px-3 py-2 text-[12.5px] dark:border-neutral-800 dark:bg-neutral-950/60">
-            <span className="font-medium text-neutral-800 dark:text-neutral-200">
-              Proton Mail Bridge (127.0.0.1)
-            </span>
-            <input
-              type="checkbox"
-              checked={form.protonBridge}
-              onChange={(e) => void handleProtonToggle(e.target.checked)}
-              className="h-4 w-4 accent-blue-600"
-            />
-          </label>
-
-          {discoverNote && (
-            <p className="text-[12px] text-neutral-500 dark:text-neutral-400">{discoverNote}</p>
-          )}
-
-          <div className="grid grid-cols-3 gap-2.5">
-            <div className="col-span-2">
-              <label
-                htmlFor="imap-host"
-                className="mb-1 block text-[12px] font-medium text-neutral-700 dark:text-neutral-300"
-              >
-                IMAP host
-              </label>
-              <input
-                id="imap-host"
-                type="text"
-                required
-                value={form.imapHost}
-                onChange={(e) => updateField('imapHost', e.target.value)}
-                placeholder="imap.example.com"
-                className="h-8 w-full rounded-md border border-neutral-300 bg-white px-2.5 text-[13px] text-neutral-900 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="imap-port"
-                className="mb-1 block text-[12px] font-medium text-neutral-700 dark:text-neutral-300"
-              >
-                IMAP port
-              </label>
-              <input
-                id="imap-port"
-                type="number"
-                required
-                value={form.imapPort}
-                onChange={(e) => updateField('imapPort', e.target.value)}
-                className="h-8 w-full rounded-md border border-neutral-300 bg-white px-2.5 text-[13px] text-neutral-900 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2.5">
-            <div className="col-span-2">
-              <label
-                htmlFor="smtp-host"
-                className="mb-1 block text-[12px] font-medium text-neutral-700 dark:text-neutral-300"
-              >
-                SMTP host
-              </label>
-              <input
-                id="smtp-host"
-                type="text"
-                value={form.smtpHost}
-                onChange={(e) => updateField('smtpHost', e.target.value)}
-                placeholder="smtp.example.com"
-                className="h-8 w-full rounded-md border border-neutral-300 bg-white px-2.5 text-[13px] text-neutral-900 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="smtp-port"
-                className="mb-1 block text-[12px] font-medium text-neutral-700 dark:text-neutral-300"
-              >
-                SMTP port
-              </label>
-              <input
-                id="smtp-port"
-                type="number"
-                value={form.smtpPort}
-                onChange={(e) => updateField('smtpPort', e.target.value)}
-                className="h-8 w-full rounded-md border border-neutral-300 bg-white px-2.5 text-[13px] text-neutral-900 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label
-              htmlFor="tls-mode"
-              className="mb-1 block text-[12px] font-medium text-neutral-700 dark:text-neutral-300"
-            >
-              TLS mode
-            </label>
-            <select
-              id="tls-mode"
-              value={form.tlsMode}
-              onChange={(e) => updateField('tlsMode', e.target.value as TlsMode)}
-              className="h-8 w-full rounded-md border border-neutral-300 bg-white px-2.5 text-[13px] text-neutral-900 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
-            >
-              <option value="tls">TLS (implicit SSL/TLS)</option>
-              <option value="starttls">STARTTLS</option>
-              <option value="proton-bridge">Proton Mail Bridge (127.0.0.1)</option>
-            </select>
-          </div>
-
-          {testResult && (
-            <div
-              className={`rounded-md border px-3 py-2 text-[12.5px] ${
-                testResult.ok
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300'
-                  : 'border-red-200 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300'
-              }`}
-            >
-              {testResult.ok ? (
-                <span>
-                  ✓ Connected
-                  {typeof testResult.folderCount === 'number'
-                    ? ` · ${testResult.folderCount} ${testResult.folderCount === 1 ? 'folder' : 'folders'}`
-                    : ''}
-                </span>
-              ) : (
-                <span>✕ {testResult.error ?? 'Connection failed'}</span>
-              )}
-            </div>
-          )}
-
-          {submitError && (
-            <p className="text-[12.5px] text-red-600 dark:text-red-400">{submitError}</p>
-          )}
-
-          <div className="flex items-center justify-between gap-2 border-t border-neutral-200 pt-3.5 dark:border-neutral-800">
+        {providerTab === 'gmail' ? (
+          <div className="space-y-4 px-5 py-5">
+            <p className="text-[13px] leading-relaxed text-neutral-600 dark:text-neutral-400">
+              Sign in with Google via OAuth 2.0 PKCE in your system browser. Tokens stay encrypted
+              in your local Keychain.
+            </p>
             <button
               type="button"
-              disabled={testing || saving}
-              onClick={() => void handleTestConnection()}
-              className="h-8 rounded-md border border-neutral-300 bg-white px-3 text-[12.5px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
+              disabled={connectingGmail}
+              onClick={() => void handleConnectGmail()}
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-neutral-900 px-4 py-2.5 text-[13px] font-medium text-white transition-colors hover:bg-neutral-800 disabled:opacity-50 dark:bg-neutral-100 dark:text-neutral-950 dark:hover:bg-neutral-200"
             >
-              {testing ? 'Testing…' : 'Test connection'}
+              {connectingGmail ? 'Waiting for browser sign-in…' : 'Sign in with Google'}
             </button>
+            <div>
+              <label
+                htmlFor="gmail-client-id"
+                className="mb-1 block text-[11.5px] font-medium text-neutral-500 dark:text-neutral-400"
+              >
+                OAuth Client ID override (optional if set in .env)
+              </label>
+              <input
+                id="gmail-client-id"
+                type="text"
+                value={gmailClientId}
+                onChange={(e) => setGmailClientId(e.target.value)}
+                placeholder="123456789-abc.apps.googleusercontent.com"
+                className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-[12.5px] text-neutral-900 placeholder:text-neutral-400 focus:border-blue-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+              />
+            </div>
+            {submitError && (
+              <div className="rounded-md bg-red-50 px-3 py-2 text-[12px] text-red-700 dark:bg-red-950/40 dark:text-red-300">
+                {submitError}
+              </div>
+            )}
+          </div>
+        ) : (
+          <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5 px-5 py-4">
+            <div>
+              <label
+                htmlFor="account-email"
+                className="mb-1 block text-[12px] font-medium text-neutral-700 dark:text-neutral-300"
+              >
+                Email address
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="account-email"
+                  type="email"
+                  required
+                  value={form.email}
+                  onChange={(e) => updateField('email', e.target.value)}
+                  placeholder="you@example.com"
+                  className="h-8 min-w-0 flex-1 rounded-md border border-neutral-300 bg-white px-2.5 text-[13px] text-neutral-900 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                />
+                <button
+                  type="button"
+                  disabled={discovering}
+                  onClick={() => void runAutodiscover(form.email, form.protonBridge)}
+                  className="h-8 shrink-0 rounded-md border border-neutral-300 bg-neutral-50 px-2.5 text-[12px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
+                >
+                  {discovering ? 'Detecting…' : 'Autodiscover'}
+                </button>
+              </div>
+            </div>
 
-            <div className="flex items-center gap-2">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="account-password"
+                  className="mb-1 block text-[12px] font-medium text-neutral-700 dark:text-neutral-300"
+                >
+                  App Password
+                </label>
+                <input
+                  id="account-password"
+                  type="password"
+                  required
+                  value={form.password}
+                  onChange={(e) => updateField('password', e.target.value)}
+                  placeholder="••••••••••••"
+                  className="h-8 w-full rounded-md border border-neutral-300 bg-white px-2.5 text-[13px] text-neutral-900 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="account-name"
+                  className="mb-1 block text-[12px] font-medium text-neutral-700 dark:text-neutral-300"
+                >
+                  Display name
+                </label>
+                <input
+                  id="account-name"
+                  type="text"
+                  value={form.displayName}
+                  onChange={(e) => updateField('displayName', e.target.value)}
+                  placeholder="Optional"
+                  className="h-8 w-full rounded-md border border-neutral-300 bg-white px-2.5 text-[13px] text-neutral-900 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                />
+              </div>
+            </div>
+
+            <label className="flex cursor-pointer items-center justify-between rounded-lg border border-neutral-200 bg-neutral-50/80 px-3 py-2 text-[12.5px] dark:border-neutral-800 dark:bg-neutral-950/60">
+              <span className="font-medium text-neutral-800 dark:text-neutral-200">
+                Proton Mail Bridge (127.0.0.1)
+              </span>
+              <input
+                type="checkbox"
+                checked={form.protonBridge}
+                onChange={(e) => void handleProtonToggle(e.target.checked)}
+                className="h-4 w-4 accent-blue-600"
+              />
+            </label>
+
+            {discoverNote && (
+              <p className="text-[12px] text-neutral-500 dark:text-neutral-400">{discoverNote}</p>
+            )}
+
+            <div className="grid grid-cols-3 gap-2.5">
+              <div className="col-span-2">
+                <label
+                  htmlFor="imap-host"
+                  className="mb-1 block text-[12px] font-medium text-neutral-700 dark:text-neutral-300"
+                >
+                  IMAP host
+                </label>
+                <input
+                  id="imap-host"
+                  type="text"
+                  required
+                  value={form.imapHost}
+                  onChange={(e) => updateField('imapHost', e.target.value)}
+                  placeholder="imap.example.com"
+                  className="h-8 w-full rounded-md border border-neutral-300 bg-white px-2.5 text-[13px] text-neutral-900 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="imap-port"
+                  className="mb-1 block text-[12px] font-medium text-neutral-700 dark:text-neutral-300"
+                >
+                  IMAP port
+                </label>
+                <input
+                  id="imap-port"
+                  type="number"
+                  required
+                  value={form.imapPort}
+                  onChange={(e) => updateField('imapPort', e.target.value)}
+                  className="h-8 w-full rounded-md border border-neutral-300 bg-white px-2.5 text-[13px] text-neutral-900 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5">
+              <div className="col-span-2">
+                <label
+                  htmlFor="smtp-host"
+                  className="mb-1 block text-[12px] font-medium text-neutral-700 dark:text-neutral-300"
+                >
+                  SMTP host
+                </label>
+                <input
+                  id="smtp-host"
+                  type="text"
+                  value={form.smtpHost}
+                  onChange={(e) => updateField('smtpHost', e.target.value)}
+                  placeholder="smtp.example.com"
+                  className="h-8 w-full rounded-md border border-neutral-300 bg-white px-2.5 text-[13px] text-neutral-900 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="smtp-port"
+                  className="mb-1 block text-[12px] font-medium text-neutral-700 dark:text-neutral-300"
+                >
+                  SMTP port
+                </label>
+                <input
+                  id="smtp-port"
+                  type="number"
+                  value={form.smtpPort}
+                  onChange={(e) => updateField('smtpPort', e.target.value)}
+                  className="h-8 w-full rounded-md border border-neutral-300 bg-white px-2.5 text-[13px] text-neutral-900 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="tls-mode"
+                className="mb-1 block text-[12px] font-medium text-neutral-700 dark:text-neutral-300"
+              >
+                TLS mode
+              </label>
+              <select
+                id="tls-mode"
+                value={form.tlsMode}
+                onChange={(e) => updateField('tlsMode', e.target.value as TlsMode)}
+                className="h-8 w-full rounded-md border border-neutral-300 bg-white px-2.5 text-[13px] text-neutral-900 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+              >
+                <option value="tls">TLS (implicit SSL/TLS)</option>
+                <option value="starttls">STARTTLS</option>
+                <option value="proton-bridge">Proton Mail Bridge (127.0.0.1)</option>
+              </select>
+            </div>
+
+            {testResult && (
+              <div
+                className={`rounded-md border px-3 py-2 text-[12.5px] ${
+                  testResult.ok
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300'
+                    : 'border-red-200 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300'
+                }`}
+              >
+                {testResult.ok ? (
+                  <span>
+                    ✓ Connected
+                    {typeof testResult.folderCount === 'number'
+                      ? ` · ${testResult.folderCount} ${testResult.folderCount === 1 ? 'folder' : 'folders'}`
+                      : ''}
+                  </span>
+                ) : (
+                  <span>✕ {testResult.error ?? 'Connection failed'}</span>
+                )}
+              </div>
+            )}
+
+            {submitError && (
+              <p className="text-[12.5px] text-red-600 dark:text-red-400">{submitError}</p>
+            )}
+
+            <div className="flex items-center justify-between gap-2 border-t border-neutral-200 pt-3.5 dark:border-neutral-800">
               <button
                 type="button"
-                onClick={handleClose}
-                className="h-8 rounded-md px-3 text-[12.5px] font-medium text-neutral-600 transition-colors hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800"
+                disabled={testing || saving}
+                onClick={() => void handleTestConnection()}
+                className="h-8 rounded-md border border-neutral-300 bg-white px-3 text-[12.5px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
               >
-                Cancel
+                {testing ? 'Testing…' : 'Test connection'}
               </button>
-              <button
-                type="submit"
-                disabled={saving || testing}
-                className="h-8 rounded-md bg-neutral-900 px-3.5 text-[12.5px] font-medium text-white transition-colors hover:bg-neutral-800 disabled:opacity-50 dark:bg-neutral-100 dark:text-neutral-900 dark:hover:bg-neutral-200"
-              >
-                {saving ? 'Adding…' : 'Add account'}
-              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleClose}
+                  className="h-8 rounded-md px-3 text-[12.5px] font-medium text-neutral-600 transition-colors hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving || testing}
+                  className="h-8 rounded-md bg-neutral-900 px-3.5 text-[12.5px] font-medium text-white transition-colors hover:bg-neutral-800 disabled:opacity-50 dark:bg-neutral-100 dark:text-neutral-900 dark:hover:bg-neutral-200"
+                >
+                  {saving ? 'Adding…' : 'Add account'}
+                </button>
+              </div>
             </div>
-          </div>
-        </form>
+          </form>
+        )}
       </div>
     </div>
   );

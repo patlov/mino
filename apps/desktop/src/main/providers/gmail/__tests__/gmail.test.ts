@@ -1,0 +1,421 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { openDatabase } from '../../../db/index.js';
+import { getAccount, insertAccount, listInboxMessages } from '../../../db/queries.js';
+import { SyncManager } from '../../../sync/manager.js';
+import type { MailProvider, RawMessage } from '../../types.js';
+import { GmailProvider, mapGmailMessageToRaw } from '../index.js';
+import { generatePkcePair, runGmailOAuthLoopback } from '../oauth.js';
+
+function base64Url(input: string | Buffer): string {
+  return Buffer.from(input)
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+describe('Gmail OAuth PKCE loopback flow', () => {
+  it('generates valid PKCE pair and completes real loopback callback + token exchange', async () => {
+    const { codeVerifier, codeChallenge } = generatePkcePair();
+    expect(codeVerifier.length).toBeGreaterThanOrEqual(43);
+    expect(codeChallenge).not.toBe(codeVerifier);
+
+    // Local mock token endpoint
+    const tokenServer = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const form = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+      expect(form.get('grant_type')).toBe('authorization_code');
+      expect(form.get('code')).toBe('demo-auth-code');
+      expect(form.get('code_verifier')).toBeTruthy();
+
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          access_token: 'access-123',
+          refresh_token: 'refresh-456',
+          expires_in: 3600,
+        }),
+      );
+    });
+
+    await new Promise<void>((resolve) => tokenServer.listen(0, '127.0.0.1', resolve));
+    const addr = tokenServer.address();
+    if (!addr || typeof addr === 'string') throw new Error('Bad address');
+
+    try {
+      const tokens = await runGmailOAuthLoopback(
+        {
+          clientId: 'test-client-id',
+          tokenUrl: `http://127.0.0.1:${addr.port}/token`,
+        },
+        async (authUrl) => {
+          const parsed = new URL(authUrl);
+          expect(parsed.searchParams.get('code_challenge_method')).toBe('S256');
+          expect(parsed.searchParams.get('client_id')).toBe('test-client-id');
+          const redirectUri = parsed.searchParams.get('redirect_uri');
+          const state = parsed.searchParams.get('state');
+          if (!redirectUri || !state) throw new Error('Missing OAuth params');
+
+          // Simulate browser redirect back to 127.0.0.1:<port>/oauth2callback
+          const cb = await fetch(`${redirectUri}?code=demo-auth-code&state=${state}`);
+          expect(cb.status).toBe(200);
+        },
+      );
+
+      expect(tokens.accessToken).toBe('access-123');
+      expect(tokens.refreshToken).toBe('refresh-456');
+    } finally {
+      tokenServer.close();
+    }
+  });
+
+  it('rejects callback with mismatched state', async () => {
+    await expect(
+      runGmailOAuthLoopback(
+        { clientId: 'test-client-id' },
+        async (authUrl) => {
+          const redirectUri = new URL(authUrl).searchParams.get('redirect_uri');
+          await fetch(`${redirectUri}?code=abc&state=wrong-state`);
+        },
+        { timeoutMs: 3000 },
+      ),
+    ).rejects.toThrow(/Invalid OAuth callback state/);
+  });
+});
+
+describe('GmailProvider sync, history fallback, MIME body, and unified inbox', () => {
+  it('maps Gmail metadata including threadId and category labels', () => {
+    const raw = mapGmailMessageToRaw({
+      id: 'gm-1',
+      threadId: 'thr-99',
+      labelIds: ['INBOX', 'UNREAD', 'CATEGORY_PROMOTIONS'],
+      snippet: 'Big spring sale',
+      internalDate: '1700000005000',
+      sizeEstimate: 2048,
+      payload: {
+        headers: [
+          { name: 'From', value: '"Acme Shop" <deals@acme.example>' },
+          { name: 'To', value: 'Patrick <patrick@gmail.com>' },
+          { name: 'Subject', value: '50% off today' },
+          { name: 'List-Unsubscribe', value: '<https://acme.example/unsub>' },
+        ],
+      },
+    });
+
+    expect(raw.remoteId).toBe('gm-1');
+    expect(raw.remoteThreadId).toBe('thr-99');
+    expect(raw.isRead).toBe(false);
+    expect(raw.inInbox).toBe(true);
+    expect(raw.gmailCategories).toEqual(['CATEGORY_PROMOTIONS']);
+    expect(raw.headers['x-gmail-categories']).toEqual(['CATEGORY_PROMOTIONS']);
+    expect(raw.headers['list-unsubscribe']).toBe('<https://acme.example/unsub>');
+    expect(raw.from).toEqual({ name: 'Acme Shop', address: 'deals@acme.example' });
+  });
+
+  it('syncs metadata, runs history incremental sync, handles 404 expired historyId, and parses raw MIME', async () => {
+    let historyExpired = false;
+    const messages = new Map<string, Record<string, unknown>>([
+      [
+        'm1',
+        {
+          id: 'm1',
+          threadId: 't1',
+          labelIds: ['INBOX', 'UNREAD'],
+          snippet: 'Hello from Gmail',
+          internalDate: '1700000001000',
+          payload: {
+            headers: [
+              { name: 'From', value: 'Alice <alice@example.com>' },
+              { name: 'To', value: 'me@gmail.com' },
+              { name: 'Subject', value: 'Lunch tomorrow?' },
+            ],
+          },
+        },
+      ],
+      [
+        'm2',
+        {
+          id: 'm2',
+          threadId: 't2',
+          labelIds: ['INBOX', 'CATEGORY_UPDATES'],
+          snippet: 'Receipt attached',
+          internalDate: '1700000002000',
+          payload: {
+            headers: [
+              { name: 'From', value: 'Billing <billing@vendor.example>' },
+              { name: 'To', value: 'me@gmail.com' },
+              { name: 'Subject', value: 'Invoice #1042' },
+            ],
+          },
+        },
+      ],
+    ]);
+
+    const mimeSource = [
+      'From: Alice <alice@example.com>',
+      'To: me@gmail.com',
+      'Subject: Lunch tomorrow?',
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/mixed; boundary="b1"',
+      '',
+      '--b1',
+      'Content-Type: text/html; charset=utf-8',
+      '',
+      '<p>See you at 12:30!</p><img src="cid:logo1">',
+      '--b1',
+      'Content-Type: image/png; name="logo.png"',
+      'Content-Transfer-Encoding: base64',
+      'Content-ID: <logo1>',
+      'Content-Disposition: inline; filename="logo.png"',
+      '',
+      Buffer.from('fakepng').toString('base64'),
+      '--b1--',
+    ].join('\r\n');
+
+    let currentHistoryId = '100';
+    let tokenRefreshes = 0;
+
+    const mockFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+      );
+      if (url.pathname.endsWith('/token')) {
+        tokenRefreshes += 1;
+        return new Response(JSON.stringify({ access_token: 'refreshed-tok', expires_in: 3600 }), {
+          status: 200,
+        });
+      }
+      if (url.pathname.endsWith('/profile')) {
+        return new Response(
+          JSON.stringify({ emailAddress: 'me@gmail.com', historyId: currentHistoryId }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname.endsWith('/labels')) {
+        return new Response(
+          JSON.stringify({
+            labels: [
+              { id: 'INBOX', name: 'INBOX' },
+              { id: 'SENT', name: 'SENT' },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname.endsWith('/messages')) {
+        expect(url.searchParams.get('q')).toBe('newer_than:90d');
+        return new Response(
+          JSON.stringify({ messages: [...messages.keys()].map((id) => ({ id })) }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname.includes('/messages/')) {
+        const id = url.pathname.split('/messages/')[1] ?? '';
+        if (url.searchParams.get('format') === 'raw') {
+          return new Response(JSON.stringify({ id, threadId: 't1', raw: base64Url(mimeSource) }), {
+            status: 200,
+          });
+        }
+        const found = messages.get(id);
+        return found
+          ? new Response(JSON.stringify(found), { status: 200 })
+          : new Response('not found', { status: 404 });
+      }
+      if (url.pathname.endsWith('/history')) {
+        if (historyExpired) {
+          return new Response('historyId expired', { status: 404 });
+        }
+        return new Response(
+          JSON.stringify({
+            historyId: '105',
+            history: [
+              {
+                id: '102',
+                messagesAdded: [{ message: { id: 'm3', threadId: 't1', labelIds: ['INBOX'] } }],
+                messagesDeleted: [{ message: { id: 'm2' } }],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('unexpected', { status: 500 });
+    }) as unknown as typeof fetch;
+
+    const updatedTokens: string[] = [];
+    const provider = new GmailProvider({
+      email: 'me@gmail.com',
+      oauth: { clientId: 'cid', tokenUrl: 'https://mock.local/token' },
+      tokens: { accessToken: 'expired', refreshToken: 'ref', expiresAt: 0 },
+      onTokensUpdated: (t) => updatedTokens.push(t.accessToken),
+      apiBaseUrl: 'https://mock.local/gmail/v1/users/me',
+      fetchImpl: mockFetch,
+    });
+
+    const batches: RawMessage[][] = [];
+    const state = await provider.initialSync({ sinceDays: 90 }, (b) => {
+      batches.push(b);
+    });
+    expect(tokenRefreshes).toBe(1);
+    expect(updatedTokens).toEqual(['refreshed-tok']);
+    expect(state.historyId).toBe('100');
+    expect(batches.flat()).toHaveLength(2);
+
+    // Add m3 for incremental history sync
+    messages.set('m3', {
+      id: 'm3',
+      threadId: 't1',
+      labelIds: ['INBOX', 'UNREAD'],
+      snippet: 'Sounds great!',
+      internalDate: '1700000009000',
+      payload: {
+        headers: [
+          { name: 'From', value: 'Alice <alice@example.com>' },
+          { name: 'Subject', value: 'Re: Lunch tomorrow?' },
+        ],
+      },
+    });
+
+    const inc = await provider.incrementalSync(state);
+    expect(inc.state.historyId).toBe('105');
+    expect(
+      inc.changes.find((c) => c.type === 'upsert' && c.message.remoteId === 'm3'),
+    ).toBeTruthy();
+    expect(inc.changes.find((c) => c.type === 'delete' && c.remoteId === 'm2')).toBeTruthy();
+
+    // Expired historyId (404) falls back to fresh metadata resync
+    historyExpired = true;
+    currentHistoryId = '200';
+    const fallback = await provider.incrementalSync({ historyId: '10' });
+    expect(fallback.state.historyId).toBe('200');
+    expect(fallback.changes[0]?.type).toBe('folder_resync');
+
+    // fetchBody parses MIME + inline cidMap
+    const body = await provider.fetchBody('m1');
+    expect(body.bodyHtml).toContain('See you at 12:30!');
+    expect(body.cidMap.logo1).toMatch(/^data:image\/png;base64,/);
+  });
+
+  it('unifies Gmail and IMAP accounts in one inbox and skips initialSync after restart', async () => {
+    const db = openDatabase(':memory:');
+    const cacheRoot = mkdtempSync(join(tmpdir(), 'stack-mail-m2-'));
+    try {
+      insertAccount(db, {
+        id: 'gmail-1',
+        kind: 'gmail',
+        email: 'patrick@gmail.com',
+        displayName: 'Patrick Gmail',
+      });
+      insertAccount(db, {
+        id: 'imap-1',
+        kind: 'imap',
+        email: 'patrick@domain.example',
+        displayName: 'Patrick Work',
+        imapHost: 'imap.domain.example',
+        imapPort: 993,
+        smtpHost: 'smtp.domain.example',
+        smtpPort: 465,
+        tlsMode: 'tls',
+      });
+
+      const gmailInitial = vi.fn(async (_opts, onBatch: (msgs: RawMessage[]) => void) => {
+        onBatch([
+          mapGmailMessageToRaw({
+            id: 'gm-10',
+            threadId: 'gthr-1',
+            labelIds: ['INBOX', 'UNREAD'],
+            snippet: 'From Gmail',
+            internalDate: '1700000020000',
+            payload: {
+              headers: [
+                { name: 'From', value: 'Friend <friend@example.com>' },
+                { name: 'Subject', value: 'Gmail hello' },
+              ],
+            },
+          }),
+        ]);
+        return { historyId: '555' };
+      });
+      const gmailIncremental = vi.fn(async (st) => ({ changes: [], state: st }));
+
+      const makeMockProvider = (
+        initialSync: MailProvider['initialSync'],
+        incrementalSync: MailProvider['incrementalSync'],
+      ): MailProvider => ({
+        connect: async () => {},
+        disconnect: async () => {},
+        listFolders: async () => [{ remoteId: 'INBOX', name: 'INBOX', role: 'inbox' }],
+        initialSync,
+        incrementalSync,
+        watch: () => () => {},
+        fetchBody: async () => ({ bodyText: 'hi', bodyHtml: null, attachments: [], cidMap: {} }),
+        fetchAttachment: async () => Buffer.alloc(0),
+        apply: async () => {},
+        send: async () => ({ remoteId: 's1' }),
+        saveDraft: async () => ({ remoteId: 'd1' }),
+      });
+
+      const imapProvider = makeMockProvider(
+        async (_opts, onBatch) => {
+          await onBatch([
+            {
+              remoteId: 'INBOX:1',
+              folderRemoteId: 'INBOX',
+              folderRole: 'inbox',
+              uid: 1,
+              references: [],
+              from: { name: 'Colleague', address: 'colleague@domain.example' },
+              to: [{ name: 'Patrick', address: 'patrick@domain.example' }],
+              cc: [],
+              subject: 'IMAP hello',
+              snippet: 'From IMAP',
+              date: 1700000010000,
+              size: 400,
+              flags: [],
+              hasAttachments: false,
+              headers: {},
+              isRead: false,
+              isStarred: false,
+              inInbox: true,
+              isDraft: false,
+              isSent: false,
+            },
+          ]);
+          return { folders: { INBOX: { uidvalidity: 1, lastUid: 1 } } };
+        },
+        async (st) => ({ changes: [], state: st }),
+      );
+
+      const gmailProvider = makeMockProvider(gmailInitial, gmailIncremental);
+      const factory = (acc: { id: string }) =>
+        acc.id === 'gmail-1' ? gmailProvider : imapProvider;
+
+      const manager1 = new SyncManager(db, factory, cacheRoot);
+      await manager1.syncAccount('gmail-1');
+      await manager1.syncAccount('imap-1');
+      await manager1.stopAll();
+
+      // Unified inbox contains both accounts newest first, and account filter isolates each
+      const unified = listInboxMessages(db, null);
+      expect(unified.map((m) => m.subject)).toEqual(['Gmail hello', 'IMAP hello']);
+      expect(listInboxMessages(db, 'gmail-1')).toHaveLength(1);
+      expect(listInboxMessages(db, 'imap-1')).toHaveLength(1);
+      expect(getAccount(db, 'gmail-1')?.syncState.historyId).toBe('555');
+
+      // Simulated app restart: new SyncManager reuses persisted historyId and does NOT re-run initialSync
+      const manager2 = new SyncManager(db, factory, cacheRoot);
+      await manager2.syncAccount('gmail-1');
+      expect(gmailInitial).toHaveBeenCalledTimes(1);
+      expect(gmailIncremental).toHaveBeenCalledTimes(1);
+      await manager2.stopAll();
+    } finally {
+      db.close();
+      rmSync(cacheRoot, { recursive: true, force: true });
+    }
+  });
+});

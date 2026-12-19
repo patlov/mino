@@ -5,6 +5,7 @@ export const IPC_CHANNELS = {
   autodiscoverImap: 'mail:autodiscover-imap',
   testImapConnection: 'mail:test-imap-connection',
   addImapAccount: 'mail:add-imap-account',
+  connectGmailAccount: 'mail:connect-gmail-account',
   removeAccount: 'mail:remove-account',
   triggerSync: 'mail:trigger-sync',
   getSyncStatus: 'mail:get-sync-status',
@@ -122,6 +123,7 @@ export interface MailApi {
   autodiscoverImap(email: string, protonBridge?: boolean): Promise<AutodiscoverResult>;
   testImapConnection(input: ImapAccountInput): Promise<ConnectionTestResult>;
   addImapAccount(input: ImapAccountInput): Promise<AccountSummary>;
+  connectGmailAccount(clientIdOverride?: string): Promise<AccountSummary>;
   removeAccount(accountId: string): Promise<void>;
   triggerSync(accountId?: string): Promise<void>;
   getSyncStatus(): Promise<SyncStatus[]>;

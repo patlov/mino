@@ -41,3 +41,9 @@
 - **Decision:** Test `ImapProvider` against a real `node:net` IMAP4rev1 + `IDLE` + `UIDPLUS` server in Vitest instead of requiring Docker GreenMail/Dovecot in every CI run.
 - **Why:** Exercises real `imapflow` TCP wire traffic (batched metadata fetch, incremental sync, `UIDVALIDITY` change resync, `IDLE` push, socket drop reconnect, MIME parsing) deterministically in under 3 seconds in orbs and GitHub Actions without container startup overhead.
 - **Alternatives:** Docker GreenMail or Dovecot sidecar (slower startup and unavailable inside containerless sandboxes).
+
+## 2026-12-19 — Direct Gmail REST API v1 via built-in `fetch` instead of `googleapis`
+
+- **Decision:** Call Gmail REST API v1 and Google OAuth 2.0 endpoints directly with Node's built-in `fetch` instead of installing the `googleapis` monorepo package.
+- **Why:** `googleapis` pulls in ~180 MB of unrelated Google APIs; direct typed `fetch` uses zero extra dependencies, bundles cleanly, and tests deterministically against local HTTP fixtures.
+- **Alternatives:** Installing `googleapis` or `@googleapis/gmail`.

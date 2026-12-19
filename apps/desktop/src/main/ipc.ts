@@ -27,6 +27,11 @@ export interface IpcDependencies {
   syncManager?: SyncManager;
   autodiscoverImap?: (email: string, protonBridge?: boolean) => Promise<AutodiscoverResult>;
   testImapConnection?: (input: ImapAccountInput) => Promise<ConnectionTestResult>;
+  connectGmail?: (clientIdOverride?: string) => Promise<{
+    email: string;
+    displayName: string;
+    secretPayload: string;
+  }>;
   openPath?: (filePath: string) => Promise<string>;
   showSaveDialog?: (defaultFilename: string) => Promise<string | null>;
 }
@@ -102,9 +107,29 @@ export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDepen
     return toAccountSummary(created);
   });
 
+  ipc.handle(IPC_CHANNELS.connectGmailAccount, async (_event, clientIdOverride?: string) => {
+    if (!deps.secrets || !deps.connectGmail) {
+      throw new Error('Gmail OAuth is not configured');
+    }
+    const result = await deps.connectGmail(clientIdOverride);
+    const id = randomUUID();
+    deps.secrets.set(`account:${id}:gmail-oauth`, result.secretPayload);
+    const created = insertAccount(db, {
+      id,
+      kind: 'gmail',
+      email: result.email.trim(),
+      displayName: result.displayName.trim() || result.email.trim(),
+    });
+    if (deps.syncManager) {
+      void deps.syncManager.startAccount(id);
+    }
+    return toAccountSummary(created);
+  });
+
   ipc.handle(IPC_CHANNELS.removeAccount, async (_event, accountId: string) => {
     await deps.syncManager?.stopAccount(accountId);
     deps.secrets?.delete(`account:${accountId}:password`);
+    deps.secrets?.delete(`account:${accountId}:gmail-oauth`);
     deleteAccount(db, accountId);
   });
 

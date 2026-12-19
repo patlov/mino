@@ -11,6 +11,7 @@ import {
   getUnfetchedTopInboxMessageIds,
   listAccounts,
   listMessageAttachments,
+  pruneAccountMessagesExcept,
   type StoredAccount,
   saveMessageBody,
   toMessageDetail,
@@ -53,6 +54,13 @@ export class SyncManager {
   startAll(): void {
     for (const account of listAccounts(this.db)) {
       void this.startAccount(account.id);
+    }
+  }
+
+  setAppFocused(focused: boolean): void {
+    for (const provider of this.providers.values()) {
+      const focusable = provider as MailProvider & { setFocused?: (f: boolean) => void };
+      focusable.setFocused?.(focused);
     }
   }
 
@@ -164,8 +172,17 @@ export class SyncManager {
         const { changes, state: nextState } = await provider.incrementalSync(account.syncState);
         for (const change of changes) {
           if (change.type === 'folder_resync') {
-            clearFolderMessages(this.db, accountId, change.folderRemoteId);
-            syncedCount += upsertMessagesBatch(this.db, accountId, change.messages, folderIdMap);
+            if (change.folderRemoteId === '*') {
+              syncedCount += upsertMessagesBatch(this.db, accountId, change.messages, folderIdMap);
+              pruneAccountMessagesExcept(
+                this.db,
+                accountId,
+                change.messages.map((m) => m.remoteId),
+              );
+            } else {
+              clearFolderMessages(this.db, accountId, change.folderRemoteId);
+              syncedCount += upsertMessagesBatch(this.db, accountId, change.messages, folderIdMap);
+            }
           } else if (change.type === 'upsert') {
             syncedCount += upsertMessagesBatch(this.db, accountId, [change.message], folderIdMap);
           } else if (change.type === 'delete') {
