@@ -155,11 +155,20 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
     const expandedStillExists =
       currentExpandedKey !== null && inbox.stacks.some((s) => s.key === currentExpandedKey);
 
-    set({
-      personalThreads: inbox.personal,
-      stackGroups: inbox.stacks,
-      selectedThreadId: stillExists ? currentSelectedId : null,
-      expandedStackKey: expandedStillExists ? currentExpandedKey : null,
+    set((state) => {
+      // Keep only the currently selected thread detail in cache so newly synced replies
+      // to other previously opened threads are always loaded fresh when reopened.
+      const nextDetails: Record<number, ThreadDetail> = {};
+      if (stillExists && currentSelectedId !== null && state.threadDetails[currentSelectedId]) {
+        nextDetails[currentSelectedId] = state.threadDetails[currentSelectedId];
+      }
+      return {
+        personalThreads: inbox.personal,
+        stackGroups: inbox.stacks,
+        selectedThreadId: stillExists ? currentSelectedId : null,
+        expandedStackKey: expandedStillExists ? currentExpandedKey : null,
+        threadDetails: nextDetails,
+      };
     });
 
     if (stillExists && currentSelectedId !== null) {

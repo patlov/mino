@@ -337,7 +337,8 @@ export function computeJwzThreads(
     let current = groups[0];
     for (let i = 1; i < groups.length; i += 1) {
       const next = groups[i];
-      if (next.minDate - current.maxDate <= windowMs) {
+      const nextIsReplyOrForward = SUBJECT_PREFIX_RE.test(next.rootMessage.subject);
+      if (nextIsReplyOrForward && next.minDate - current.maxDate <= windowMs) {
         const mergedMessages = [...current.messages, ...next.messages].sort(compareMessages);
         // Prefer the chronologically earlier group's rootMessage.
         const rootMessage =

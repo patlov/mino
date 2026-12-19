@@ -649,8 +649,10 @@ export function toMessageDetail(
 export function rebuildImapThreads(db: MailDatabase, accountId: string): number {
   const rows = db
     .prepare(
-      `SELECT id, rfc_message_id, in_reply_to, references_json, subject, date, from_addr, from_name
-       FROM messages WHERE account_id = ? ORDER BY date ASC, id ASC`,
+      `SELECT id, rfc_message_id, in_reply_to, references_json, subject, date, from_addr, from_name, in_inbox, is_sent
+       FROM messages
+       WHERE account_id = ? AND is_draft = 0
+       ORDER BY date ASC, id ASC`,
     )
     .all(accountId) as Array<{
     id: number;
@@ -661,9 +663,42 @@ export function rebuildImapThreads(db: MailDatabase, accountId: string): number 
     date: number;
     from_addr: string;
     from_name: string;
+    in_inbox: number;
+    is_sent: number;
   }>;
 
-  const threadable: ThreadableMessage[] = rows.map((r) => {
+  // Deduplicate IMAP folder copies (e.g. INBOX + [Gmail]/All Mail) by normalized RFC Message-ID,
+  // preferring the INBOX copy, then non-sent copy, then lowest id.
+  const bestByRfcId = new Map<string, (typeof rows)[number]>();
+  const dedupedRows: typeof rows = [];
+  const duplicateMsgIds: number[] = [];
+
+  for (const r of rows) {
+    const normId = r.rfc_message_id?.trim().toLowerCase();
+    if (!normId) {
+      dedupedRows.push(r);
+      continue;
+    }
+    const prev = bestByRfcId.get(normId);
+    if (!prev) {
+      bestByRfcId.set(normId, r);
+    } else {
+      const rBetter =
+        r.in_inbox > prev.in_inbox || (r.in_inbox === prev.in_inbox && r.is_sent < prev.is_sent);
+      if (rBetter) {
+        duplicateMsgIds.push(prev.id);
+        bestByRfcId.set(normId, r);
+      } else {
+        duplicateMsgIds.push(r.id);
+      }
+    }
+  }
+  for (const r of bestByRfcId.values()) {
+    dedupedRows.push(r);
+  }
+  dedupedRows.sort((a, b) => a.date - b.date || a.id - b.id);
+
+  const threadable: ThreadableMessage[] = dedupedRows.map((r) => {
     let references: string[] = [];
     try {
       const parsed = JSON.parse(r.references_json);
@@ -701,6 +736,15 @@ export function rebuildImapThreads(db: MailDatabase, accountId: string): number 
   const activeThreadIds = new Set<number>();
 
   const tx = db.transaction(() => {
+    // Detach drafts and duplicate folder copies from threads.
+    db.prepare('UPDATE messages SET thread_id = NULL WHERE account_id = ? AND is_draft = 1').run(
+      accountId,
+    );
+    for (const dupId of duplicateMsgIds) {
+      assignMsgThread.run(null, dupId);
+    }
+
+    // Pass 1: upsert all threads and reassign every message before computing counts.
     for (const thread of computed) {
       upsertThread.run(
         accountId,
@@ -715,7 +759,11 @@ export function rebuildImapThreads(db: MailDatabase, accountId: string): number 
       for (const msgId of thread.messageIds) {
         assignMsgThread.run(tRow.id, msgId);
       }
-      recomputeOrDeleteThread(db, tRow.id);
+    }
+
+    // Pass 2: recompute stats for every active thread once all reassignments are done.
+    for (const tid of activeThreadIds) {
+      recomputeOrDeleteThread(db, tid);
     }
 
     // Remove threads no longer referenced by any message in this account.
@@ -747,7 +795,7 @@ export function refreshSenderStats(
               COUNT(*) AS receivedCount,
               MAX(date) AS lastSeen
        FROM messages
-       WHERE account_id = ? AND from_addr != '' AND is_sent = 0 AND LOWER(from_addr) != ?
+       WHERE account_id = ? AND thread_id IS NOT NULL AND is_draft = 0 AND from_addr != '' AND is_sent = 0 AND LOWER(from_addr) != ?
        GROUP BY LOWER(from_addr)`,
     )
     .all(accountId, normalizedSelf) as Array<{
@@ -757,18 +805,20 @@ export function refreshSenderStats(
     lastSeen: number;
   }>;
 
-  // Senders the user has replied to in any thread containing a sent message.
+  // Senders the user has replied to in any thread containing a non-draft sent message.
   const replied = db
     .prepare(
       `SELECT LOWER(m.from_addr) AS addr, COUNT(DISTINCT m.thread_id) AS repliedThreads
        FROM messages m
        WHERE m.account_id = ?
          AND m.thread_id IS NOT NULL
+         AND m.is_draft = 0
          AND m.is_sent = 0
          AND LOWER(m.from_addr) != ?
          AND EXISTS (
            SELECT 1 FROM messages s
            WHERE s.thread_id = m.thread_id
+             AND s.is_draft = 0
              AND (s.is_sent = 1 OR LOWER(s.from_addr) = ?)
          )
        GROUP BY LOWER(m.from_addr)`,

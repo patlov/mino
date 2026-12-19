@@ -467,10 +467,20 @@ function ThreadView({ summary, detail, isLoading, stacksMeta, onMoveSender }: Th
   const bucketTitle = getBucketTitle(bucket, stacksMeta);
 
   const messages = detail?.messages ?? [];
-  const latestMessage = messages.length > 0 ? messages[messages.length - 1] : null;
-  const primarySenderAddr = (latestMessage?.fromAddr || summary?.fromAddr || '')
-    .trim()
-    .toLowerCase();
+  const accounts = useMailStore((s) => s.accounts);
+  const selfAddresses = useMemo(
+    () => new Set(accounts.map((a) => a.email.trim().toLowerCase())),
+    [accounts],
+  );
+  // Match classifier's primary sender: first message not sent by the user's own account.
+  const primaryMsg =
+    messages.find((m) => {
+      const addr = m.fromAddr.trim().toLowerCase();
+      return addr.length > 0 && !selfAddresses.has(addr);
+    }) ??
+    messages[0] ??
+    null;
+  const primarySenderAddr = (primaryMsg?.fromAddr || summary?.fromAddr || '').trim().toLowerCase();
   const primarySenderDomain = extractDomain(primarySenderAddr);
 
   const reasonEntries = useMemo(() => {

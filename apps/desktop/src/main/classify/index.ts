@@ -58,7 +58,7 @@ const GMAIL_CATEGORY_TO_BUCKET: Record<string, string> = {
 };
 
 const RECEIPT_RE =
-  /\b(?:order|invoice|receipt|rechnung|bestellung|buchung|shipped|versand|payment|booking|zahlungsbestätigung)\b|\b(?:order|invoice|confirmation)\s*#/i;
+  /\b(?:your\s+order|order\s*(?:#|number|no\.?|confirm\w*|summary|receipt|shipped|delivered|status)|invoice|receipt|rechnung|bestellung|buchung|shipped|versand|booking|your\s+payment|payment\s+(?:received|confirm\w*|receipt|processed|succeeded|failed)|zahlungsbestätigung)\b|\b(?:order|invoice|confirmation)\s*#/i;
 
 const PRODUCT_NOTIFICATION_DOMAINS: readonly string[] = [
   'github.com',
