@@ -1,9 +1,35 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import { IPC_CHANNELS, type MailApi } from '../shared/ipc.js';
+import { IPC_CHANNELS, type MailApi, type SyncStatus } from '../shared/ipc.js';
+
+function subscribe<T>(channel: string, listener: (payload: T) => void): () => void {
+  const handler = (_event: Electron.IpcRendererEvent, payload: T) => {
+    listener(payload);
+  };
+  ipcRenderer.on(channel, handler);
+  return () => {
+    ipcRenderer.removeListener(channel, handler);
+  };
+}
 
 const mailApi: MailApi = {
   getHealth: () => ipcRenderer.invoke(IPC_CHANNELS.getHealth),
   listStacks: () => ipcRenderer.invoke(IPC_CHANNELS.listStacks),
+  listAccounts: () => ipcRenderer.invoke(IPC_CHANNELS.listAccounts),
+  autodiscoverImap: (email, protonBridge) =>
+    ipcRenderer.invoke(IPC_CHANNELS.autodiscoverImap, email, protonBridge),
+  testImapConnection: (input) => ipcRenderer.invoke(IPC_CHANNELS.testImapConnection, input),
+  addImapAccount: (input) => ipcRenderer.invoke(IPC_CHANNELS.addImapAccount, input),
+  removeAccount: (accountId) => ipcRenderer.invoke(IPC_CHANNELS.removeAccount, accountId),
+  triggerSync: (accountId) => ipcRenderer.invoke(IPC_CHANNELS.triggerSync, accountId),
+  getSyncStatus: () => ipcRenderer.invoke(IPC_CHANNELS.getSyncStatus),
+  listInboxMessages: (accountId) => ipcRenderer.invoke(IPC_CHANNELS.listInboxMessages, accountId),
+  getMessageDetail: (messageId) => ipcRenderer.invoke(IPC_CHANNELS.getMessageDetail, messageId),
+  openAttachment: (attachmentId) => ipcRenderer.invoke(IPC_CHANNELS.openAttachment, attachmentId),
+  saveAttachment: (attachmentId) => ipcRenderer.invoke(IPC_CHANNELS.saveAttachment, attachmentId),
+  onThreadsChanged: (listener) => subscribe<string>(IPC_CHANNELS.threadsChanged, listener),
+  onSyncStatusChanged: (listener) =>
+    subscribe<SyncStatus>(IPC_CHANNELS.syncStatusChanged, listener),
+  onLinkHoverChanged: (listener) => subscribe<string>(IPC_CHANNELS.linkHoverChanged, listener),
 };
 
 contextBridge.exposeInMainWorld('mail', mailApi);
