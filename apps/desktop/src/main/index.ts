@@ -1,13 +1,52 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, safeStorage, session, shell } from 'electron';
 import { IPC_CHANNELS } from '../shared/ipc.js';
 import { type MailDatabase, openDatabase } from './db/index.js';
 import { registerIpcHandlers } from './ipc.js';
+import { GmailProvider } from './providers/gmail/index.js';
+import { type OAuthTokens, runGmailOAuthLoopback } from './providers/gmail/oauth.js';
 import { autodiscoverImap } from './providers/imap/autodiscover.js';
 import { ImapProvider, testImapConnection } from './providers/imap/index.js';
 import { createFileSecretStore } from './secrets.js';
 import { buildAppShellCsp, classifyExternalUrl, isAllowedAppNavigation } from './security.js';
 import { SyncManager } from './sync/manager.js';
+
+interface StoredGmailSecret {
+  clientId: string;
+  clientSecret?: string;
+  tokens: OAuthTokens;
+}
+
+function loadLocalEnv(): void {
+  const candidates = [
+    join(process.cwd(), '.env'),
+    join(process.cwd(), '../../.env'),
+    join(app.getPath('userData'), '.env'),
+  ];
+  for (const file of candidates) {
+    if (!existsSync(file)) continue;
+    try {
+      const content = readFileSync(file, 'utf8');
+      for (const rawLine of content.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#')) continue;
+        const eq = line.indexOf('=');
+        if (eq <= 0) continue;
+        const key = line.slice(0, eq).trim();
+        const value = line
+          .slice(eq + 1)
+          .trim()
+          .replace(/^["']|["']$/g, '');
+        if (key && !(key in process.env)) {
+          process.env[key] = value;
+        }
+      }
+    } catch {
+      // Ignore unreadable local .env files.
+    }
+  }
+}
 
 let db: MailDatabase | null = null;
 let syncManager: SyncManager | null = null;
@@ -90,6 +129,9 @@ function createMainWindow(): BrowserWindow {
     }
   });
 
+  win.on('focus', () => syncManager?.setAppFocused(true));
+  win.on('blur', () => syncManager?.setAppFocused(false));
+
   if (devServerUrl) {
     void win.loadURL(devServerUrl);
   } else {
@@ -112,6 +154,7 @@ function installCspHeader(): void {
 }
 
 app.whenReady().then(() => {
+  loadLocalEnv();
   const userData = app.getPath('userData');
   const dbPath = join(userData, 'stack-mail.db');
   db = openDatabase(dbPath);
@@ -134,6 +177,29 @@ app.whenReady().then(() => {
           smtpPort: account.smtpPort ?? 465,
           tlsMode: account.tlsMode ?? 'tls',
         });
+      }
+      if (account.kind === 'gmail') {
+        const rawSecret = secrets.get(`account:${account.id}:gmail-oauth`);
+        if (!rawSecret) {
+          return null;
+        }
+        try {
+          const stored = JSON.parse(rawSecret) as StoredGmailSecret;
+          return new GmailProvider({
+            email: account.email,
+            oauth: {
+              clientId: stored.clientId,
+              clientSecret: stored.clientSecret,
+            },
+            tokens: stored.tokens,
+            onTokensUpdated: (tokens) => {
+              const updated: StoredGmailSecret = { ...stored, tokens };
+              secrets.set(`account:${account.id}:gmail-oauth`, JSON.stringify(updated));
+            },
+          });
+        } catch {
+          return null;
+        }
       }
       return null;
     },
@@ -159,6 +225,35 @@ app.whenReady().then(() => {
         smtpPort: input.smtpPort,
         tlsMode: input.tlsMode,
       }),
+    connectGmail: async (clientIdOverride) => {
+      const envClientId = process.env.GOOGLE_OAUTH_CLIENT_ID?.trim();
+      const overrideId = clientIdOverride?.trim();
+      const clientId = overrideId || envClientId;
+      const clientSecret =
+        !overrideId || overrideId === envClientId
+          ? process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim() || undefined
+          : undefined;
+      if (!clientId) {
+        throw new Error(
+          'Missing GOOGLE_OAUTH_CLIENT_ID. Set it in .env or enter a Google OAuth Desktop Client ID.',
+        );
+      }
+      const tokens = await runGmailOAuthLoopback({ clientId, clientSecret }, async (authUrl) => {
+        await shell.openExternal(authUrl);
+      });
+      const probe = new GmailProvider({
+        email: '',
+        oauth: { clientId, clientSecret },
+        tokens,
+      });
+      const profile = await probe.getProfile();
+      const payload: StoredGmailSecret = { clientId, clientSecret, tokens };
+      return {
+        email: profile.emailAddress,
+        displayName: profile.emailAddress.split('@')[0] || profile.emailAddress,
+        secretPayload: JSON.stringify(payload),
+      };
+    },
     openPath: (filePath) => shell.openPath(filePath),
     showSaveDialog: async (defaultFilename) => {
       const result = await dialog.showSaveDialog({ defaultPath: defaultFilename });

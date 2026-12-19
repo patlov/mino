@@ -19,6 +19,8 @@ const mailApi: MailApi = {
     ipcRenderer.invoke(IPC_CHANNELS.autodiscoverImap, email, protonBridge),
   testImapConnection: (input) => ipcRenderer.invoke(IPC_CHANNELS.testImapConnection, input),
   addImapAccount: (input) => ipcRenderer.invoke(IPC_CHANNELS.addImapAccount, input),
+  connectGmailAccount: (clientIdOverride) =>
+    ipcRenderer.invoke(IPC_CHANNELS.connectGmailAccount, clientIdOverride),
   removeAccount: (accountId) => ipcRenderer.invoke(IPC_CHANNELS.removeAccount, accountId),
   triggerSync: (accountId) => ipcRenderer.invoke(IPC_CHANNELS.triggerSync, accountId),
   getSyncStatus: () => ipcRenderer.invoke(IPC_CHANNELS.getSyncStatus),

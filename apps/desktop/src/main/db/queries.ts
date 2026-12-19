@@ -203,20 +203,40 @@ export function upsertMessagesBatch(
     return 0;
   }
 
+  const upsertThread = db.prepare(`
+    INSERT INTO threads (account_id, remote_thread_id, subject, last_date, unread_count, message_count, participants_json)
+    VALUES (?, ?, ?, ?, 0, 0, '[]')
+    ON CONFLICT (account_id, remote_thread_id) DO UPDATE SET
+      last_date = MAX(threads.last_date, excluded.last_date),
+      subject = CASE WHEN threads.subject = '' THEN excluded.subject ELSE threads.subject END
+  `);
+  const selectThreadId = db.prepare(
+    'SELECT id FROM threads WHERE account_id = ? AND remote_thread_id = ?',
+  );
+  const recomputeThreadStats = db.prepare(`
+    UPDATE threads
+    SET last_date = COALESCE((SELECT MAX(date) FROM messages WHERE thread_id = threads.id), last_date),
+        message_count = (SELECT COUNT(*) FROM messages WHERE thread_id = threads.id),
+        unread_count = (SELECT COUNT(*) FROM messages WHERE thread_id = threads.id AND is_read = 0)
+    WHERE id = ?
+  `);
+
   const upsertMsg = db.prepare(`
     INSERT INTO messages (
-      account_id, remote_id, rfc_message_id, in_reply_to, references_json,
+      account_id, remote_id, thread_id, rfc_message_id, in_reply_to, references_json,
       from_addr, from_name, to_json, to_text, cc_json, subject, snippet,
       date, size, flags_json, has_attachments, headers_json,
       is_read, is_starred, in_inbox, is_draft, is_sent
     ) VALUES (
-      @account_id, @remote_id, @rfc_message_id, @in_reply_to, @references_json,
+      @account_id, @remote_id, @thread_id, @rfc_message_id, @in_reply_to, @references_json,
       @from_addr, @from_name, @to_json, @to_text, @cc_json, @subject, @snippet,
       @date, @size, @flags_json, @has_attachments, @headers_json,
       @is_read, @is_starred, @in_inbox, @is_draft, @is_sent
     )
     ON CONFLICT (account_id, remote_id) DO UPDATE SET
+      thread_id = COALESCE(excluded.thread_id, messages.thread_id),
       flags_json = excluded.flags_json,
+      headers_json = excluded.headers_json,
       is_read = excluded.is_read,
       is_starred = excluded.is_starred,
       in_inbox = excluded.in_inbox,
@@ -232,11 +252,26 @@ export function upsertMessagesBatch(
     ON CONFLICT (message_id, folder_id) DO UPDATE SET uid = excluded.uid
   `);
 
+  const touchedThreadIds = new Set<number>();
+
   const tx = db.transaction(() => {
     for (const msg of messages) {
+      let threadId: number | null = null;
+      if (msg.remoteThreadId) {
+        upsertThread.run(accountId, msg.remoteThreadId, msg.subject, msg.date);
+        const tRow = selectThreadId.get(accountId, msg.remoteThreadId) as
+          | { id: number }
+          | undefined;
+        if (tRow) {
+          threadId = tRow.id;
+          touchedThreadIds.add(tRow.id);
+        }
+      }
+
       upsertMsg.run({
         account_id: accountId,
         remote_id: msg.remoteId,
+        thread_id: threadId,
         rfc_message_id: msg.rfcMessageId ?? null,
         in_reply_to: msg.inReplyTo ?? null,
         references_json: JSON.stringify(msg.references),
@@ -267,6 +302,10 @@ export function upsertMessagesBatch(
         }
       }
     }
+
+    for (const tid of touchedThreadIds) {
+      recomputeThreadStats.run(tid);
+    }
   });
   tx();
   return messages.length;
@@ -277,10 +316,75 @@ export function deleteMessageByRemoteId(
   accountId: string,
   remoteId: string,
 ): void {
-  db.prepare('DELETE FROM messages WHERE account_id = ? AND remote_id = ?').run(
-    accountId,
-    remoteId,
-  );
+  const tx = db.transaction(() => {
+    const row = db
+      .prepare('SELECT thread_id FROM messages WHERE account_id = ? AND remote_id = ?')
+      .get(accountId, remoteId) as { thread_id: number | null } | undefined;
+    db.prepare('DELETE FROM messages WHERE account_id = ? AND remote_id = ?').run(
+      accountId,
+      remoteId,
+    );
+    if (row?.thread_id != null) {
+      recomputeOrDeleteThread(db, row.thread_id);
+    }
+  });
+  tx();
+}
+
+function recomputeOrDeleteThread(db: MailDatabase, threadId: number): void {
+  const stats = db
+    .prepare(
+      `SELECT COUNT(*) AS messageCount,
+              SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) AS unreadCount,
+              MAX(date) AS lastDate
+       FROM messages WHERE thread_id = ?`,
+    )
+    .get(threadId) as { messageCount: number; unreadCount: number | null; lastDate: number | null };
+
+  if (stats.messageCount === 0) {
+    db.prepare('DELETE FROM threads WHERE id = ?').run(threadId);
+  } else {
+    db.prepare(
+      'UPDATE threads SET message_count = ?, unread_count = ?, last_date = COALESCE(?, last_date) WHERE id = ?',
+    ).run(stats.messageCount, stats.unreadCount ?? 0, stats.lastDate, threadId);
+  }
+}
+
+export function pruneAccountMessagesExcept(
+  db: MailDatabase,
+  accountId: string,
+  keepRemoteIds: string[],
+  minDate?: number,
+): void {
+  const tx = db.transaction(() => {
+    const keepSet = new Set(keepRemoteIds);
+    const existing = (
+      minDate !== undefined
+        ? db
+            .prepare(
+              'SELECT id, remote_id, thread_id FROM messages WHERE account_id = ? AND date >= ?',
+            )
+            .all(accountId, minDate)
+        : db
+            .prepare('SELECT id, remote_id, thread_id FROM messages WHERE account_id = ?')
+            .all(accountId)
+    ) as Array<{ id: number; remote_id: string; thread_id: number | null }>;
+
+    const del = db.prepare('DELETE FROM messages WHERE id = ?');
+    const touchedThreads = new Set<number>();
+    for (const row of existing) {
+      if (!keepSet.has(row.remote_id)) {
+        del.run(row.id);
+        if (row.thread_id !== null) {
+          touchedThreads.add(row.thread_id);
+        }
+      }
+    }
+    for (const tid of touchedThreads) {
+      recomputeOrDeleteThread(db, tid);
+    }
+  });
+  tx();
 }
 
 export function clearFolderMessages(

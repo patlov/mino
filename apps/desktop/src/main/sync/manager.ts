@@ -11,6 +11,7 @@ import {
   getUnfetchedTopInboxMessageIds,
   listAccounts,
   listMessageAttachments,
+  pruneAccountMessagesExcept,
   type StoredAccount,
   saveMessageBody,
   toMessageDetail,
@@ -53,6 +54,13 @@ export class SyncManager {
   startAll(): void {
     for (const account of listAccounts(this.db)) {
       void this.startAccount(account.id);
+    }
+  }
+
+  setAppFocused(focused: boolean): void {
+    for (const provider of this.providers.values()) {
+      const focusable = provider as MailProvider & { setFocused?: (f: boolean) => void };
+      focusable.setFocused?.(focused);
     }
   }
 
@@ -146,9 +154,14 @@ export class SyncManager {
         Boolean(account.syncState.folders && Object.keys(account.syncState.folders).length > 0);
 
       let syncedCount = prev?.syncedCount ?? 0;
+      const syncWindowMinDate = Date.now() - this.sinceDays * 86_400_000;
 
       if (!hasExistingState) {
+        const seenRemoteIds: string[] = [];
         const nextState = await provider.initialSync({ sinceDays: this.sinceDays }, (batch) => {
+          for (const msg of batch) {
+            seenRemoteIds.push(msg.remoteId);
+          }
           syncedCount += upsertMessagesBatch(this.db, accountId, batch, folderIdMap);
           this.setStatus({
             accountId,
@@ -159,13 +172,24 @@ export class SyncManager {
           });
           this.events.onThreadsChanged?.(accountId);
         });
+        pruneAccountMessagesExcept(this.db, accountId, seenRemoteIds, syncWindowMinDate);
         updateAccountSyncState(this.db, accountId, nextState);
       } else {
         const { changes, state: nextState } = await provider.incrementalSync(account.syncState);
         for (const change of changes) {
           if (change.type === 'folder_resync') {
-            clearFolderMessages(this.db, accountId, change.folderRemoteId);
-            syncedCount += upsertMessagesBatch(this.db, accountId, change.messages, folderIdMap);
+            if (change.folderRemoteId === '*') {
+              syncedCount += upsertMessagesBatch(this.db, accountId, change.messages, folderIdMap);
+              pruneAccountMessagesExcept(
+                this.db,
+                accountId,
+                change.messages.map((m) => m.remoteId),
+                syncWindowMinDate,
+              );
+            } else {
+              clearFolderMessages(this.db, accountId, change.folderRemoteId);
+              syncedCount += upsertMessagesBatch(this.db, accountId, change.messages, folderIdMap);
+            }
           } else if (change.type === 'upsert') {
             syncedCount += upsertMessagesBatch(this.db, accountId, [change.message], folderIdMap);
           } else if (change.type === 'delete') {
