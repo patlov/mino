@@ -20,15 +20,18 @@ import {
   listInboxMessages,
   listInboxThreads,
   listStacks,
+  listStarredThreads,
   upsertStackOverride,
 } from './db/queries.js';
 import type { SecretStore } from './secrets.js';
 import type { SyncManager } from './sync/manager.js';
+import type { OutboxActionService } from './sync/outbox.js';
 
 export interface IpcDependencies {
   db: MailDatabase;
   secrets?: SecretStore;
   syncManager?: SyncManager;
+  outbox?: OutboxActionService;
   autodiscoverImap?: (email: string, protonBridge?: boolean) => Promise<AutodiscoverResult>;
   testImapConnection?: (input: ImapAccountInput) => Promise<ConnectionTestResult>;
   connectGmail?: (clientIdOverride?: string) => Promise<{
@@ -161,6 +164,10 @@ export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDepen
     listInboxThreads(db, accountId),
   );
 
+  ipc.handle(IPC_CHANNELS.listStarredThreads, (_event, accountId?: string | null) =>
+    listStarredThreads(db, accountId),
+  );
+
   ipc.handle(IPC_CHANNELS.getThreadDetail, async (_event, threadId: number) => {
     if (!deps.syncManager) {
       return null;
@@ -180,6 +187,43 @@ export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDepen
     deps.onThreadsChanged?.('*');
     return { updatedThreads };
   });
+
+  ipc.handle(IPC_CHANNELS.archiveThreads, (_event, threadIds: number[]) => {
+    if (!deps.outbox) throw new Error('Outbox service unavailable');
+    return deps.outbox.archiveThreads(threadIds);
+  });
+
+  ipc.handle(IPC_CHANNELS.starThreads, (_event, threadIds: number[], starred: boolean) => {
+    if (!deps.outbox) throw new Error('Outbox service unavailable');
+    return deps.outbox.starThreads(threadIds, starred);
+  });
+
+  ipc.handle(IPC_CHANNELS.markThreadsRead, (_event, threadIds: number[], read: boolean) => {
+    if (!deps.outbox) throw new Error('Outbox service unavailable');
+    return deps.outbox.markThreadsRead(threadIds, read);
+  });
+
+  ipc.handle(IPC_CHANNELS.trashThreads, (_event, threadIds: number[]) => {
+    if (!deps.outbox) throw new Error('Outbox service unavailable');
+    return deps.outbox.trashThreads(threadIds);
+  });
+
+  ipc.handle(IPC_CHANNELS.archiveStack, (_event, stackKey: string, accountId?: string | null) => {
+    if (!deps.outbox) throw new Error('Outbox service unavailable');
+    return deps.outbox.archiveStack(stackKey, accountId);
+  });
+
+  ipc.handle(IPC_CHANNELS.markStackRead, (_event, stackKey: string, accountId?: string | null) => {
+    if (!deps.outbox) throw new Error('Outbox service unavailable');
+    return deps.outbox.markStackRead(stackKey, accountId);
+  });
+
+  ipc.handle(IPC_CHANNELS.undoAction, (_event, actionId: string) => {
+    if (!deps.outbox) throw new Error('Outbox service unavailable');
+    return deps.outbox.undo(actionId);
+  });
+
+  ipc.handle(IPC_CHANNELS.getOutboxCount, () => deps.outbox?.getPendingCount() ?? 0);
 
   ipc.handle(IPC_CHANNELS.getMessageDetail, async (_event, messageId: number) => {
     if (!deps.syncManager) {

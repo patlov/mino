@@ -529,6 +529,11 @@ export class GmailProvider implements MailProvider {
           method: 'POST',
           body: JSON.stringify({ removeLabelIds: ['INBOX'] }),
         });
+      } else if (op.type === 'unarchive') {
+        await this.requestJson(`/messages/${encoded}/modify`, {
+          method: 'POST',
+          body: JSON.stringify({ addLabelIds: ['INBOX'] }),
+        });
       } else if (op.type === 'star') {
         await this.requestJson(`/messages/${encoded}/modify`, {
           method: 'POST',
@@ -545,6 +550,12 @@ export class GmailProvider implements MailProvider {
         });
       } else if (op.type === 'trash') {
         await this.requestJson(`/messages/${encoded}/trash`, { method: 'POST' });
+      } else if (op.type === 'untrash') {
+        await this.requestJson(`/messages/${encoded}/untrash`, { method: 'POST' });
+        await this.requestJson(`/messages/${encoded}/modify`, {
+          method: 'POST',
+          body: JSON.stringify({ addLabelIds: ['INBOX'] }),
+        });
       } else if (op.type === 'move') {
         await this.requestJson(`/messages/${encoded}/modify`, {
           method: 'POST',

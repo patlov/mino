@@ -42,6 +42,7 @@ export interface ImapProviderOptions {
   reconnectBaseMs?: number;
   reconnectMaxMs?: number;
   batchSize?: number;
+  clientFactory?: (options: ImapFlowOptions) => ImapFlow;
 }
 
 const DEFAULT_RECONNECT_BASE_MS = 1000;
@@ -397,6 +398,7 @@ export class ImapProvider implements MailProvider {
   private readonly reconnectBaseMs: number;
   private readonly reconnectMaxMs: number;
   private readonly batchSize: number;
+  private readonly clientFactory: (options: ImapFlowOptions) => ImapFlow;
   private client: ImapFlow | null = null;
   private readonly activeWatchers = new Set<Unsubscribe>();
   private readonly lastKnownFlags = new Map<string, string>();
@@ -408,6 +410,7 @@ export class ImapProvider implements MailProvider {
     this.reconnectBaseMs = options.reconnectBaseMs ?? DEFAULT_RECONNECT_BASE_MS;
     this.reconnectMaxMs = options.reconnectMaxMs ?? DEFAULT_RECONNECT_MAX_MS;
     this.batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE;
+    this.clientFactory = options.clientFactory ?? ((opts) => new ImapFlow(opts));
   }
 
   async connect(): Promise<void> {
@@ -415,7 +418,7 @@ export class ImapProvider implements MailProvider {
       return;
     }
 
-    const client = new ImapFlow(buildImapFlowOptions(this.config, { disableAutoIdle: true }));
+    const client = this.clientFactory(buildImapFlowOptions(this.config, { disableAutoIdle: true }));
     client.on('error', () => {
       // Errors are surfaced via rejected command promises; avoid unhandled 'error' throws.
     });
@@ -937,8 +940,144 @@ export class ImapProvider implements MailProvider {
     return attachment.content;
   }
 
-  async apply(_op: OutboxOp): Promise<void> {
-    throw new Error('ImapProvider.apply is not implemented until M4/M5');
+  async apply(op: OutboxOp): Promise<void> {
+    if (op.remoteIds.length === 0) {
+      return;
+    }
+
+    const byFolder = new Map<string, number[]>();
+    for (const remoteId of op.remoteIds) {
+      const { folder, uid } = parseRemoteId(remoteId);
+      const existing = byFolder.get(folder);
+      if (existing) {
+        if (!existing.includes(uid)) {
+          existing.push(uid);
+        }
+      } else {
+        byFolder.set(folder, [uid]);
+      }
+    }
+
+    const client = await this.getClient();
+
+    switch (op.type) {
+      case 'star': {
+        for (const [folder, uids] of byFolder) {
+          const lock = await client.getMailboxLock(folder);
+          try {
+            if (op.starred) {
+              await client.messageFlagsAdd(uids, ['\\Flagged'], { uid: true });
+            } else {
+              await client.messageFlagsRemove(uids, ['\\Flagged'], { uid: true });
+            }
+          } finally {
+            lock.release();
+          }
+        }
+        return;
+      }
+
+      case 'read': {
+        for (const [folder, uids] of byFolder) {
+          const lock = await client.getMailboxLock(folder);
+          try {
+            if (op.read) {
+              await client.messageFlagsAdd(uids, ['\\Seen'], { uid: true });
+            } else {
+              await client.messageFlagsRemove(uids, ['\\Seen'], { uid: true });
+            }
+          } finally {
+            lock.release();
+          }
+        }
+        return;
+      }
+
+      case 'archive': {
+        const folders = await this.listFolders();
+        let archiveFolder = folders.find((f) => f.role === 'archive')?.remoteId;
+        if (!archiveFolder) {
+          const created = await client.mailboxCreate('Archive');
+          archiveFolder = created?.path || 'Archive';
+        }
+        for (const [folder, uids] of byFolder) {
+          if (folder === archiveFolder) {
+            continue;
+          }
+          const lock = await client.getMailboxLock(folder);
+          try {
+            await client.messageMove(uids, archiveFolder, { uid: true });
+          } finally {
+            lock.release();
+          }
+        }
+        return;
+      }
+
+      case 'unarchive': {
+        for (const [folder, uids] of byFolder) {
+          if (folder === 'INBOX') {
+            continue;
+          }
+          const lock = await client.getMailboxLock(folder);
+          try {
+            await client.messageMove(uids, 'INBOX', { uid: true });
+          } finally {
+            lock.release();
+          }
+        }
+        return;
+      }
+
+      case 'trash': {
+        const folders = await this.listFolders();
+        const trashFolder = folders.find((f) => f.role === 'trash')?.remoteId;
+        for (const [folder, uids] of byFolder) {
+          const lock = await client.getMailboxLock(folder);
+          try {
+            if (trashFolder && folder !== trashFolder) {
+              await client.messageMove(uids, trashFolder, { uid: true });
+            } else {
+              await client.messageFlagsAdd(uids, ['\\Deleted'], { uid: true });
+              await client.messageDelete(uids, { uid: true });
+            }
+          } finally {
+            lock.release();
+          }
+        }
+        return;
+      }
+
+      case 'untrash': {
+        for (const [folder, uids] of byFolder) {
+          if (folder === 'INBOX') {
+            continue;
+          }
+          const lock = await client.getMailboxLock(folder);
+          try {
+            await client.messageMove(uids, 'INBOX', { uid: true });
+          } finally {
+            lock.release();
+          }
+        }
+        return;
+      }
+
+      case 'move': {
+        for (const [folder, uids] of byFolder) {
+          if (folder === op.folderRemoteId) {
+            continue;
+          }
+          const lock = await client.getMailboxLock(folder);
+          try {
+            await client.messageMove(uids, op.folderRemoteId, { uid: true });
+          } finally {
+            lock.release();
+          }
+        }
+        return;
+      }
+    }
   }
 
   async send(_mime: Buffer): Promise<{ remoteId: string }> {

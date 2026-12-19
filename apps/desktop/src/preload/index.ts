@@ -26,9 +26,22 @@ const mailApi: MailApi = {
   getSyncStatus: () => ipcRenderer.invoke(IPC_CHANNELS.getSyncStatus),
   listInboxMessages: (accountId) => ipcRenderer.invoke(IPC_CHANNELS.listInboxMessages, accountId),
   listInboxThreads: (accountId) => ipcRenderer.invoke(IPC_CHANNELS.listInboxThreads, accountId),
+  listStarredThreads: (accountId) => ipcRenderer.invoke(IPC_CHANNELS.listStarredThreads, accountId),
   getThreadDetail: (threadId) => ipcRenderer.invoke(IPC_CHANNELS.getThreadDetail, threadId),
   moveSenderToBucket: (input) => ipcRenderer.invoke(IPC_CHANNELS.moveSenderToBucket, input),
   rerunClassifier: () => ipcRenderer.invoke(IPC_CHANNELS.rerunClassifier),
+  archiveThreads: (threadIds) => ipcRenderer.invoke(IPC_CHANNELS.archiveThreads, threadIds),
+  starThreads: (threadIds, starred) =>
+    ipcRenderer.invoke(IPC_CHANNELS.starThreads, threadIds, starred),
+  markThreadsRead: (threadIds, read) =>
+    ipcRenderer.invoke(IPC_CHANNELS.markThreadsRead, threadIds, read),
+  trashThreads: (threadIds) => ipcRenderer.invoke(IPC_CHANNELS.trashThreads, threadIds),
+  archiveStack: (stackKey, accountId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.archiveStack, stackKey, accountId),
+  markStackRead: (stackKey, accountId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.markStackRead, stackKey, accountId),
+  undoAction: (actionId) => ipcRenderer.invoke(IPC_CHANNELS.undoAction, actionId),
+  getOutboxCount: () => ipcRenderer.invoke(IPC_CHANNELS.getOutboxCount),
   getMessageDetail: (messageId) => ipcRenderer.invoke(IPC_CHANNELS.getMessageDetail, messageId),
   openAttachment: (attachmentId) => ipcRenderer.invoke(IPC_CHANNELS.openAttachment, attachmentId),
   saveAttachment: (attachmentId) => ipcRenderer.invoke(IPC_CHANNELS.saveAttachment, attachmentId),

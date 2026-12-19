@@ -77,9 +77,11 @@ export type Change =
 
 export type OutboxOp =
   | { type: 'archive'; remoteIds: string[] }
+  | { type: 'unarchive'; remoteIds: string[] }
   | { type: 'star'; remoteIds: string[]; starred: boolean }
   | { type: 'read'; remoteIds: string[]; read: boolean }
   | { type: 'trash'; remoteIds: string[] }
+  | { type: 'untrash'; remoteIds: string[] }
   | { type: 'move'; remoteIds: string[]; folderRemoteId: string };
 
 export type Unsubscribe = () => void;

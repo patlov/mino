@@ -1,9 +1,9 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useMemo, useRef } from 'react';
-import type { StackGroupItem, ThreadListItem } from '../../shared/ipc.js';
-import { useMailStore } from '../store.js';
+import { useEffect, useMemo, useRef } from 'react';
+import type { StackGroupItem, StackRow, ThreadListItem } from '../../shared/ipc.js';
+import { type ActiveView, useMailStore } from '../store.js';
 
-type DisplayRow =
+export type DisplayRow =
   | {
       key: string;
       kind: 'thread';
@@ -31,6 +31,151 @@ type DisplayRow =
       stackKey: string;
       thread: ThreadListItem;
     };
+
+export interface BuildInboxDisplayRowsInput {
+  activeView: ActiveView;
+  searchQuery: string;
+  personalThreads: ThreadListItem[];
+  stackGroups: StackGroupItem[];
+  starredThreads: ThreadListItem[];
+  expandedStackKey: string | null;
+  stacksMeta: StackRow[];
+}
+
+export function isFocusableRow(row: DisplayRow): boolean {
+  return row.kind !== 'divider';
+}
+
+export function getRowThread(row: DisplayRow): ThreadListItem | null {
+  if (row.kind === 'thread' || row.kind === 'stack-thread') {
+    return row.thread;
+  }
+  return null;
+}
+
+export function getRowStack(row: DisplayRow): StackGroupItem | null {
+  if (row.kind === 'stack-collapsed' || row.kind === 'stack-expanded-header') {
+    return row.stack;
+  }
+  return null;
+}
+
+export function buildInboxDisplayRows({
+  activeView,
+  searchQuery,
+  personalThreads,
+  stackGroups,
+  starredThreads,
+  expandedStackKey,
+  stacksMeta,
+}: BuildInboxDisplayRowsInput): DisplayRow[] {
+  const stackTitleByKey = new Map<string, string>();
+  for (const stack of stacksMeta) {
+    stackTitleByKey.set(stack.key, stack.title);
+  }
+  for (const group of stackGroups) {
+    stackTitleByKey.set(group.key, group.title);
+  }
+
+  if (activeView === 'starred') {
+    return starredThreads.map((thread) => ({
+      key: `starred:${thread.id}`,
+      kind: 'thread' as const,
+      thread,
+      bucketLabel:
+        thread.bucket !== 'personal'
+          ? (stackTitleByKey.get(thread.bucket) ?? thread.bucket)
+          : undefined,
+    }));
+  }
+
+  if (activeView === 'search') {
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      const seen = new Set<number>();
+      const combined: ThreadListItem[] = [];
+      for (const thread of personalThreads) {
+        if (!seen.has(thread.id)) {
+          seen.add(thread.id);
+          combined.push(thread);
+        }
+      }
+      for (const group of stackGroups) {
+        for (const thread of group.threads) {
+          if (!seen.has(thread.id)) {
+            seen.add(thread.id);
+            combined.push(thread);
+          }
+        }
+      }
+      for (const thread of starredThreads) {
+        if (!seen.has(thread.id)) {
+          seen.add(thread.id);
+          combined.push(thread);
+        }
+      }
+      combined.sort((a, b) => b.lastDate - a.lastDate);
+
+      return combined
+        .filter((t) => matchesQuery(t, q))
+        .map((thread) => ({
+          key: `search:${thread.id}`,
+          kind: 'thread' as const,
+          thread,
+          bucketLabel:
+            thread.bucket !== 'personal'
+              ? (stackTitleByKey.get(thread.bucket) ?? thread.bucket)
+              : undefined,
+        }));
+    }
+  }
+
+  // Stacked Inbox view (also used when Search has an empty query)
+  const rows: DisplayRow[] = [];
+
+  for (const thread of personalThreads) {
+    rows.push({
+      key: `personal:${thread.id}`,
+      kind: 'thread',
+      thread,
+    });
+  }
+
+  if (personalThreads.length > 0 && stackGroups.length > 0) {
+    rows.push({
+      key: 'stacks-divider',
+      kind: 'divider',
+      label: 'Stacks',
+    });
+  }
+
+  for (const stack of stackGroups) {
+    const isExpanded = expandedStackKey === stack.key;
+    if (isExpanded) {
+      rows.push({
+        key: `stack:${stack.key}`,
+        kind: 'stack-expanded-header',
+        stack,
+      });
+      for (const thread of stack.threads) {
+        rows.push({
+          key: `stack-thread:${stack.key}:${thread.id}`,
+          kind: 'stack-thread',
+          stackKey: stack.key,
+          thread,
+        });
+      }
+    } else {
+      rows.push({
+        key: `stack:${stack.key}`,
+        kind: 'stack-collapsed',
+        stack,
+      });
+    }
+  }
+
+  return rows;
+}
 
 function getRowHeight(row: DisplayRow): number {
   switch (row.kind) {
@@ -262,94 +407,160 @@ function StackIcon({ icon }: { icon: string }) {
 interface ThreadRowContentProps {
   thread: ThreadListItem;
   isSelected: boolean;
+  isFocused: boolean;
+  isMultiSelected: boolean;
+  hasAnyMultiSelect: boolean;
   indented?: boolean;
   bucketLabel?: string;
   onSelect: (threadId: number) => void;
+  onToggleMultiSelect: (threadId: number) => void;
 }
 
 function ThreadRowButton({
   thread,
   isSelected,
+  isFocused,
+  isMultiSelected,
+  hasAnyMultiSelect,
   indented = false,
   bucketLabel,
   onSelect,
+  onToggleMultiSelect,
 }: ThreadRowContentProps) {
   const isUnread = thread.unreadCount > 0;
   const sender = formatThreadSender(thread);
 
-  return (
-    <button
-      type="button"
-      onClick={() => onSelect(thread.id)}
-      aria-current={isSelected ? 'true' : undefined}
-      className={`flex h-full w-full items-start gap-2.5 border-b border-neutral-100 py-2.5 pr-3.5 text-left transition-colors dark:border-neutral-800/80 ${
-        indented
-          ? `pl-6 border-l-2 ${
-              isSelected
-                ? 'border-l-blue-500 bg-blue-50/90 dark:border-l-blue-400 dark:bg-blue-950/40'
-                : 'border-l-neutral-200 bg-neutral-50/40 hover:bg-neutral-100/70 dark:border-l-neutral-800 dark:bg-neutral-900/25 dark:hover:bg-neutral-900/70'
-            }`
-          : `pl-3.5 ${
-              isSelected
-                ? 'bg-blue-50/90 dark:bg-blue-950/40'
-                : 'hover:bg-neutral-50 dark:hover:bg-neutral-900/70'
-            }`
-      }`}
-    >
-      <span className="mt-1.5 flex h-2 w-2 shrink-0 items-center justify-center">
-        {isUnread && <span className="h-2 w-2 rounded-full bg-blue-500" />}
-      </span>
+  const rowBgClass = isSelected
+    ? 'bg-blue-50/90 dark:bg-blue-950/40'
+    : isMultiSelected
+      ? 'bg-blue-50/50 dark:bg-blue-950/25'
+      : isFocused
+        ? 'bg-neutral-100/80 dark:bg-neutral-900/90'
+        : indented
+          ? 'bg-neutral-50/40 hover:bg-neutral-100/70 dark:bg-neutral-900/25 dark:hover:bg-neutral-900/70'
+          : 'hover:bg-neutral-50 dark:hover:bg-neutral-900/70';
 
-      <div className="min-w-0 flex-1">
-        <div className="flex items-baseline justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <span
-              className={`truncate text-[13.5px] leading-5 ${
-                isUnread
-                  ? 'font-semibold text-neutral-950 dark:text-white'
-                  : 'font-medium text-neutral-800 dark:text-neutral-200'
-              }`}
-            >
-              {sender}
+  const borderLeftClass = indented
+    ? `pl-5 border-l-2 ${
+        isSelected || isFocused
+          ? 'border-l-blue-500 dark:border-l-blue-400'
+          : 'border-l-neutral-200 dark:border-l-neutral-800'
+      }`
+    : 'pl-2.5';
+
+  const focusRingClass = isFocused
+    ? 'ring-1 ring-inset ring-blue-500/60 dark:ring-blue-400/60'
+    : '';
+
+  const showCheckboxAlways = isMultiSelected || hasAnyMultiSelect;
+
+  return (
+    <div
+      data-focused={isFocused ? 'true' : undefined}
+      className={`group flex h-full w-full items-stretch border-b border-neutral-100 transition-colors dark:border-neutral-800/80 ${borderLeftClass} ${rowBgClass} ${focusRingClass}`}
+    >
+      <div className="flex shrink-0 items-start pt-3 pr-1.5">
+        <label
+          title="Select (X)"
+          className="relative flex h-4 w-4 cursor-pointer items-center justify-center rounded"
+        >
+          <input
+            type="checkbox"
+            checked={isMultiSelected}
+            onChange={() => onToggleMultiSelect(thread.id)}
+            aria-label={`Select conversation: ${thread.subject || '(No subject)'}`}
+            className="peer sr-only"
+          />
+          {!showCheckboxAlways && isUnread && (
+            <span className="h-2 w-2 rounded-full bg-blue-500 group-hover:hidden group-focus-within:hidden" />
+          )}
+          <span
+            className={`flex h-3.5 w-3.5 items-center justify-center rounded-[3px] border transition-colors peer-focus-visible:outline-2 peer-focus-visible:outline-blue-500 ${
+              isMultiSelected
+                ? 'border-blue-600 bg-blue-600 text-white dark:border-blue-500 dark:bg-blue-500'
+                : showCheckboxAlways
+                  ? 'border-neutral-300 bg-white hover:border-neutral-400 dark:border-neutral-600 dark:bg-neutral-900 dark:hover:border-neutral-500'
+                  : 'hidden border-neutral-300 bg-white group-hover:flex group-focus-within:flex hover:border-neutral-400 dark:border-neutral-600 dark:bg-neutral-900 dark:hover:border-neutral-500'
+            }`}
+          >
+            {isMultiSelected && (
+              <svg
+                aria-hidden="true"
+                className="h-2.5 w-2.5"
+                viewBox="0 0 12 12"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M2.5 6.25 4.75 8.5 9.5 3.5" />
+              </svg>
+            )}
+          </span>
+        </label>
+      </div>
+
+      <button
+        type="button"
+        onClick={() => onSelect(thread.id)}
+        aria-current={isSelected ? 'true' : undefined}
+        className="flex min-w-0 flex-1 items-start py-2.5 pr-3.5 text-left outline-none"
+      >
+        <div className="min-w-0 flex-1">
+          <div className="flex items-baseline justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              {showCheckboxAlways && isUnread && (
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500" />
+              )}
+              <span
+                className={`truncate text-[13.5px] leading-5 ${
+                  isUnread
+                    ? 'font-semibold text-neutral-950 dark:text-white'
+                    : 'font-medium text-neutral-800 dark:text-neutral-200'
+                }`}
+              >
+                {sender}
+              </span>
+              {thread.messageCount > 1 && (
+                <span className="shrink-0 rounded bg-neutral-100 px-1.5 py-0 text-[11px] font-medium leading-4 text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
+                  {thread.messageCount}
+                </span>
+              )}
+              {bucketLabel && (
+                <span className="shrink-0 rounded bg-neutral-100 px-1.5 py-0 text-[10.5px] font-medium leading-4 text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
+                  {bucketLabel}
+                </span>
+              )}
+            </div>
+
+            <span className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-neutral-400 dark:text-neutral-500">
+              {thread.hasAttachments && <PaperclipIcon />}
+              {thread.isStarred && (
+                <span role="img" aria-label="Starred" className="text-amber-500">
+                  ★
+                </span>
+              )}
+              <span>{formatShortDate(thread.lastDate)}</span>
             </span>
-            {thread.messageCount > 1 && (
-              <span className="shrink-0 rounded bg-neutral-100 px-1.5 py-0 text-[11px] font-medium leading-4 text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
-                {thread.messageCount}
-              </span>
-            )}
-            {bucketLabel && (
-              <span className="shrink-0 rounded bg-neutral-100 px-1.5 py-0 text-[10.5px] font-medium leading-4 text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
-                {bucketLabel}
-              </span>
-            )}
           </div>
 
-          <span className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-neutral-400 dark:text-neutral-500">
-            {thread.hasAttachments && <PaperclipIcon />}
-            {thread.isStarred && (
-              <span role="img" aria-label="Starred" className="text-amber-500">
-                ★
-              </span>
-            )}
-            <span>{formatShortDate(thread.lastDate)}</span>
-          </span>
-        </div>
+          <div
+            className={`truncate text-[13px] leading-5 ${
+              isUnread
+                ? 'font-medium text-neutral-900 dark:text-neutral-100'
+                : 'text-neutral-700 dark:text-neutral-300'
+            }`}
+          >
+            {thread.subject || '(No subject)'}
+          </div>
 
-        <div
-          className={`truncate text-[13px] leading-5 ${
-            isUnread
-              ? 'font-medium text-neutral-900 dark:text-neutral-100'
-              : 'text-neutral-700 dark:text-neutral-300'
-          }`}
-        >
-          {thread.subject || '(No subject)'}
+          <div className="truncate text-[12.5px] leading-5 text-neutral-500 dark:text-neutral-400">
+            {thread.snippet || '\u00A0'}
+          </div>
         </div>
-
-        <div className="truncate text-[12.5px] leading-5 text-neutral-500 dark:text-neutral-400">
-          {thread.snippet || '\u00A0'}
-        </div>
-      </div>
-    </button>
+      </button>
+    </div>
   );
 }
 
@@ -358,127 +569,76 @@ export function MessageList() {
   const stacksMeta = useMailStore((s) => s.stacksMeta);
   const personalThreads = useMailStore((s) => s.personalThreads);
   const stackGroups = useMailStore((s) => s.stackGroups);
+  const starredThreads = useMailStore((s) => s.starredThreads);
   const expandedStackKey = useMailStore((s) => s.expandedStackKey);
+  const focusedRowKey = useMailStore((s) => s.focusedRowKey);
   const activeView = useMailStore((s) => s.activeView);
   const searchQuery = useMailStore((s) => s.searchQuery);
   const selectedThreadId = useMailStore((s) => s.selectedThreadId);
+  const selectedThreadIds = useMailStore((s) => s.selectedThreadIds);
   const selectThread = useMailStore((s) => s.selectThread);
+  const setFocusedRowKey = useMailStore((s) => s.setFocusedRowKey);
   const toggleStack = useMailStore((s) => s.toggleStack);
+  const toggleMultiSelect = useMailStore((s) => s.toggleMultiSelect);
+  const clearMultiSelect = useMailStore((s) => s.clearMultiSelect);
+  const archiveThreads = useMailStore((s) => s.archiveThreads);
+  const starThreads = useMailStore((s) => s.starThreads);
+  const markThreadsRead = useMailStore((s) => s.markThreadsRead);
+  const trashThreads = useMailStore((s) => s.trashThreads);
+  const archiveStack = useMailStore((s) => s.archiveStack);
+  const markStackRead = useMailStore((s) => s.markStackRead);
   const setSearchQuery = useMailStore((s) => s.setSearchQuery);
   const setShowAccountModal = useMailStore((s) => s.setShowAccountModal);
 
   const parentRef = useRef<HTMLDivElement>(null);
 
-  const stackTitleByKey = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const stack of stacksMeta) {
-      map.set(stack.key, stack.title);
+  const displayRows = useMemo<DisplayRow[]>(
+    () =>
+      buildInboxDisplayRows({
+        activeView,
+        searchQuery,
+        personalThreads,
+        stackGroups,
+        starredThreads,
+        expandedStackKey,
+        stacksMeta,
+      }),
+    [
+      activeView,
+      searchQuery,
+      personalThreads,
+      stackGroups,
+      starredThreads,
+      expandedStackKey,
+      stacksMeta,
+    ],
+  );
+
+  const selectedIdSet = useMemo(() => new Set(selectedThreadIds), [selectedThreadIds]);
+
+  const batchSelectionMeta = useMemo(() => {
+    if (selectedThreadIds.length === 0) {
+      return { allStarred: false, hasUnread: false };
+    }
+    const byId = new Map<number, ThreadListItem>();
+    for (const thread of personalThreads) {
+      byId.set(thread.id, thread);
     }
     for (const group of stackGroups) {
-      map.set(group.key, group.title);
-    }
-    return map;
-  }, [stacksMeta, stackGroups]);
-
-  const displayRows = useMemo<DisplayRow[]>(() => {
-    const allThreads = () => {
-      const seen = new Set<number>();
-      const combined: ThreadListItem[] = [];
-      for (const thread of personalThreads) {
-        if (!seen.has(thread.id)) {
-          seen.add(thread.id);
-          combined.push(thread);
-        }
-      }
-      for (const group of stackGroups) {
-        for (const thread of group.threads) {
-          if (!seen.has(thread.id)) {
-            seen.add(thread.id);
-            combined.push(thread);
-          }
-        }
-      }
-      combined.sort((a, b) => b.lastDate - a.lastDate);
-      return combined;
-    };
-
-    if (activeView === 'starred') {
-      return allThreads()
-        .filter((t) => t.isStarred)
-        .map((thread) => ({
-          key: `starred:${thread.id}`,
-          kind: 'thread' as const,
-          thread,
-          bucketLabel:
-            thread.bucket !== 'personal'
-              ? (stackTitleByKey.get(thread.bucket) ?? thread.bucket)
-              : undefined,
-        }));
-    }
-
-    if (activeView === 'search') {
-      const q = searchQuery.trim().toLowerCase();
-      if (q) {
-        return allThreads()
-          .filter((t) => matchesQuery(t, q))
-          .map((thread) => ({
-            key: `search:${thread.id}`,
-            kind: 'thread' as const,
-            thread,
-            bucketLabel:
-              thread.bucket !== 'personal'
-                ? (stackTitleByKey.get(thread.bucket) ?? thread.bucket)
-                : undefined,
-          }));
+      for (const thread of group.threads) {
+        byId.set(thread.id, thread);
       }
     }
-
-    // Stacked Inbox view (also used when Search has an empty query)
-    const rows: DisplayRow[] = [];
-
-    for (const thread of personalThreads) {
-      rows.push({
-        key: `personal:${thread.id}`,
-        kind: 'thread',
-        thread,
-      });
+    for (const thread of starredThreads) {
+      byId.set(thread.id, thread);
     }
-
-    if (personalThreads.length > 0 && stackGroups.length > 0) {
-      rows.push({
-        key: 'stacks-divider',
-        kind: 'divider',
-        label: 'Stacks',
-      });
-    }
-
-    for (const stack of stackGroups) {
-      const isExpanded = expandedStackKey === stack.key;
-      if (isExpanded) {
-        rows.push({
-          key: `stack-header:${stack.key}`,
-          kind: 'stack-expanded-header',
-          stack,
-        });
-        for (const thread of stack.threads) {
-          rows.push({
-            key: `stack-thread:${stack.key}:${thread.id}`,
-            kind: 'stack-thread',
-            stackKey: stack.key,
-            thread,
-          });
-        }
-      } else {
-        rows.push({
-          key: `stack-collapsed:${stack.key}`,
-          kind: 'stack-collapsed',
-          stack,
-        });
-      }
-    }
-
-    return rows;
-  }, [activeView, searchQuery, personalThreads, stackGroups, expandedStackKey, stackTitleByKey]);
+    const selectedThreads = selectedThreadIds
+      .map((id) => byId.get(id))
+      .filter((t): t is ThreadListItem => t !== undefined);
+    const allStarred = selectedThreads.length > 0 && selectedThreads.every((t) => t.isStarred);
+    const hasUnread = selectedThreads.some((t) => t.unreadCount > 0);
+    return { allStarred, hasUnread };
+  }, [selectedThreadIds, personalThreads, stackGroups, starredThreads]);
 
   const virtualizer = useVirtualizer({
     count: displayRows.length,
@@ -488,12 +648,90 @@ export function MessageList() {
     overscan: 8,
   });
 
+  // Re-measure when stack expansion or view changes because a stack row's height changes between collapsed (66px) and expanded header (42px).
+  const measureSignature = `${expandedStackKey ?? ''}:${activeView}`;
+  const prevMeasureSignatureRef = useRef(measureSignature);
+  useEffect(() => {
+    if (prevMeasureSignatureRef.current !== measureSignature) {
+      prevMeasureSignatureRef.current = measureSignature;
+      virtualizer.measure();
+    }
+  }, [measureSignature, virtualizer]);
+
+  const prevFocusedKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focusedRowKey || focusedRowKey === prevFocusedKeyRef.current) {
+      prevFocusedKeyRef.current = focusedRowKey;
+      return;
+    }
+    prevFocusedKeyRef.current = focusedRowKey;
+    const idx = displayRows.findIndex((row) => row.key === focusedRowKey);
+    if (idx >= 0) {
+      virtualizer.scrollToIndex(idx, { align: 'auto' });
+    }
+  }, [focusedRowKey, displayRows, virtualizer]);
+
   return (
     <aside className="flex w-[420px] shrink-0 flex-col border-r border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-950">
+      {selectedThreadIds.length > 0 && (
+        <div
+          role="toolbar"
+          aria-label="Batch actions"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-blue-200/80 bg-blue-50/90 px-3 py-1.5 text-[12px] dark:border-blue-900/60 dark:bg-blue-950/50"
+        >
+          <span className="shrink-0 font-semibold text-blue-900 dark:text-blue-200">
+            {selectedThreadIds.length} selected
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => void archiveThreads(selectedThreadIds)}
+              title="Archive selected (E)"
+              className="rounded px-2 py-0.5 font-medium text-neutral-700 transition-colors hover:bg-blue-100/80 hover:text-neutral-950 dark:text-neutral-200 dark:hover:bg-blue-900/60 dark:hover:text-white"
+            >
+              Archive
+            </button>
+            <button
+              type="button"
+              onClick={() => void starThreads(selectedThreadIds, !batchSelectionMeta.allStarred)}
+              title="Star selected (S)"
+              className="rounded px-2 py-0.5 font-medium text-neutral-700 transition-colors hover:bg-blue-100/80 hover:text-neutral-950 dark:text-neutral-200 dark:hover:bg-blue-900/60 dark:hover:text-white"
+            >
+              {batchSelectionMeta.allStarred ? 'Unstar' : 'Star'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void markThreadsRead(selectedThreadIds, batchSelectionMeta.hasUnread)}
+              title="Toggle read status (U)"
+              className="rounded px-2 py-0.5 font-medium text-neutral-700 transition-colors hover:bg-blue-100/80 hover:text-neutral-950 dark:text-neutral-200 dark:hover:bg-blue-900/60 dark:hover:text-white"
+            >
+              {batchSelectionMeta.hasUnread ? 'Read' : 'Unread'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void trashThreads(selectedThreadIds)}
+              title="Delete selected (#)"
+              className="rounded px-2 py-0.5 font-medium text-red-600 transition-colors hover:bg-red-100/70 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-950/60 dark:hover:text-red-300"
+            >
+              Delete
+            </button>
+            <button
+              type="button"
+              onClick={clearMultiSelect}
+              title="Clear selection (Esc)"
+              className="ml-0.5 rounded px-1.5 py-0.5 font-medium text-neutral-500 transition-colors hover:bg-blue-100/80 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-blue-900/60 dark:hover:text-neutral-100"
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      )}
+
       {activeView === 'search' && (
         <div className="shrink-0 border-b border-neutral-200 px-3 py-2 dark:border-neutral-800">
           <input
             type="search"
+            data-search-input="true"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search sender, subject, or preview…"
@@ -546,6 +784,7 @@ export function MessageList() {
           >
             {virtualizer.getVirtualItems().map((virtualRow) => {
               const row = displayRows[virtualRow.index];
+              const isFocused = row.key === focusedRowKey;
               const rowStyle = {
                 position: 'absolute' as const,
                 top: 0,
@@ -560,7 +799,7 @@ export function MessageList() {
                   <div
                     key={row.key}
                     style={rowStyle}
-                    className="flex items-center gap-2.5 bg-neutral-50/70 px-3.5 border-b border-neutral-100 dark:border-neutral-800/80 dark:bg-neutral-900/40"
+                    className="flex items-center gap-2.5 border-b border-neutral-100 bg-neutral-50/70 px-3.5 dark:border-neutral-800/80 dark:bg-neutral-900/40"
                   >
                     <span className="text-[11px] font-medium uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
                       {row.label}
@@ -583,9 +822,17 @@ export function MessageList() {
                   <div key={row.key} style={rowStyle}>
                     <button
                       type="button"
-                      onClick={() => toggleStack(stack.key)}
+                      onClick={() => {
+                        setFocusedRowKey(row.key);
+                        toggleStack(stack.key);
+                      }}
                       aria-expanded="false"
-                      className="flex h-full w-full items-center gap-3 border-b border-neutral-100 px-3.5 py-2.5 text-left transition-colors hover:bg-neutral-50 dark:border-neutral-800/80 dark:hover:bg-neutral-900/70"
+                      data-focused={isFocused ? 'true' : undefined}
+                      className={`flex h-full w-full items-center gap-3 border-b border-neutral-100 px-3.5 py-2.5 text-left transition-colors dark:border-neutral-800/80 ${
+                        isFocused
+                          ? 'bg-neutral-100/80 ring-1 ring-inset ring-blue-500/60 dark:bg-neutral-900/90 dark:ring-blue-400/60'
+                          : 'hover:bg-neutral-50 dark:hover:bg-neutral-900/70'
+                      }`}
                     >
                       <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
                         <StackIcon icon={stack.icon} />
@@ -636,14 +883,22 @@ export function MessageList() {
 
                 return (
                   <div key={row.key} style={rowStyle}>
-                    <button
-                      type="button"
-                      onClick={() => toggleStack(stack.key)}
-                      aria-expanded="true"
-                      title={`Collapse ${stack.title} (Esc)`}
-                      className="flex h-full w-full items-center justify-between gap-2 border-b border-neutral-200/80 bg-neutral-50/90 px-3.5 text-left transition-colors hover:bg-neutral-100/80 dark:border-neutral-800 dark:bg-neutral-900/80 dark:hover:bg-neutral-900"
+                    <div
+                      data-focused={isFocused ? 'true' : undefined}
+                      className={`flex h-full w-full items-center justify-between gap-2 border-b border-neutral-200/80 bg-neutral-50/90 px-3 dark:border-neutral-800 dark:bg-neutral-900/80 ${
+                        isFocused ? 'ring-1 ring-inset ring-blue-500/60 dark:ring-blue-400/60' : ''
+                      }`}
                     >
-                      <div className="flex min-w-0 items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFocusedRowKey(row.key);
+                          toggleStack(stack.key);
+                        }}
+                        aria-expanded="true"
+                        title={`Collapse ${stack.title} (Esc)`}
+                        className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left transition-colors hover:opacity-80"
+                      >
                         <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white text-neutral-700 shadow-2xs ring-1 ring-neutral-200/80 dark:bg-neutral-800 dark:text-neutral-200 dark:ring-neutral-700">
                           <StackIcon icon={stack.icon} />
                         </span>
@@ -655,16 +910,43 @@ export function MessageList() {
                         </span>
                         {hasUnread && (
                           <span className="shrink-0 rounded-full bg-blue-500/12 px-1.5 py-0 text-[11px] font-semibold leading-4 text-blue-600 dark:bg-blue-500/20 dark:text-blue-400">
-                            {stack.unreadCount} unread
+                            {stack.unreadCount}
                           </span>
                         )}
-                      </div>
+                      </button>
 
-                      <span className="flex shrink-0 items-center gap-1 text-[11.5px] text-neutral-500 dark:text-neutral-400">
-                        <span>Collapse</span>
-                        <ChevronIcon expanded={true} />
-                      </span>
-                    </button>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => void markStackRead(stack.key)}
+                          disabled={!hasUnread}
+                          title={`Mark all in ${stack.title} read`}
+                          className="rounded px-2 py-0.5 text-[11.5px] font-medium text-neutral-600 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 disabled:cursor-default disabled:opacity-40 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                        >
+                          Mark all read
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void archiveStack(stack.key)}
+                          title={`Archive all in ${stack.title} (E)`}
+                          className="rounded px-2 py-0.5 text-[11.5px] font-medium text-neutral-600 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                        >
+                          Archive all
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFocusedRowKey(row.key);
+                            toggleStack(stack.key);
+                          }}
+                          aria-label={`Collapse ${stack.title}`}
+                          title={`Collapse ${stack.title} (Esc)`}
+                          className="rounded p-1 text-neutral-500 transition-colors hover:bg-neutral-200/70 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                        >
+                          <ChevronIcon expanded={true} />
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 );
               }
@@ -675,8 +957,18 @@ export function MessageList() {
                     <ThreadRowButton
                       thread={row.thread}
                       isSelected={row.thread.id === selectedThreadId}
+                      isFocused={isFocused}
+                      isMultiSelected={selectedIdSet.has(row.thread.id)}
+                      hasAnyMultiSelect={selectedThreadIds.length > 0}
                       indented
-                      onSelect={(id) => void selectThread(id)}
+                      onSelect={(id) => {
+                        setFocusedRowKey(row.key);
+                        void selectThread(id);
+                      }}
+                      onToggleMultiSelect={(id) => {
+                        setFocusedRowKey(row.key);
+                        toggleMultiSelect(id);
+                      }}
                     />
                   </div>
                 );
@@ -687,8 +979,18 @@ export function MessageList() {
                   <ThreadRowButton
                     thread={row.thread}
                     isSelected={row.thread.id === selectedThreadId}
+                    isFocused={isFocused}
+                    isMultiSelected={selectedIdSet.has(row.thread.id)}
+                    hasAnyMultiSelect={selectedThreadIds.length > 0}
                     bucketLabel={row.bucketLabel}
-                    onSelect={(id) => void selectThread(id)}
+                    onSelect={(id) => {
+                      setFocusedRowKey(row.key);
+                      void selectThread(id);
+                    }}
+                    onToggleMultiSelect={(id) => {
+                      setFocusedRowKey(row.key);
+                      toggleMultiSelect(id);
+                    }}
                   />
                 </div>
               );

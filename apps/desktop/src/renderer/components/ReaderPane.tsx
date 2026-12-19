@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { type MutableRefObject, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   BucketSource,
   MessageDetail,
@@ -419,18 +419,35 @@ function ConversationMessageCard({
   );
 }
 interface ThreadViewProps {
+  threadId: number;
   summary: ThreadListItem | null;
   detail: ThreadDetail | null;
   isLoading: boolean;
   stacksMeta: StackRow[];
+  movePopoverNonce: number;
+  lastHandledMoveNonceRef: MutableRefObject<number>;
   onMoveSender: (input: MoveSenderInput) => Promise<void>;
 }
 
-function ThreadView({ summary, detail, isLoading, stacksMeta, onMoveSender }: ThreadViewProps) {
+function ThreadView({
+  threadId,
+  summary,
+  detail,
+  isLoading,
+  stacksMeta,
+  movePopoverNonce,
+  lastHandledMoveNonceRef,
+  onMoveSender,
+}: ThreadViewProps) {
   const [openPopover, setOpenPopover] = useState<'why' | 'move' | null>(null);
   const [moveScope, setMoveScope] = useState<'address' | 'domain'>('address');
   const [isMoving, setIsMoving] = useState(false);
   const [expandedOverrides, setExpandedOverrides] = useState<Record<number, boolean>>({});
+
+  const archiveThreads = useMailStore((s) => s.archiveThreads);
+  const starThreads = useMailStore((s) => s.starThreads);
+  const markThreadsRead = useMailStore((s) => s.markThreadsRead);
+  const trashThreads = useMailStore((s) => s.trashThreads);
 
   const controlsRef = useRef<HTMLDivElement>(null);
 
@@ -467,6 +484,9 @@ function ThreadView({ summary, detail, isLoading, stacksMeta, onMoveSender }: Th
   const bucketTitle = getBucketTitle(bucket, stacksMeta);
 
   const messages = detail?.messages ?? [];
+  const isStarred = summary ? summary.isStarred : messages.some((m) => m.isStarred);
+  const isUnread = summary ? summary.unreadCount > 0 : messages.some((m) => !m.isRead);
+
   const accounts = useMailStore((s) => s.accounts);
   const selfAddresses = useMemo(
     () => new Set(accounts.map((a) => a.email.trim().toLowerCase())),
@@ -482,6 +502,15 @@ function ThreadView({ summary, detail, isLoading, stacksMeta, onMoveSender }: Th
     null;
   const primarySenderAddr = (primaryMsg?.fromAddr || summary?.fromAddr || '').trim().toLowerCase();
   const primarySenderDomain = extractDomain(primarySenderAddr);
+
+  useEffect(() => {
+    if (movePopoverNonce !== lastHandledMoveNonceRef.current) {
+      lastHandledMoveNonceRef.current = movePopoverNonce;
+      if (primarySenderAddr) {
+        setOpenPopover('move');
+      }
+    }
+  }, [movePopoverNonce, lastHandledMoveNonceRef, primarySenderAddr]);
 
   const reasonEntries = useMemo(() => {
     const counts = new Map<string, number>();
@@ -559,6 +588,116 @@ function ThreadView({ summary, detail, isLoading, stacksMeta, onMoveSender }: Th
           <div ref={controlsRef} className="relative flex shrink-0 items-center gap-1.5">
             <button
               type="button"
+              onClick={() => void archiveThreads([threadId])}
+              aria-label="Archive"
+              title="Archive (E)"
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-neutral-200 bg-white px-2 text-[12px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-neutral-950 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
+            >
+              <svg
+                aria-hidden="true"
+                className="h-3.5 w-3.5"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <rect x="2" y="2.5" width="12" height="3" rx="0.75" />
+                <path d="M3 5.5v7a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-7" />
+                <path d="M6.25 8.75h3.5" />
+              </svg>
+              <span>Archive</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void starThreads([threadId], !isStarred)}
+              aria-label={isStarred ? 'Unstar' : 'Star'}
+              aria-pressed={isStarred}
+              title={isStarred ? 'Remove star (S)' : 'Star (S)'}
+              className={`inline-flex h-7 w-7 items-center justify-center rounded-md border transition-colors ${
+                isStarred
+                  ? 'border-amber-300 bg-amber-50 text-amber-500 hover:bg-amber-100/80 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-400 dark:hover:bg-amber-950/80'
+                  : 'border-neutral-200 bg-white text-neutral-500 hover:bg-neutral-100 hover:text-neutral-800 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200'
+              }`}
+            >
+              <svg
+                aria-hidden="true"
+                className="h-3.5 w-3.5"
+                viewBox="0 0 16 16"
+                fill={isStarred ? 'currentColor' : 'none'}
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="m8 2.2 1.76 3.56 3.94.57-2.85 2.78.67 3.92L8 11.18l-3.52 1.85.67-3.92L2.3 6.33l3.94-.57L8 2.2Z" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void markThreadsRead([threadId], isUnread)}
+              aria-label={isUnread ? 'Mark as read' : 'Mark as unread'}
+              title={isUnread ? 'Mark as read (U)' : 'Mark as unread (U)'}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-neutral-200 bg-white px-2 text-[12px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-neutral-950 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
+            >
+              <svg
+                aria-hidden="true"
+                className="h-3.5 w-3.5"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                {isUnread ? (
+                  <>
+                    <path d="M2.25 6.25 8 2.75l5.75 3.5v6a1 1 0 0 1-1 1h-9.5a1 1 0 0 1-1-1v-6Z" />
+                    <path d="m2.5 6.5 5.5 3.5 5.5-3.5" />
+                  </>
+                ) : (
+                  <>
+                    <rect x="2.25" y="3.5" width="11.5" height="9" rx="1" />
+                    <path d="m2.75 4.25 5.25 4 5.25-4" />
+                  </>
+                )}
+              </svg>
+              <span>{isUnread ? 'Read' : 'Unread'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void trashThreads([threadId])}
+              aria-label="Delete"
+              title="Delete (#)"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-neutral-200 bg-white text-neutral-500 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-400 dark:hover:border-red-900/70 dark:hover:bg-red-950/50 dark:hover:text-red-400"
+            >
+              <svg
+                aria-hidden="true"
+                className="h-3.5 w-3.5"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M2.75 4.25h10.5" />
+                <path d="M6 4.25V3a.75.75 0 0 1 .75-.75h2.5A.75.75 0 0 1 10 3v1.25" />
+                <path d="M4.25 4.25 4.9 12.6a1 1 0 0 0 1 .9h4.2a1 1 0 0 0 1-.9l.65-8.35" />
+              </svg>
+            </button>
+
+            <span
+              aria-hidden="true"
+              className="mx-0.5 h-4 w-px bg-neutral-200 dark:bg-neutral-800"
+            />
+
+            <button
+              type="button"
               onClick={() => setOpenPopover((prev) => (prev === 'why' ? null : 'why'))}
               aria-expanded={openPopover === 'why'}
               aria-haspopup="dialog"
@@ -578,6 +717,7 @@ function ThreadView({ summary, detail, isLoading, stacksMeta, onMoveSender }: Th
               disabled={!primarySenderAddr}
               aria-expanded={openPopover === 'move'}
               aria-haspopup="dialog"
+              title="Move sender to… (M)"
               className={`inline-flex h-7 items-center gap-1 rounded-md border px-2.5 text-[12px] font-medium transition-colors disabled:cursor-default disabled:opacity-50 ${
                 openPopover === 'move'
                   ? 'border-neutral-400 bg-neutral-100 text-neutral-900 dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100'
@@ -760,11 +900,15 @@ export function ReaderPane() {
   const selectedThreadId = useMailStore((s) => s.selectedThreadId);
   const personalThreads = useMailStore((s) => s.personalThreads);
   const stackGroups = useMailStore((s) => s.stackGroups);
+  const starredThreads = useMailStore((s) => s.starredThreads);
   const stacksMeta = useMailStore((s) => s.stacksMeta);
   const threadDetails = useMailStore((s) => s.threadDetails);
   const loadingThreadId = useMailStore((s) => s.loadingThreadId);
+  const movePopoverNonce = useMailStore((s) => s.movePopoverNonce);
   const hoveredLinkUrl = useMailStore((s) => s.hoveredLinkUrl);
   const moveSenderToBucket = useMailStore((s) => s.moveSenderToBucket);
+
+  const lastHandledMoveNonceRef = useRef(movePopoverNonce);
 
   const selectedSummary = useMemo<ThreadListItem | null>(() => {
     if (selectedThreadId === null) {
@@ -780,8 +924,12 @@ export function ReaderPane() {
         return found;
       }
     }
+    const starred = starredThreads.find((t) => t.id === selectedThreadId);
+    if (starred) {
+      return starred;
+    }
     return null;
-  }, [personalThreads, stackGroups, selectedThreadId]);
+  }, [personalThreads, stackGroups, starredThreads, selectedThreadId]);
 
   const detail = selectedThreadId !== null ? (threadDetails[selectedThreadId] ?? null) : null;
   const isLoading = selectedThreadId !== null && loadingThreadId === selectedThreadId && !detail;
@@ -800,10 +948,13 @@ export function ReaderPane() {
     <section className="relative flex min-w-0 flex-1 flex-col bg-white dark:bg-neutral-950">
       <ThreadView
         key={selectedThreadId}
+        threadId={selectedThreadId}
         summary={selectedSummary}
         detail={detail}
         isLoading={isLoading}
         stacksMeta={stacksMeta}
+        movePopoverNonce={movePopoverNonce}
+        lastHandledMoveNonceRef={lastHandledMoveNonceRef}
         onMoveSender={moveSenderToBucket}
       />
 

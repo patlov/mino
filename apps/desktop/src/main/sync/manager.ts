@@ -33,6 +33,7 @@ export type ProviderFactory = (account: StoredAccount) => MailProvider | null;
 export interface SyncManagerEvents {
   onThreadsChanged?: (accountId: string) => void;
   onSyncStatusChanged?: (status: SyncStatus) => void;
+  onBeforeSync?: (accountId: string) => Promise<void> | void;
 }
 
 export class SyncManager {
@@ -151,6 +152,7 @@ export class SyncManager {
 
     try {
       await provider.connect();
+      await this.events.onBeforeSync?.(accountId);
       const folders = await provider.listFolders();
       const folderIdMap = upsertFolders(this.db, accountId, folders);
 
@@ -402,6 +404,14 @@ export class SyncManager {
       }
     }
     return map;
+  }
+
+  getProviderForAccount(accountId: string): MailProvider | null {
+    const account = getAccount(this.db, accountId);
+    if (!account) {
+      return null;
+    }
+    return this.getOrCreateProvider(account);
   }
 
   private getOrCreateProvider(account: StoredAccount): MailProvider | null {

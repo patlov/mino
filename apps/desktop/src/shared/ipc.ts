@@ -11,9 +11,18 @@ export const IPC_CHANNELS = {
   getSyncStatus: 'mail:get-sync-status',
   listInboxMessages: 'mail:list-inbox-messages',
   listInboxThreads: 'mail:list-inbox-threads',
+  listStarredThreads: 'mail:list-starred-threads',
   getThreadDetail: 'mail:get-thread-detail',
   moveSenderToBucket: 'mail:move-sender-to-bucket',
   rerunClassifier: 'mail:rerun-classifier',
+  archiveThreads: 'mail:archive-threads',
+  starThreads: 'mail:star-threads',
+  markThreadsRead: 'mail:mark-threads-read',
+  trashThreads: 'mail:trash-threads',
+  archiveStack: 'mail:archive-stack',
+  markStackRead: 'mail:mark-stack-read',
+  undoAction: 'mail:undo-action',
+  getOutboxCount: 'mail:get-outbox-count',
   getMessageDetail: 'mail:get-message-detail',
   openAttachment: 'mail:open-attachment',
   saveAttachment: 'mail:save-attachment',
@@ -180,6 +189,13 @@ export interface MoveSenderInput {
   bucket: string;
 }
 
+export interface ActionResult {
+  actionId: string;
+  label: string;
+  affectedThreads: number;
+  undoable: boolean;
+}
+
 export interface MailApi {
   getHealth(): Promise<HealthResponse>;
   listStacks(): Promise<StackRow[]>;
@@ -193,9 +209,18 @@ export interface MailApi {
   getSyncStatus(): Promise<SyncStatus[]>;
   listInboxMessages(accountId?: string | null): Promise<MessageListItem[]>;
   listInboxThreads(accountId?: string | null): Promise<StackedInboxData>;
+  listStarredThreads(accountId?: string | null): Promise<ThreadListItem[]>;
   getThreadDetail(threadId: number): Promise<ThreadDetail | null>;
   moveSenderToBucket(input: MoveSenderInput): Promise<{ updatedThreads: number }>;
   rerunClassifier(): Promise<{ updatedThreads: number }>;
+  archiveThreads(threadIds: number[]): Promise<ActionResult>;
+  starThreads(threadIds: number[], starred: boolean): Promise<ActionResult>;
+  markThreadsRead(threadIds: number[], read: boolean): Promise<ActionResult>;
+  trashThreads(threadIds: number[]): Promise<ActionResult>;
+  archiveStack(stackKey: string, accountId?: string | null): Promise<ActionResult>;
+  markStackRead(stackKey: string, accountId?: string | null): Promise<ActionResult>;
+  undoAction(actionId: string): Promise<{ ok: boolean; label?: string }>;
+  getOutboxCount(): Promise<number>;
   getMessageDetail(messageId: number): Promise<MessageDetail | null>;
   openAttachment(attachmentId: number): Promise<{ ok: boolean; error?: string }>;
   saveAttachment(attachmentId: number): Promise<{ ok: boolean; path?: string; error?: string }>;
