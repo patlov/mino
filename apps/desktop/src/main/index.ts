@@ -11,6 +11,7 @@ import { ImapProvider, testImapConnection } from './providers/imap/index.js';
 import { createFileSecretStore } from './secrets.js';
 import { buildAppShellCsp, classifyExternalUrl, isAllowedAppNavigation } from './security.js';
 import { SyncManager } from './sync/manager.js';
+import { OutboxActionService } from './sync/outbox.js';
 
 interface StoredGmailSecret {
   clientId: string;
@@ -50,6 +51,7 @@ function loadLocalEnv(): void {
 
 let db: MailDatabase | null = null;
 let syncManager: SyncManager | null = null;
+let outboxService: OutboxActionService | null = null;
 
 function broadcast(channel: string, payload: unknown): void {
   for (const win of BrowserWindow.getAllWindows()) {
@@ -207,6 +209,17 @@ app.whenReady().then(() => {
     {
       onThreadsChanged: (accountId) => broadcast(IPC_CHANNELS.threadsChanged, accountId),
       onSyncStatusChanged: (status) => broadcast(IPC_CHANNELS.syncStatusChanged, status),
+      onBeforeSync: async (accountId) => {
+        await outboxService?.resetAndFlushAccount(accountId);
+      },
+    },
+  );
+
+  outboxService = new OutboxActionService(
+    db,
+    (accountId) => syncManager?.getProviderForAccount(accountId) ?? null,
+    {
+      onThreadsChanged: (accountId) => broadcast(IPC_CHANNELS.threadsChanged, accountId),
     },
   );
 
@@ -214,6 +227,7 @@ app.whenReady().then(() => {
     db,
     secrets,
     syncManager,
+    outbox: outboxService,
     autodiscoverImap: (email, protonBridge) => autodiscoverImap(email, protonBridge),
     testImapConnection: (input) =>
       testImapConnection({
@@ -280,6 +294,8 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  outboxService?.stop();
+  outboxService = null;
   void syncManager?.stopAll();
   syncManager = null;
   db?.close();

@@ -521,13 +521,18 @@ export class GmailProvider implements MailProvider {
     return found.content;
   }
 
-  async apply(op: OutboxOp): Promise<void> {
+  async apply(op: OutboxOp): Promise<undefined> {
     for (const remoteId of op.remoteIds) {
       const encoded = encodeURIComponent(remoteId);
       if (op.type === 'archive') {
         await this.requestJson(`/messages/${encoded}/modify`, {
           method: 'POST',
           body: JSON.stringify({ removeLabelIds: ['INBOX'] }),
+        });
+      } else if (op.type === 'unarchive') {
+        await this.requestJson(`/messages/${encoded}/modify`, {
+          method: 'POST',
+          body: JSON.stringify({ addLabelIds: ['INBOX'] }),
         });
       } else if (op.type === 'star') {
         await this.requestJson(`/messages/${encoded}/modify`, {
@@ -545,6 +550,14 @@ export class GmailProvider implements MailProvider {
         });
       } else if (op.type === 'trash') {
         await this.requestJson(`/messages/${encoded}/trash`, { method: 'POST' });
+      } else if (op.type === 'untrash') {
+        await this.requestJson(`/messages/${encoded}/untrash`, { method: 'POST' });
+        if (op.restoreInbox !== false) {
+          await this.requestJson(`/messages/${encoded}/modify`, {
+            method: 'POST',
+            body: JSON.stringify({ addLabelIds: ['INBOX'] }),
+          });
+        }
       } else if (op.type === 'move') {
         await this.requestJson(`/messages/${encoded}/modify`, {
           method: 'POST',

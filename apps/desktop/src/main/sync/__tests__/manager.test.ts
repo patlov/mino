@@ -90,7 +90,7 @@ describe('SyncManager', () => {
           cidMap: {},
         })),
         fetchAttachment: vi.fn(async () => Buffer.from('hello')),
-        apply: vi.fn(async () => {}),
+        apply: vi.fn(async () => undefined),
         send: vi.fn(async () => ({ remoteId: 'sent-1' })),
         saveDraft: vi.fn(async () => ({ remoteId: 'draft-1' })),
       };

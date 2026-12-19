@@ -23,6 +23,7 @@ import {
 import type {
   EmailAddress,
   FolderInfo,
+  OutboxOp,
   ParsedBody,
   RawMessage,
   SyncState,
@@ -1146,4 +1147,255 @@ export function listInboxThreads(db: MailDatabase, accountId?: string | null): S
   stacks.sort((a, b) => b.lastDate - a.lastDate || a.sortOrder - b.sortOrder);
 
   return { personal, stacks };
+}
+
+export function listStarredThreads(db: MailDatabase, accountId?: string | null): ThreadListItem[] {
+  const whereAccount = accountId ? 'AND t.account_id = ?' : '';
+  const sql = `
+    SELECT
+      t.id,
+      t.account_id AS accountId,
+      t.subject,
+      t.last_date AS lastDate,
+      t.unread_count AS unreadCount,
+      t.message_count AS messageCount,
+      t.participants_json AS participantsJson,
+      t.bucket,
+      t.bucket_source AS bucketSource,
+      t.bucket_reasons_json AS bucketReasonsJson,
+      (SELECT MAX(m.is_starred) FROM messages m WHERE m.thread_id = t.id) AS isStarred,
+      (SELECT MAX(m.has_attachments) FROM messages m WHERE m.thread_id = t.id) AS hasAttachments,
+      (SELECT m.id FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC, m.id DESC LIMIT 1) AS latestMessageId,
+      (SELECT m.from_addr FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC, m.id DESC LIMIT 1) AS fromAddr,
+      (SELECT m.from_name FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC, m.id DESC LIMIT 1) AS fromName,
+      (SELECT m.snippet FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC, m.id DESC LIMIT 1) AS snippet
+    FROM threads t
+    WHERE EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.is_starred = 1)
+      ${whereAccount}
+    ORDER BY t.last_date DESC, t.id DESC
+  `;
+
+  const rows = (accountId ? db.prepare(sql).all(accountId) : db.prepare(sql).all()) as Array<{
+    id: number;
+    accountId: string;
+    subject: string;
+    lastDate: number;
+    unreadCount: number;
+    messageCount: number;
+    participantsJson: string;
+    bucket: string;
+    bucketSource: BucketSource;
+    bucketReasonsJson: string;
+    isStarred: number | null;
+    hasAttachments: number | null;
+    latestMessageId: number | null;
+    fromAddr: string | null;
+    fromName: string | null;
+    snippet: string | null;
+  }>;
+
+  return rows.map((row) => {
+    let participants: ThreadParticipant[] = [];
+    try {
+      participants = JSON.parse(row.participantsJson) as ThreadParticipant[];
+    } catch {
+      participants = [];
+    }
+    let bucketReasons: string[] = [];
+    try {
+      bucketReasons = JSON.parse(row.bucketReasonsJson) as string[];
+    } catch {
+      bucketReasons = [];
+    }
+    return {
+      id: row.id,
+      accountId: row.accountId,
+      subject: row.subject || '(No subject)',
+      snippet: row.snippet ?? '',
+      lastDate: row.lastDate,
+      unreadCount: row.unreadCount,
+      messageCount: row.messageCount,
+      isStarred: row.isStarred === 1,
+      hasAttachments: row.hasAttachments === 1,
+      fromAddr: row.fromAddr ?? '',
+      fromName: row.fromName ?? '',
+      participants,
+      bucket: row.bucket,
+      bucketSource: row.bucketSource,
+      bucketReasons,
+      latestMessageId: row.latestMessageId ?? 0,
+    };
+  });
+}
+
+export function listStackInboxThreadIds(
+  db: MailDatabase,
+  stackKey: string,
+  accountId?: string | null,
+): number[] {
+  const sql = accountId
+    ? `SELECT t.id FROM threads t
+       WHERE t.bucket = ? AND t.account_id = ?
+         AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.in_inbox = 1)`
+    : `SELECT t.id FROM threads t
+       WHERE t.bucket = ?
+         AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.in_inbox = 1)`;
+  const rows = (
+    accountId ? db.prepare(sql).all(stackKey, accountId) : db.prepare(sql).all(stackKey)
+  ) as Array<{ id: number }>;
+  return rows.map((r) => r.id);
+}
+
+export interface ActionMessageSnapshot {
+  id: number;
+  accountId: string;
+  threadId: number;
+  remoteId: string;
+  inInbox: number;
+  isRead: number;
+  isStarred: number;
+}
+
+export function getMessagesForThreads(
+  db: MailDatabase,
+  threadIds: number[],
+): ActionMessageSnapshot[] {
+  if (threadIds.length === 0) {
+    return [];
+  }
+  const placeholders = threadIds.map(() => '?').join(',');
+  return db
+    .prepare(
+      `SELECT id, account_id AS accountId, thread_id AS threadId, remote_id AS remoteId,
+              in_inbox AS inInbox, is_read AS isRead, is_starred AS isStarred
+       FROM messages
+       WHERE thread_id IN (${placeholders})`,
+    )
+    .all(...threadIds) as ActionMessageSnapshot[];
+}
+
+export function recomputeThreadsUnreadCounts(db: MailDatabase, threadIds: Iterable<number>): void {
+  const stmt = db.prepare(`
+    UPDATE threads
+    SET unread_count = (SELECT COUNT(*) FROM messages WHERE thread_id = threads.id AND is_read = 0)
+    WHERE id = ?
+  `);
+  for (const tid of threadIds) {
+    stmt.run(tid);
+  }
+}
+
+export interface OutboxRow {
+  id: number;
+  accountId: string;
+  op: OutboxOp;
+  attempts: number;
+  lastError: string | null;
+  createdAt: number;
+}
+
+export function enqueueOutboxOp(db: MailDatabase, accountId: string, op: OutboxOp): number {
+  const info = db
+    .prepare(
+      'INSERT INTO outbox (account_id, op, payload, attempts, last_error, created_at) VALUES (?, ?, ?, 0, NULL, ?)',
+    )
+    .run(accountId, op.type, JSON.stringify(op), Date.now());
+  return Number(info.lastInsertRowid);
+}
+
+export function listPendingOutboxOps(db: MailDatabase, accountId?: string): OutboxRow[] {
+  const rows = (
+    accountId
+      ? db
+          .prepare(
+            'SELECT id, account_id, payload, attempts, last_error, created_at FROM outbox WHERE account_id = ? ORDER BY id ASC',
+          )
+          .all(accountId)
+      : db
+          .prepare(
+            'SELECT id, account_id, payload, attempts, last_error, created_at FROM outbox ORDER BY id ASC',
+          )
+          .all()
+  ) as Array<{
+    id: number;
+    account_id: string;
+    payload: string;
+    attempts: number;
+    last_error: string | null;
+    created_at: number;
+  }>;
+
+  return rows.map((r) => ({
+    id: r.id,
+    accountId: r.account_id,
+    op: JSON.parse(r.payload) as OutboxOp,
+    attempts: r.attempts,
+    lastError: r.last_error,
+    createdAt: r.created_at,
+  }));
+}
+
+export function deleteOutboxOp(db: MailDatabase, outboxId: number): boolean {
+  const info = db.prepare('DELETE FROM outbox WHERE id = ?').run(outboxId);
+  return info.changes > 0;
+}
+
+export function recordOutboxFailure(
+  db: MailDatabase,
+  outboxId: number,
+  errorMessage: string,
+): void {
+  db.prepare('UPDATE outbox SET attempts = attempts + 1, last_error = ? WHERE id = ?').run(
+    errorMessage,
+    outboxId,
+  );
+}
+
+export function countPendingOutboxOps(db: MailDatabase): number {
+  const row = db.prepare('SELECT COUNT(*) AS count FROM outbox').get() as { count: number };
+  return row.count;
+}
+
+export function resetOutboxAttempts(db: MailDatabase, accountId: string): void {
+  db.prepare('UPDATE outbox SET attempts = 0, last_error = NULL WHERE account_id = ?').run(
+    accountId,
+  );
+}
+
+export function remapMessageRemoteIds(
+  db: MailDatabase,
+  accountId: string,
+  remoteIdMap: Record<string, string>,
+): void {
+  const entries = Object.entries(remoteIdMap);
+  if (entries.length === 0) return;
+
+  const updateMsg = db.prepare(
+    'UPDATE messages SET remote_id = ? WHERE account_id = ? AND remote_id = ?',
+  );
+  const selectOutbox = db.prepare('SELECT id, payload FROM outbox WHERE account_id = ?');
+  const updateOutbox = db.prepare('UPDATE outbox SET payload = ? WHERE id = ?');
+
+  const tx = db.transaction(() => {
+    for (const [oldId, newId] of entries) {
+      updateMsg.run(newId, accountId, oldId);
+    }
+    const rows = selectOutbox.all(accountId) as Array<{ id: number; payload: string }>;
+    for (const row of rows) {
+      const op = JSON.parse(row.payload) as OutboxOp;
+      let changed = false;
+      const mappedIds = op.remoteIds.map((rid) => {
+        const replacement = remoteIdMap[rid];
+        if (replacement) {
+          changed = true;
+          return replacement;
+        }
+        return rid;
+      });
+      if (changed) {
+        updateOutbox.run(JSON.stringify({ ...op, remoteIds: mappedIds }), row.id);
+      }
+    }
+  });
+  tx();
 }

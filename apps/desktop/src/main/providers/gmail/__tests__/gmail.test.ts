@@ -359,7 +359,7 @@ describe('GmailProvider sync, history fallback, MIME body, and unified inbox', (
         watch: () => () => {},
         fetchBody: async () => ({ bodyText: 'hi', bodyHtml: null, attachments: [], cidMap: {} }),
         fetchAttachment: async () => Buffer.alloc(0),
-        apply: async () => {},
+        apply: async () => undefined,
         send: async () => ({ remoteId: 's1' }),
         saveDraft: async () => ({ remoteId: 'd1' }),
       });

@@ -12,6 +12,16 @@ import type {
 
 export type ActiveView = 'inbox' | 'starred' | 'search';
 
+export interface ToastState {
+  id: string;
+  actionId?: string;
+  label: string;
+  undoable: boolean;
+  expiresAt: number;
+}
+
+const TOAST_WINDOW_MS = 10_000;
+
 export interface MailStoreState {
   accounts: AccountSummary[];
   selectedAccountId: string | null;
@@ -20,12 +30,19 @@ export interface MailStoreState {
   stacksMeta: StackRow[];
   personalThreads: ThreadListItem[];
   stackGroups: StackGroupItem[];
+  starredThreads: ThreadListItem[];
   expandedStackKey: string | null;
+  focusedRowKey: string | null;
   selectedThreadId: number | null;
+  selectedThreadIds: number[];
   threadDetails: Record<number, ThreadDetail>;
   loadingThreadId: number | null;
   syncStatuses: Record<string, SyncStatus>;
   showAccountModal: boolean;
+  showCommandPalette: boolean;
+  movePopoverNonce: number;
+  toast: ToastState | null;
+  outboxCount: number;
   hoveredLinkUrl: string;
   health: HealthResponse | null;
   bootError: string | null;
@@ -38,7 +55,21 @@ export interface MailStoreState {
   setSearchQuery: (query: string) => void;
   toggleStack: (key: string) => void;
   collapseStack: () => void;
+  setFocusedRowKey: (key: string | null) => void;
   selectThread: (threadId: number | null) => Promise<void>;
+  toggleMultiSelect: (threadId: number) => void;
+  clearMultiSelect: () => void;
+  setShowCommandPalette: (open: boolean) => void;
+  requestMovePopover: () => void;
+  showToast: (label: string, actionId?: string, undoable?: boolean) => void;
+  dismissToast: () => void;
+  archiveThreads: (threadIds: number[]) => Promise<void>;
+  starThreads: (threadIds: number[], starred: boolean) => Promise<void>;
+  markThreadsRead: (threadIds: number[], read: boolean) => Promise<void>;
+  trashThreads: (threadIds: number[]) => Promise<void>;
+  archiveStack: (stackKey: string) => Promise<void>;
+  markStackRead: (stackKey: string) => Promise<void>;
+  undoLastAction: () => Promise<void>;
   moveSenderToBucket: (input: MoveSenderInput) => Promise<void>;
   rerunClassifier: () => Promise<void>;
   triggerSync: (accountId?: string) => Promise<void>;
@@ -55,17 +86,6 @@ function toStatusMap(statuses: SyncStatus[]): Record<string, SyncStatus> {
   return map;
 }
 
-function threadExistsInInbox(
-  threadId: number,
-  personalThreads: ThreadListItem[],
-  stackGroups: StackGroupItem[],
-): boolean {
-  if (personalThreads.some((t) => t.id === threadId)) {
-    return true;
-  }
-  return stackGroups.some((group) => group.threads.some((t) => t.id === threadId));
-}
-
 export const useMailStore = create<MailStoreState>((set, get) => ({
   accounts: [],
   selectedAccountId: null,
@@ -74,12 +94,19 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
   stacksMeta: [],
   personalThreads: [],
   stackGroups: [],
+  starredThreads: [],
   expandedStackKey: null,
+  focusedRowKey: null,
   selectedThreadId: null,
+  selectedThreadIds: [],
   threadDetails: {},
   loadingThreadId: null,
   syncStatuses: {},
   showAccountModal: false,
+  showCommandPalette: false,
+  movePopoverNonce: 0,
+  toast: null,
+  outboxCount: 0,
   hoveredLinkUrl: '',
   health: null,
   bootError: null,
@@ -139,7 +166,11 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
 
   refreshInbox: async () => {
     const selectedAccountId = get().selectedAccountId;
-    const inbox = await window.mail.listInboxThreads(selectedAccountId);
+    const [inbox, starredThreads, outboxCount] = await Promise.all([
+      window.mail.listInboxThreads(selectedAccountId),
+      window.mail.listStarredThreads(selectedAccountId),
+      window.mail.getOutboxCount(),
+    ]);
 
     // Guard against stale response if account changed while in flight.
     if (get().selectedAccountId !== selectedAccountId) {
@@ -148,10 +179,25 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
 
     const currentSelectedId = get().selectedThreadId;
     const currentExpandedKey = get().expandedStackKey;
+    const activeView = get().activeView;
 
-    const stillExists =
-      currentSelectedId !== null &&
-      threadExistsInInbox(currentSelectedId, inbox.personal, inbox.stacks);
+    const visibleIds = new Set<number>();
+    if (activeView === 'starred') {
+      for (const t of starredThreads) visibleIds.add(t.id);
+    } else if (activeView === 'search') {
+      for (const t of inbox.personal) visibleIds.add(t.id);
+      for (const g of inbox.stacks) {
+        for (const t of g.threads) visibleIds.add(t.id);
+      }
+      for (const t of starredThreads) visibleIds.add(t.id);
+    } else {
+      for (const t of inbox.personal) visibleIds.add(t.id);
+      for (const g of inbox.stacks) {
+        for (const t of g.threads) visibleIds.add(t.id);
+      }
+    }
+
+    const stillExists = currentSelectedId !== null && visibleIds.has(currentSelectedId);
     const expandedStillExists =
       currentExpandedKey !== null && inbox.stacks.some((s) => s.key === currentExpandedKey);
 
@@ -162,10 +208,14 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
       if (stillExists && currentSelectedId !== null && state.threadDetails[currentSelectedId]) {
         nextDetails[currentSelectedId] = state.threadDetails[currentSelectedId];
       }
+      const nextSelectedIds = state.selectedThreadIds.filter((id) => visibleIds.has(id));
       return {
         personalThreads: inbox.personal,
         stackGroups: inbox.stacks,
+        starredThreads,
+        outboxCount,
         selectedThreadId: stillExists ? currentSelectedId : null,
+        selectedThreadIds: nextSelectedIds,
         expandedStackKey: expandedStillExists ? currentExpandedKey : null,
         threadDetails: nextDetails,
       };
@@ -198,6 +248,8 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
     set({
       selectedAccountId: id,
       selectedThreadId: null,
+      selectedThreadIds: [],
+      focusedRowKey: null,
       expandedStackKey: null,
       hoveredLinkUrl: '',
     });
@@ -205,7 +257,7 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
   },
 
   setActiveView: (view) => {
-    set({ activeView: view });
+    set({ activeView: view, focusedRowKey: null, selectedThreadIds: [] });
   },
 
   setSearchQuery: (query) => {
@@ -220,6 +272,10 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
 
   collapseStack: () => {
     set({ expandedStackKey: null });
+  },
+
+  setFocusedRowKey: (key) => {
+    set({ focusedRowKey: key });
   },
 
   selectThread: async (threadId) => {
@@ -253,6 +309,137 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
         loadingThreadId: state.loadingThreadId === threadId ? null : state.loadingThreadId,
       }));
     }
+  },
+
+  toggleMultiSelect: (threadId) => {
+    set((state) => {
+      const exists = state.selectedThreadIds.includes(threadId);
+      return {
+        selectedThreadIds: exists
+          ? state.selectedThreadIds.filter((id) => id !== threadId)
+          : [...state.selectedThreadIds, threadId],
+      };
+    });
+  },
+
+  clearMultiSelect: () => {
+    set({ selectedThreadIds: [] });
+  },
+
+  setShowCommandPalette: (open) => {
+    set({ showCommandPalette: open });
+  },
+
+  requestMovePopover: () => {
+    set((state) => ({ movePopoverNonce: state.movePopoverNonce + 1 }));
+  },
+
+  showToast: (label, actionId, undoable = false) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    set({
+      toast: {
+        id,
+        actionId,
+        label,
+        undoable: Boolean(undoable && actionId),
+        expiresAt: Date.now() + TOAST_WINDOW_MS,
+      },
+    });
+  },
+
+  dismissToast: () => {
+    set({ toast: null });
+  },
+
+  archiveThreads: async (threadIds) => {
+    if (threadIds.length === 0) {
+      return;
+    }
+    const res = await window.mail.archiveThreads(threadIds);
+    const removedSet = new Set(threadIds);
+    set((state) => ({
+      selectedThreadIds: state.selectedThreadIds.filter((id) => !removedSet.has(id)),
+    }));
+    get().showToast(res.label, res.actionId, res.undoable);
+    await get().refreshInbox();
+  },
+
+  starThreads: async (threadIds, starred) => {
+    if (threadIds.length === 0) {
+      return;
+    }
+    const res = await window.mail.starThreads(threadIds, starred);
+    get().showToast(res.label, res.actionId, res.undoable);
+    await get().refreshInbox();
+  },
+
+  markThreadsRead: async (threadIds, read) => {
+    if (threadIds.length === 0) {
+      return;
+    }
+    const res = await window.mail.markThreadsRead(threadIds, read);
+    get().showToast(res.label, res.actionId, res.undoable);
+    await get().refreshInbox();
+  },
+
+  trashThreads: async (threadIds) => {
+    if (threadIds.length === 0) {
+      return;
+    }
+    const res = await window.mail.trashThreads(threadIds);
+    const removedSet = new Set(threadIds);
+    set((state) => ({
+      selectedThreadIds: state.selectedThreadIds.filter((id) => !removedSet.has(id)),
+    }));
+    get().showToast(res.label, res.actionId, res.undoable);
+    await get().refreshInbox();
+  },
+
+  archiveStack: async (stackKey) => {
+    const selectedAccountId = get().selectedAccountId;
+    const stackThreadIds = new Set(
+      get()
+        .stackGroups.find((g) => g.key === stackKey)
+        ?.threads.map((t) => t.id) ?? [],
+    );
+    const res = await window.mail.archiveStack(stackKey, selectedAccountId);
+    if (stackThreadIds.size > 0) {
+      set((state) => ({
+        selectedThreadIds: state.selectedThreadIds.filter((id) => !stackThreadIds.has(id)),
+      }));
+    }
+    get().showToast(res.label, res.actionId, res.undoable);
+    await get().refreshInbox();
+  },
+
+  markStackRead: async (stackKey) => {
+    const selectedAccountId = get().selectedAccountId;
+    const res = await window.mail.markStackRead(stackKey, selectedAccountId);
+    get().showToast(res.label, res.actionId, res.undoable);
+    await get().refreshInbox();
+  },
+
+  undoLastAction: async () => {
+    const currentToast = get().toast;
+    if (!currentToast?.undoable || !currentToast.actionId) {
+      return;
+    }
+    if (Date.now() > currentToast.expiresAt) {
+      set({ toast: null });
+      return;
+    }
+    const res = await window.mail.undoAction(currentToast.actionId);
+    if (res.ok) {
+      const undoLabel = res.label
+        ? res.label.toLowerCase().startsWith('undid')
+          ? res.label
+          : `Undid ${res.label}`
+        : `Undid ${currentToast.label}`;
+      get().showToast(undoLabel, undefined, false);
+    } else {
+      get().dismissToast();
+    }
+    await get().refreshInbox();
   },
 
   moveSenderToBucket: async (input) => {
