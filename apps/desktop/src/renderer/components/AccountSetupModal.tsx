@@ -48,13 +48,13 @@ export function AccountSetupModal() {
       return;
     }
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !connectingGmail) {
         setShowAccountModal(false);
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showAccountModal, setShowAccountModal]);
+  }, [showAccountModal, setShowAccountModal, connectingGmail]);
 
   if (!showAccountModal) {
     return null;
@@ -222,6 +222,9 @@ export function AccountSetupModal() {
   }
 
   function handleClose() {
+    if (connectingGmail) {
+      return;
+    }
     setShowAccountModal(false);
   }
 
@@ -272,6 +275,7 @@ export function AccountSetupModal() {
           </button>
           <button
             type="button"
+            disabled={connectingGmail}
             onClick={() => {
               setProviderTab('imap');
               setSubmitError(null);

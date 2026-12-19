@@ -316,36 +316,73 @@ export function deleteMessageByRemoteId(
   accountId: string,
   remoteId: string,
 ): void {
-  db.prepare('DELETE FROM messages WHERE account_id = ? AND remote_id = ?').run(
-    accountId,
-    remoteId,
-  );
+  const tx = db.transaction(() => {
+    const row = db
+      .prepare('SELECT thread_id FROM messages WHERE account_id = ? AND remote_id = ?')
+      .get(accountId, remoteId) as { thread_id: number | null } | undefined;
+    db.prepare('DELETE FROM messages WHERE account_id = ? AND remote_id = ?').run(
+      accountId,
+      remoteId,
+    );
+    if (row?.thread_id != null) {
+      recomputeOrDeleteThread(db, row.thread_id);
+    }
+  });
+  tx();
+}
+
+function recomputeOrDeleteThread(db: MailDatabase, threadId: number): void {
+  const stats = db
+    .prepare(
+      `SELECT COUNT(*) AS messageCount,
+              SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) AS unreadCount,
+              MAX(date) AS lastDate
+       FROM messages WHERE thread_id = ?`,
+    )
+    .get(threadId) as { messageCount: number; unreadCount: number | null; lastDate: number | null };
+
+  if (stats.messageCount === 0) {
+    db.prepare('DELETE FROM threads WHERE id = ?').run(threadId);
+  } else {
+    db.prepare(
+      'UPDATE threads SET message_count = ?, unread_count = ?, last_date = COALESCE(?, last_date) WHERE id = ?',
+    ).run(stats.messageCount, stats.unreadCount ?? 0, stats.lastDate, threadId);
+  }
 }
 
 export function pruneAccountMessagesExcept(
   db: MailDatabase,
   accountId: string,
   keepRemoteIds: string[],
+  minDate?: number,
 ): void {
   const tx = db.transaction(() => {
-    if (keepRemoteIds.length === 0) {
-      db.prepare('DELETE FROM messages WHERE account_id = ?').run(accountId);
-      db.prepare('DELETE FROM threads WHERE account_id = ?').run(accountId);
-      return;
-    }
     const keepSet = new Set(keepRemoteIds);
-    const existing = db
-      .prepare('SELECT id, remote_id FROM messages WHERE account_id = ?')
-      .all(accountId) as Array<{ id: number; remote_id: string }>;
+    const existing = (
+      minDate !== undefined
+        ? db
+            .prepare(
+              'SELECT id, remote_id, thread_id FROM messages WHERE account_id = ? AND date >= ?',
+            )
+            .all(accountId, minDate)
+        : db
+            .prepare('SELECT id, remote_id, thread_id FROM messages WHERE account_id = ?')
+            .all(accountId)
+    ) as Array<{ id: number; remote_id: string; thread_id: number | null }>;
+
     const del = db.prepare('DELETE FROM messages WHERE id = ?');
+    const touchedThreads = new Set<number>();
     for (const row of existing) {
       if (!keepSet.has(row.remote_id)) {
         del.run(row.id);
+        if (row.thread_id !== null) {
+          touchedThreads.add(row.thread_id);
+        }
       }
     }
-    db.prepare(
-      'DELETE FROM threads WHERE account_id = ? AND id NOT IN (SELECT DISTINCT thread_id FROM messages WHERE account_id = ? AND thread_id IS NOT NULL)',
-    ).run(accountId, accountId);
+    for (const tid of touchedThreads) {
+      recomputeOrDeleteThread(db, tid);
+    }
   });
   tx();
 }

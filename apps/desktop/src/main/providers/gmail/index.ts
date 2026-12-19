@@ -281,6 +281,7 @@ export class GmailProvider implements MailProvider {
   private watchTimer: ReturnType<typeof setTimeout> | null = null;
   private watchCallback: (() => void) | null = null;
   private lastSinceDays = 90;
+  private refreshInFlight: Promise<string> | null = null;
 
   constructor(private readonly config: GmailProviderConfig) {
     this.apiBase = (config.apiBaseUrl ?? 'https://gmail.googleapis.com/gmail/v1/users/me').replace(
@@ -348,11 +349,15 @@ export class GmailProvider implements MailProvider {
   ): Promise<SyncState> {
     this.lastSinceDays = opts.sinceDays;
     const profile = await this.getProfile();
-    const messageIds = await this.listMessageIds(`newer_than:${opts.sinceDays}d`);
+    const [messageIds, attachmentIds] = await Promise.all([
+      this.listMessageIds(`newer_than:${opts.sinceDays}d`),
+      this.listMessageIds(`newer_than:${opts.sinceDays}d has:attachment`).catch(() => []),
+    ]);
+    const attachmentSet = new Set(attachmentIds);
 
     for (let i = 0; i < messageIds.length; i += this.batchSize) {
       const chunk = messageIds.slice(i, i + this.batchSize);
-      const fetched = await this.fetchMetadataBatch(chunk);
+      const fetched = await this.fetchMetadataBatch(chunk, attachmentSet);
       if (fetched.length > 0) {
         await onBatch(fetched);
       }
@@ -611,7 +616,10 @@ export class GmailProvider implements MailProvider {
     return ids;
   }
 
-  private async fetchMetadataBatch(ids: string[]): Promise<RawMessage[]> {
+  private async fetchMetadataBatch(
+    ids: string[],
+    attachmentIds?: Set<string>,
+  ): Promise<RawMessage[]> {
     const headerParams = GMAIL_METADATA_HEADERS.map(
       (h) => `metadataHeaders=${encodeURIComponent(h)}`,
     ).join('&');
@@ -627,7 +635,11 @@ export class GmailProvider implements MailProvider {
             const msg = await this.requestJson<GmailMessageResource>(
               `/messages/${encodeURIComponent(id)}?format=metadata&${headerParams}`,
             );
-            return mapGmailMessageToRaw(msg);
+            const mapped = mapGmailMessageToRaw(msg);
+            if (attachmentIds?.has(id)) {
+              mapped.hasAttachments = true;
+            }
+            return mapped;
           } catch (err) {
             if (err instanceof GmailHttpError && err.status === 404) {
               return null;
@@ -645,23 +657,35 @@ export class GmailProvider implements MailProvider {
     return results;
   }
 
-  private async getValidAccessToken(): Promise<string> {
-    // Refresh 60s before expiry.
-    if (Date.now() < this.tokens.expiresAt - 60_000) {
+  private async getValidAccessToken(forceRefreshForToken?: string): Promise<string> {
+    if (!forceRefreshForToken && Date.now() < this.tokens.expiresAt - 60_000) {
       return this.tokens.accessToken;
     }
-    const refreshed = await refreshAccessToken(
-      this.config.oauth,
-      this.tokens.refreshToken,
-      this.fetchImpl,
-    );
-    this.tokens = {
-      ...this.tokens,
-      accessToken: refreshed.accessToken,
-      expiresAt: refreshed.expiresAt,
-    };
-    this.config.onTokensUpdated?.(this.tokens);
-    return this.tokens.accessToken;
+    if (forceRefreshForToken && this.tokens.accessToken !== forceRefreshForToken) {
+      return this.tokens.accessToken;
+    }
+    if (this.refreshInFlight) {
+      return this.refreshInFlight;
+    }
+
+    this.refreshInFlight = (async () => {
+      const refreshed = await refreshAccessToken(
+        this.config.oauth,
+        this.tokens.refreshToken,
+        this.fetchImpl,
+      );
+      this.tokens = {
+        ...this.tokens,
+        accessToken: refreshed.accessToken,
+        expiresAt: refreshed.expiresAt,
+      };
+      this.config.onTokensUpdated?.(this.tokens);
+      return this.tokens.accessToken;
+    })().finally(() => {
+      this.refreshInFlight = null;
+    });
+
+    return this.refreshInFlight;
   }
 
   private async requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -679,9 +703,7 @@ export class GmailProvider implements MailProvider {
     let res = await makeRequest(token);
 
     if (res.status === 401) {
-      // Force one token refresh on 401 and retry.
-      this.tokens = { ...this.tokens, expiresAt: 0 };
-      token = await this.getValidAccessToken();
+      token = await this.getValidAccessToken(token);
       res = await makeRequest(token);
     }
 

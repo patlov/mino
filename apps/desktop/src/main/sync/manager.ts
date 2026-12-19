@@ -154,9 +154,14 @@ export class SyncManager {
         Boolean(account.syncState.folders && Object.keys(account.syncState.folders).length > 0);
 
       let syncedCount = prev?.syncedCount ?? 0;
+      const syncWindowMinDate = Date.now() - this.sinceDays * 86_400_000;
 
       if (!hasExistingState) {
+        const seenRemoteIds: string[] = [];
         const nextState = await provider.initialSync({ sinceDays: this.sinceDays }, (batch) => {
+          for (const msg of batch) {
+            seenRemoteIds.push(msg.remoteId);
+          }
           syncedCount += upsertMessagesBatch(this.db, accountId, batch, folderIdMap);
           this.setStatus({
             accountId,
@@ -167,6 +172,7 @@ export class SyncManager {
           });
           this.events.onThreadsChanged?.(accountId);
         });
+        pruneAccountMessagesExcept(this.db, accountId, seenRemoteIds, syncWindowMinDate);
         updateAccountSyncState(this.db, accountId, nextState);
       } else {
         const { changes, state: nextState } = await provider.incrementalSync(account.syncState);
@@ -178,6 +184,7 @@ export class SyncManager {
                 this.db,
                 accountId,
                 change.messages.map((m) => m.remoteId),
+                syncWindowMinDate,
               );
             } else {
               clearFolderMessages(this.db, accountId, change.folderRemoteId);

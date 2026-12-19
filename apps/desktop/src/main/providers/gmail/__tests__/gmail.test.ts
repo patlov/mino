@@ -208,7 +208,11 @@ describe('GmailProvider sync, history fallback, MIME body, and unified inbox', (
         );
       }
       if (url.pathname.endsWith('/messages')) {
-        expect(url.searchParams.get('q')).toBe('newer_than:90d');
+        const q = url.searchParams.get('q') ?? '';
+        if (q.includes('has:attachment')) {
+          return new Response(JSON.stringify({ messages: [{ id: 'm2' }] }), { status: 200 });
+        }
+        expect(q).toBe('newer_than:90d');
         return new Response(
           JSON.stringify({ messages: [...messages.keys()].map((id) => ({ id })) }),
           { status: 200 },

@@ -226,8 +226,13 @@ app.whenReady().then(() => {
         tlsMode: input.tlsMode,
       }),
     connectGmail: async (clientIdOverride) => {
-      const clientId = clientIdOverride?.trim() || process.env.GOOGLE_OAUTH_CLIENT_ID?.trim();
-      const clientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim() || undefined;
+      const envClientId = process.env.GOOGLE_OAUTH_CLIENT_ID?.trim();
+      const overrideId = clientIdOverride?.trim();
+      const clientId = overrideId || envClientId;
+      const clientSecret =
+        !overrideId || overrideId === envClientId
+          ? process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim() || undefined
+          : undefined;
       if (!clientId) {
         throw new Error(
           'Missing GOOGLE_OAUTH_CLIENT_ID. Set it in .env or enter a Google OAuth Desktop Client ID.',
