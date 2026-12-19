@@ -65,6 +65,15 @@ export class ComposeService {
       return null;
     }
 
+    let replyTo: string | null = null;
+    try {
+      const headers = JSON.parse(row.headers_json) as Record<string, string | string[]>;
+      const rawReplyTo = headers['reply-to'];
+      replyTo = Array.isArray(rawReplyTo) ? (rawReplyTo[0] ?? null) : (rawReplyTo ?? null);
+    } catch {
+      replyTo = null;
+    }
+
     return buildReplyContext({
       mode,
       accountId: account.id,
@@ -73,6 +82,7 @@ export class ComposeService {
       parent: {
         fromAddr: row.from_addr,
         fromName: row.from_name,
+        replyTo,
         to: parseAddresses(row.to_json),
         cc: parseAddresses(row.cc_json),
         subject: row.subject,
@@ -115,21 +125,31 @@ export class ComposeService {
         });
 
         await provider.connect();
-        const existingRemoteId =
-          existingBefore && !existingBefore.remoteId.startsWith('local-draft:')
+        const existingProviderId =
+          existingBefore?.providerDraftId ||
+          (existingBefore && !existingBefore.remoteId.startsWith('local-draft:')
             ? existingBefore.remoteId
-            : undefined;
+            : undefined);
         const remoteThreadId =
           account.kind === 'gmail' && input.threadId
             ? (getThreadRemoteId(this.deps.db, input.threadId) ?? undefined)
             : undefined;
 
-        const saved = await provider.saveDraft(mime, existingRemoteId, {
+        const saved = await provider.saveDraft(mime, existingProviderId, {
           threadId: remoteThreadId,
         });
-        updateDraftRemoteId(this.deps.db, localDraft.id, saved.remoteId);
+        updateDraftRemoteId(
+          this.deps.db,
+          localDraft.id,
+          saved.remoteId,
+          saved.draftId ?? (account.kind === 'imap' ? saved.remoteId : null),
+        );
         return (
-          getDraftRow(this.deps.db, localDraft.id) ?? { ...localDraft, remoteId: saved.remoteId }
+          getDraftRow(this.deps.db, localDraft.id) ?? {
+            ...localDraft,
+            remoteId: saved.remoteId,
+            providerDraftId: saved.draftId ?? null,
+          }
         );
       } catch {
         // Keep local draft persisted even if provider is offline.
@@ -139,8 +159,25 @@ export class ComposeService {
     return localDraft;
   }
 
-  deleteDraft(draftId: number): void {
+  async deleteDraft(draftId: number): Promise<void> {
+    const existing = getDraftRow(this.deps.db, draftId);
     deleteDraftRow(this.deps.db, draftId);
+    if (existing) {
+      const targetRemote =
+        existing.providerDraftId ||
+        (!existing.remoteId.startsWith('local-draft:') ? existing.remoteId : null);
+      if (targetRemote) {
+        const provider = this.deps.getProvider(existing.accountId);
+        if (provider?.deleteDraft) {
+          try {
+            await provider.connect();
+            await provider.deleteDraft(targetRemote);
+          } catch {
+            // Best-effort remote draft cleanup.
+          }
+        }
+      }
+    }
   }
 
   async sendMail(input: ComposeDraftInput): Promise<{ ok: true; remoteId: string }> {
@@ -184,7 +221,7 @@ export class ComposeService {
     const sent = await provider.send(mime, { threadId: remoteThreadId });
 
     if (input.draftId) {
-      deleteDraftRow(this.deps.db, input.draftId);
+      await this.deleteDraft(input.draftId);
     }
 
     insertSentMessage(this.deps.db, {

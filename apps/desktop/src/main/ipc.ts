@@ -239,8 +239,8 @@ export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDepen
     return deps.compose.saveDraft(input);
   });
 
-  ipc.handle(IPC_CHANNELS.deleteDraft, (_event, draftId: number) => {
-    deps.compose?.deleteDraft(draftId);
+  ipc.handle(IPC_CHANNELS.deleteDraft, async (_event, draftId: number) => {
+    await deps.compose?.deleteDraft(draftId);
   });
 
   ipc.handle(IPC_CHANNELS.sendMail, (_event, input: ComposeDraftInput) => {

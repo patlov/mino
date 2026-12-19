@@ -16,6 +16,7 @@ import { type GoogleOAuthConfig, type OAuthTokens, refreshAccessToken } from './
 
 export const GMAIL_METADATA_HEADERS = [
   'From',
+  'Reply-To',
   'To',
   'Cc',
   'Subject',
@@ -583,24 +584,38 @@ export class GmailProvider implements MailProvider {
     mime: Buffer,
     existingId?: string,
     opts?: { threadId?: string },
-  ): Promise<{ remoteId: string }> {
+  ): Promise<{ remoteId: string; draftId?: string }> {
     const message: { raw: string; threadId?: string } = { raw: encodeBase64Url(mime) };
     if (opts?.threadId) {
       message.threadId = opts.threadId;
     }
     const payload = JSON.stringify({ message });
     if (existingId) {
-      const res = await this.requestJson<{ id: string }>(
+      const res = await this.requestJson<{ id: string; message?: { id?: string } }>(
         `/drafts/${encodeURIComponent(existingId)}`,
         { method: 'PUT', body: payload },
       );
-      return { remoteId: res.id };
+      return { remoteId: res.message?.id ?? res.id, draftId: res.id };
     }
-    const res = await this.requestJson<{ id: string }>('/drafts', {
+    const res = await this.requestJson<{ id: string; message?: { id?: string } }>('/drafts', {
       method: 'POST',
       body: payload,
     });
-    return { remoteId: res.id };
+    return { remoteId: res.message?.id ?? res.id, draftId: res.id };
+  }
+
+  async deleteDraft(draftId: string): Promise<void> {
+    if (!draftId || draftId.startsWith('local-draft:')) {
+      return;
+    }
+    try {
+      await this.requestJson(`/drafts/${encodeURIComponent(draftId)}`, { method: 'DELETE' });
+    } catch (err) {
+      if (err instanceof GmailHttpError && err.status === 404) {
+        return;
+      }
+      throw err;
+    }
   }
 
   private rescheduleWatch(): void {
@@ -736,6 +751,13 @@ export class GmailProvider implements MailProvider {
       const errText = await res.text().catch(() => '');
       throw new GmailHttpError(res.status, `Gmail API ${path} failed (${res.status}): ${errText}`);
     }
-    return (await res.json()) as T;
+    if (res.status === 204) {
+      return undefined as T;
+    }
+    const text = await res.text();
+    if (!text) {
+      return undefined as T;
+    }
+    return JSON.parse(text) as T;
   }
 }

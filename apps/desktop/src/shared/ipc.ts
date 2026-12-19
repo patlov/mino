@@ -219,6 +219,8 @@ export interface ComposeDraftInput {
   subject: string;
   bodyText: string;
   bodyHtml: string;
+  quotedText?: string;
+  quotedHtml?: string;
   inReplyTo?: string | null;
   references?: string[];
   threadId?: number | null;
@@ -229,12 +231,16 @@ export interface DraftRecord {
   id: number;
   accountId: string;
   remoteId: string;
+  providerDraftId?: string | null;
   threadId: number | null;
   to: string[];
   cc: string[];
   subject: string;
   bodyText: string;
   bodyHtml: string;
+  quotedText: string;
+  quotedHtml: string;
+  attachments: ComposeAttachmentInput[];
   inReplyTo: string | null;
   references: string[];
   updatedAt: number;

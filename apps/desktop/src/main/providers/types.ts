@@ -108,5 +108,6 @@ export interface MailProvider {
     mime: Buffer,
     existingId?: string,
     opts?: { threadId?: string },
-  ): Promise<{ remoteId: string }>;
+  ): Promise<{ remoteId: string; draftId?: string }>;
+  deleteDraft?(remoteId: string): Promise<void>;
 }

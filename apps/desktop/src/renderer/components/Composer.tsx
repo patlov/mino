@@ -137,7 +137,9 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
   const [subject, setSubject] = useState(composer.subject);
   const [bodyHtml, setBodyHtml] = useState(composer.bodyHtml);
   const [bodyText, setBodyText] = useState(composer.bodyText);
-  const [attachments, setAttachments] = useState<ComposeAttachmentInput[]>([]);
+  const [attachments, setAttachments] = useState<ComposeAttachmentInput[]>(
+    composer.attachments ?? [],
+  );
   const [showQuoted, setShowQuoted] = useState(false);
 
   const [showLinkInput, setShowLinkInput] = useState(false);
@@ -285,9 +287,11 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
           subject: current.subject,
           bodyText: currentText,
           bodyHtml: currentHtml,
+          quotedText: composer.quotedText,
+          quotedHtml: composer.quotedHtml,
           inReplyTo: composer.inReplyTo,
           references: composer.references,
-          threadId: composer.inlineThreadId,
+          threadId: composer.mode === 'forward' ? null : composer.inlineThreadId,
           attachments: current.attachments,
         });
         draftIdRef.current = saved.id;
@@ -316,6 +320,9 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
     clearAutosaveTimer,
     composer.inReplyTo,
     composer.inlineThreadId,
+    composer.mode,
+    composer.quotedHtml,
+    composer.quotedText,
     composer.references,
     editor,
     refreshDrafts,
@@ -362,9 +369,15 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
     saveDraftNow,
   ]);
 
+  const saveDraftNowRef = useRef(saveDraftNow);
+  saveDraftNowRef.current = saveDraftNow;
+
   useEffect(() => {
     return () => {
       clearAutosaveTimer();
+      if (dirtyRef.current && !isDiscardedRef.current && !isSendingRef.current) {
+        void saveDraftNowRef.current();
+      }
     };
   }, [clearAutosaveTimer]);
 
@@ -513,7 +526,7 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
         bodyHtml: finalBodyHtml,
         inReplyTo: composer.inReplyTo,
         references: composer.references,
-        threadId: composer.inlineThreadId,
+        threadId: composer.mode === 'forward' ? null : composer.inlineThreadId,
         attachments: current.attachments,
       });
 
@@ -530,6 +543,7 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
     closeComposer,
     composer.inReplyTo,
     composer.inlineThreadId,
+    composer.mode,
     composer.quotedHtml,
     composer.quotedText,
     composer.references,

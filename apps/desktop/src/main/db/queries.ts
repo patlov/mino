@@ -2,6 +2,7 @@ import type {
   AccountSummary,
   AttachmentInfo,
   BucketSource,
+  ComposeAttachmentInput,
   ComposeDraftInput,
   DraftRecord,
   HealthResponse,
@@ -354,7 +355,7 @@ function recomputeOrDeleteThread(db: MailDatabase, threadId: number): void {
       `SELECT COUNT(*) AS messageCount,
               SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) AS unreadCount,
               MAX(date) AS lastDate
-       FROM messages WHERE thread_id = ?`,
+       FROM messages WHERE thread_id = ? AND is_draft = 0`,
     )
     .get(threadId) as { messageCount: number; unreadCount: number | null; lastDate: number | null };
 
@@ -379,11 +380,13 @@ export function pruneAccountMessagesExcept(
       minDate !== undefined
         ? db
             .prepare(
-              'SELECT id, remote_id, thread_id FROM messages WHERE account_id = ? AND date >= ?',
+              'SELECT id, remote_id, thread_id FROM messages WHERE account_id = ? AND is_draft = 0 AND date >= ?',
             )
             .all(accountId, minDate)
         : db
-            .prepare('SELECT id, remote_id, thread_id FROM messages WHERE account_id = ?')
+            .prepare(
+              'SELECT id, remote_id, thread_id FROM messages WHERE account_id = ? AND is_draft = 0',
+            )
             .all(accountId)
     ) as Array<{ id: number; remote_id: string; thread_id: number | null }>;
 
@@ -1026,7 +1029,9 @@ export function getThreadRow(db: MailDatabase, threadId: number): ThreadMetaRow 
 
 export function listThreadMessageIds(db: MailDatabase, threadId: number): number[] {
   const rows = db
-    .prepare('SELECT id FROM messages WHERE thread_id = ? ORDER BY date ASC, id ASC')
+    .prepare(
+      'SELECT id FROM messages WHERE thread_id = ? AND is_draft = 0 ORDER BY date ASC, id ASC',
+    )
     .all(threadId) as Array<{ id: number }>;
   return rows.map((r) => r.id);
 }
@@ -1412,9 +1417,26 @@ interface DraftDbRow {
   subject: string;
   body_text: string | null;
   body_html: string | null;
+  headers_json: string;
   in_reply_to: string | null;
   references_json: string;
   date: number;
+}
+
+interface StoredDraftMeta {
+  providerDraftId?: string | null;
+  quotedText?: string;
+  quotedHtml?: string;
+  attachments?: ComposeAttachmentInput[];
+}
+
+function parseDraftMeta(raw: string): StoredDraftMeta {
+  try {
+    const parsed = JSON.parse(raw) as { _draftMeta?: StoredDraftMeta };
+    return parsed?._draftMeta ?? {};
+  } catch {
+    return {};
+  }
 }
 
 function parseAddressStrings(raw: string): string[] {
@@ -1437,16 +1459,21 @@ function mapDraftRow(row: DraftDbRow): DraftRecord {
   } catch {
     references = [];
   }
+  const meta = parseDraftMeta(row.headers_json);
   return {
     id: row.id,
     accountId: row.account_id,
     remoteId: row.remote_id,
+    providerDraftId: meta.providerDraftId ?? null,
     threadId: row.thread_id,
     to: parseAddressStrings(row.to_json),
     cc: parseAddressStrings(row.cc_json),
     subject: row.subject,
     bodyText: row.body_text ?? '',
     bodyHtml: row.body_html ?? '',
+    quotedText: meta.quotedText ?? '',
+    quotedHtml: meta.quotedHtml ?? '',
+    attachments: Array.isArray(meta.attachments) ? meta.attachments : [],
     inReplyTo: row.in_reply_to,
     references,
     updatedAt: row.date,
@@ -1459,7 +1486,7 @@ export function listDrafts(db: MailDatabase, accountId?: string | null): DraftRe
       ? db
           .prepare(
             `SELECT id, account_id, remote_id, thread_id, to_json, cc_json, subject,
-                    body_text, body_html, in_reply_to, references_json, date
+                    body_text, body_html, headers_json, in_reply_to, references_json, date
              FROM messages WHERE is_draft = 1 AND account_id = ?
              ORDER BY date DESC, id DESC`,
           )
@@ -1467,7 +1494,7 @@ export function listDrafts(db: MailDatabase, accountId?: string | null): DraftRe
       : db
           .prepare(
             `SELECT id, account_id, remote_id, thread_id, to_json, cc_json, subject,
-                    body_text, body_html, in_reply_to, references_json, date
+                    body_text, body_html, headers_json, in_reply_to, references_json, date
              FROM messages WHERE is_draft = 1
              ORDER BY date DESC, id DESC`,
           )
@@ -1480,7 +1507,7 @@ export function getDraftRow(db: MailDatabase, draftId: number): DraftRecord | nu
   const row = db
     .prepare(
       `SELECT id, account_id, remote_id, thread_id, to_json, cc_json, subject,
-              body_text, body_html, in_reply_to, references_json, date
+              body_text, body_html, headers_json, in_reply_to, references_json, date
        FROM messages WHERE id = ? AND is_draft = 1`,
     )
     .get(draftId) as DraftDbRow | undefined;
@@ -1501,11 +1528,19 @@ export function upsertLocalDraft(
   if (input.draftId) {
     const existing = getDraftRow(db, input.draftId);
     if (existing) {
+      const headersJson = JSON.stringify({
+        _draftMeta: {
+          providerDraftId: existing.providerDraftId ?? null,
+          quotedText: input.quotedText ?? existing.quotedText,
+          quotedHtml: input.quotedHtml ?? existing.quotedHtml,
+          attachments: input.attachments ?? existing.attachments,
+        },
+      });
       db.prepare(`
         UPDATE messages
         SET account_id = ?, thread_id = ?, to_json = ?, to_text = ?, cc_json = ?,
-            subject = ?, snippet = ?, body_text = ?, body_html = ?,
-            in_reply_to = ?, references_json = ?, date = ?
+            subject = ?, snippet = ?, body_text = ?, body_html = ?, headers_json = ?,
+            has_attachments = ?, in_reply_to = ?, references_json = ?, date = ?
         WHERE id = ? AND is_draft = 1
       `).run(
         input.accountId,
@@ -1517,6 +1552,8 @@ export function upsertLocalDraft(
         snippet,
         input.bodyText,
         input.bodyHtml,
+        headersJson,
+        (input.attachments?.length ?? existing.attachments.length) > 0 ? 1 : 0,
         input.inReplyTo ?? null,
         refsJson,
         now,
@@ -1528,6 +1565,14 @@ export function upsertLocalDraft(
   }
 
   const account = getAccount(db, input.accountId);
+  const headersJson = JSON.stringify({
+    _draftMeta: {
+      providerDraftId: null,
+      quotedText: input.quotedText ?? '',
+      quotedHtml: input.quotedHtml ?? '',
+      attachments: input.attachments ?? [],
+    },
+  });
   const info = db
     .prepare(`
       INSERT INTO messages (
@@ -1535,7 +1580,7 @@ export function upsertLocalDraft(
         from_addr, from_name, to_json, to_text, cc_json, subject, snippet,
         date, size, flags_json, has_attachments, headers_json,
         body_text, body_html, is_read, is_starred, in_inbox, is_draft, is_sent
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '["\\\\Draft"]', ?, '{}', ?, ?, 1, 0, 0, 1, 0)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '["\\\\Draft"]', ?, ?, ?, ?, 1, 0, 0, 1, 0)
     `)
     .run(
       input.accountId,
@@ -1552,6 +1597,7 @@ export function upsertLocalDraft(
       snippet,
       now,
       (input.attachments?.length ?? 0) > 0 ? 1 : 0,
+      headersJson,
       input.bodyText,
       input.bodyHtml,
     );
@@ -1563,11 +1609,25 @@ export function upsertLocalDraft(
   return created;
 }
 
-export function updateDraftRemoteId(db: MailDatabase, draftId: number, remoteId: string): void {
-  db.prepare('UPDATE messages SET remote_id = ? WHERE id = ? AND is_draft = 1').run(
-    remoteId,
-    draftId,
-  );
+export function updateDraftRemoteId(
+  db: MailDatabase,
+  draftId: number,
+  remoteId: string,
+  providerDraftId?: string | null,
+): void {
+  const existing = getDraftRow(db, draftId);
+  if (!existing) return;
+  const headersJson = JSON.stringify({
+    _draftMeta: {
+      providerDraftId: providerDraftId ?? existing.providerDraftId ?? null,
+      quotedText: existing.quotedText,
+      quotedHtml: existing.quotedHtml,
+      attachments: existing.attachments,
+    },
+  });
+  db.prepare(
+    'UPDATE messages SET remote_id = ?, headers_json = ? WHERE id = ? AND is_draft = 1',
+  ).run(remoteId, headersJson, draftId);
 }
 
 export function deleteDraftRow(db: MailDatabase, draftId: number): void {
@@ -1584,6 +1644,7 @@ export interface ReplySourceRow {
   from_name: string;
   to_json: string;
   cc_json: string;
+  headers_json: string;
   subject: string;
   date: number;
   body_text: string | null;
@@ -1595,7 +1656,7 @@ export function getMessageForReply(db: MailDatabase, messageId: number): ReplySo
     (db
       .prepare(
         `SELECT id, account_id, thread_id, rfc_message_id, references_json,
-                from_addr, from_name, to_json, cc_json, subject, date, body_text, body_html
+                from_addr, from_name, to_json, cc_json, headers_json, subject, date, body_text, body_html
          FROM messages WHERE id = ?`,
       )
       .get(messageId) as ReplySourceRow | undefined) ?? null

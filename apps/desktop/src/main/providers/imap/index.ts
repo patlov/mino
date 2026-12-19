@@ -70,6 +70,7 @@ const METADATA_HEADERS = [
   'in-reply-to',
   'references',
   'list-unsubscribe',
+  'reply-to',
   'list-id',
   'precedence',
   'auto-submitted',
@@ -1160,17 +1161,40 @@ export class ImapProvider implements MailProvider {
     }
 
     if (!SMTP_AUTO_SAVES_SENT_RE.test(this.config.smtpHost)) {
-      const client = await this.getClient();
-      const folders = await this.listFolders();
-      let sentFolder = folders.find((f) => f.role === 'sent')?.remoteId;
-      if (!sentFolder) {
-        const created = await client.mailboxCreate('Sent');
-        sentFolder = created?.path || 'Sent';
+      try {
+        const client = await this.getClient();
+        const folders = await this.listFolders();
+        let sentFolder = folders.find((f) => f.role === 'sent')?.remoteId;
+        if (!sentFolder) {
+          const created = await client.mailboxCreate('Sent');
+          sentFolder = created?.path || 'Sent';
+        }
+        await client.append(sentFolder, mime, ['\\Seen']);
+      } catch {
+        // SMTP already delivered the message; do not fail sendMail on best-effort Sent APPEND.
       }
-      await client.append(sentFolder, mime, ['\\Seen']);
     }
 
     return { remoteId: info.messageId || parsed.messageId || `sent:${Date.now()}` };
+  }
+
+  async deleteDraft(remoteId: string): Promise<void> {
+    if (!remoteId || remoteId.startsWith('local-draft:')) {
+      return;
+    }
+    try {
+      const parsed = parseRemoteId(remoteId);
+      const client = await this.getClient();
+      const lock = await client.getMailboxLock(parsed.folder);
+      try {
+        await client.messageFlagsAdd(String(parsed.uid), ['\\Deleted'], { uid: true });
+        await client.messageDelete(String(parsed.uid), { uid: true });
+      } finally {
+        lock.release();
+      }
+    } catch {
+      // Best-effort remote draft deletion; ignore already-deleted or non-UID remote IDs.
+    }
   }
 
   async saveDraft(mime: Buffer, existingId?: string): Promise<{ remoteId: string }> {

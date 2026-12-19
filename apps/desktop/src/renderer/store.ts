@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type {
   AccountSummary,
+  ComposeAttachmentInput,
   ComposeMode,
   DraftRecord,
   HealthResponse,
@@ -28,6 +29,7 @@ export interface ComposerState {
   references: string[];
   quotedText: string;
   quotedHtml: string;
+  attachments?: ComposeAttachmentInput[];
 }
 
 export interface ToastState {
@@ -322,10 +324,16 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
   },
 
   selectThread: async (threadId) => {
-    set({
+    set((state) => ({
       selectedThreadId: threadId,
       hoveredLinkUrl: '',
-    });
+      composer:
+        state.composer &&
+        state.composer.inlineThreadId !== null &&
+        state.composer.inlineThreadId !== threadId
+          ? null
+          : state.composer,
+    }));
 
     if (threadId === null) {
       set({ loadingThreadId: null });
@@ -505,8 +513,9 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
         bodyText: draft.bodyText,
         inReplyTo: draft.inReplyTo,
         references: draft.references,
-        quotedText: '',
-        quotedHtml: '',
+        quotedText: draft.quotedText ?? '',
+        quotedHtml: draft.quotedHtml ?? '',
+        attachments: draft.attachments ?? [],
       },
     }));
   },

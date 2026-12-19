@@ -25,6 +25,7 @@ export interface MimeBuildInput {
 export interface ReplyParentMessage {
   fromAddr: string;
   fromName: string;
+  replyTo?: string | null;
   to: Array<{ name: string; address: string }>;
   cc: Array<{ name: string; address: string }>;
   subject: string;
@@ -233,12 +234,25 @@ export function buildReplyContext(params: BuildReplyContextParams): ReplyContext
   }
 
   const parentFromLower = parent.fromAddr.trim().toLowerCase();
+  const replyToAddrs = parent.replyTo
+    ? dedupeAddresses(
+        parent.replyTo
+          .split(',')
+          .map((part) => {
+            const match = part.match(/<([^>]+)>/);
+            return (match ? match[1] : part)?.trim() ?? '';
+          })
+          .filter((a) => a.includes('@')),
+      )
+    : [];
   const to =
-    parentFromLower === selfLower
-      ? dedupeAddresses(parent.to.map((addr) => addr.address))
-      : parent.fromAddr.trim()
-        ? [parent.fromAddr.trim()]
-        : [];
+    replyToAddrs.length > 0 && parentFromLower !== selfLower
+      ? replyToAddrs
+      : parentFromLower === selfLower
+        ? dedupeAddresses(parent.to.map((addr) => addr.address))
+        : parent.fromAddr.trim()
+          ? [parent.fromAddr.trim()]
+          : [];
 
   let cc: string[] = [];
   if (mode === 'reply-all') {
