@@ -71,11 +71,17 @@ export function App() {
     const unsubLinkHover = window.mail.onLinkHoverChanged((url) => {
       setHoveredLinkUrl(url);
     });
+    const unsubFocusThread = window.mail.onFocusThreadRequested((threadId) => {
+      const st = useMailStore.getState();
+      st.setActiveView('inbox');
+      void st.selectThread(threadId);
+    });
 
     return () => {
       unsubThreads();
       unsubSyncStatus();
       unsubLinkHover();
+      unsubFocusThread();
     };
   }, [bootstrap, refreshInbox, updateSyncStatus, setHoveredLinkUrl]);
 
@@ -176,6 +182,7 @@ export function App() {
       const displayRows = buildInboxDisplayRows({
         activeView: state.activeView,
         searchQuery: state.searchQuery,
+        searchResults: state.searchResults,
         personalThreads: state.personalThreads,
         stackGroups: state.stackGroups,
         starredThreads: state.starredThreads,

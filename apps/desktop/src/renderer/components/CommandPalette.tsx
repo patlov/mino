@@ -45,6 +45,7 @@ export function CommandPalette() {
   const setShowCommandPalette = useMailStore((s) => s.setShowCommandPalette);
   const activeView = useMailStore((s) => s.activeView);
   const searchQuery = useMailStore((s) => s.searchQuery);
+  const searchResults = useMailStore((s) => s.searchResults);
   const personalThreads = useMailStore((s) => s.personalThreads);
   const stackGroups = useMailStore((s) => s.stackGroups);
   const starredThreads = useMailStore((s) => s.starredThreads);
@@ -96,6 +97,7 @@ export function CommandPalette() {
     const displayRows = buildInboxDisplayRows({
       activeView,
       searchQuery,
+      searchResults,
       personalThreads,
       stackGroups,
       starredThreads,
@@ -350,6 +352,7 @@ export function CommandPalette() {
   }, [
     activeView,
     searchQuery,
+    searchResults,
     personalThreads,
     stackGroups,
     starredThreads,

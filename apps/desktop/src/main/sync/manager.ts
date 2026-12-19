@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import type { MessageDetail, SyncStatus, ThreadDetail } from '../../shared/ipc.js';
+import type { MessageDetail, SyncStatus, ThreadDetail, ThreadListItem } from '../../shared/ipc.js';
 import { writeAttachmentToCache } from '../attachments.js';
 import type { MailDatabase } from '../db/index.js';
 import {
@@ -27,6 +27,7 @@ import {
   upsertMessagesBatch,
 } from '../db/queries.js';
 import type { MailProvider, Unsubscribe } from '../providers/types.js';
+import { hydrateThreadItems, searchLocalThreads } from '../search/index.js';
 
 export type ProviderFactory = (account: StoredAccount) => MailProvider | null;
 
@@ -34,6 +35,7 @@ export interface SyncManagerEvents {
   onThreadsChanged?: (accountId: string) => void;
   onSyncStatusChanged?: (status: SyncStatus) => void;
   onBeforeSync?: (accountId: string) => Promise<void> | void;
+  onNewMessages?: (messageIds: number[]) => void;
 }
 
 export class SyncManager {
@@ -185,6 +187,24 @@ export class SyncManager {
         this.events.onThreadsChanged?.(accountId);
       } else {
         const { changes, state: nextState } = await provider.incrementalSync(account.syncState);
+        const upsertRemoteIds = changes
+          .filter((c): c is Extract<typeof c, { type: 'upsert' }> => c.type === 'upsert')
+          .map((c) => c.message.remoteId);
+
+        const existingRemoteIds = new Set<string>();
+        if (upsertRemoteIds.length > 0) {
+          const placeholders = upsertRemoteIds.map(() => '?').join(', ');
+          const existingRows = this.db
+            .prepare(
+              `SELECT remote_id AS remoteId FROM messages WHERE account_id = ? AND remote_id IN (${placeholders})`,
+            )
+            .all(accountId, ...upsertRemoteIds) as Array<{ remoteId: string }>;
+          for (const row of existingRows) {
+            existingRemoteIds.add(row.remoteId);
+          }
+        }
+        const genuinelyNewRemoteIds = upsertRemoteIds.filter((rid) => !existingRemoteIds.has(rid));
+
         for (const change of changes) {
           if (change.type === 'folder_resync') {
             if (change.folderRemoteId === '*') {
@@ -220,6 +240,17 @@ export class SyncManager {
         updateAccountSyncState(this.db, accountId, nextState);
         if (changes.length > 0) {
           this.events.onThreadsChanged?.(accountId);
+        }
+        if (genuinelyNewRemoteIds.length > 0 && this.events.onNewMessages) {
+          const placeholders = genuinelyNewRemoteIds.map(() => '?').join(', ');
+          const newRows = this.db
+            .prepare(
+              `SELECT id FROM messages WHERE account_id = ? AND remote_id IN (${placeholders})`,
+            )
+            .all(accountId, ...genuinelyNewRemoteIds) as Array<{ id: number }>;
+          if (newRows.length > 0) {
+            this.events.onNewMessages(newRows.map((r) => r.id));
+          }
         }
       }
 
@@ -404,6 +435,67 @@ export class SyncManager {
       }
     }
     return map;
+  }
+
+  async searchRemote(
+    query: string,
+    accountId?: string | null,
+  ): Promise<{ results: ThreadListItem[]; fetchedRemote: number }> {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      return { results: [], fetchedRemote: 0 };
+    }
+
+    const accounts = accountId
+      ? [getAccount(this.db, accountId)].filter((a): a is StoredAccount => a !== null)
+      : listAccounts(this.db);
+
+    let fetchedRemote = 0;
+    const remoteMatchedThreadIds = new Set<number>();
+
+    for (const account of accounts) {
+      const provider = this.getOrCreateProvider(account);
+      if (!provider?.searchRemote) continue;
+      try {
+        const messages = await provider.searchRemote(trimmed, { limit: 50 });
+        if (messages.length > 0) {
+          const folders = await provider.listFolders();
+          const folderIdMap = upsertFolders(this.db, account.id, folders);
+          upsertMessagesBatch(this.db, account.id, messages, folderIdMap);
+          this.finalizeAccountThreadsAndClassify(account);
+          fetchedRemote += messages.length;
+          this.events.onThreadsChanged?.(account.id);
+
+          const remoteIds = messages.map((m) => m.remoteId);
+          const placeholders = remoteIds.map(() => '?').join(', ');
+          const rows = this.db
+            .prepare(
+              `SELECT DISTINCT thread_id AS threadId FROM messages WHERE account_id = ? AND remote_id IN (${placeholders}) AND thread_id IS NOT NULL`,
+            )
+            .all(account.id, ...remoteIds) as Array<{ threadId: number }>;
+          for (const row of rows) {
+            remoteMatchedThreadIds.add(row.threadId);
+          }
+        }
+      } catch {
+        // One account failing remote search should not hide local or other-account results.
+      }
+    }
+
+    const localResults = searchLocalThreads(this.db, trimmed, { accountId });
+    const seenIds = new Set(localResults.map((t) => t.id));
+    const missingRemoteIds = Array.from(remoteMatchedThreadIds).filter((id) => !seenIds.has(id));
+    const extraRemoteItems =
+      missingRemoteIds.length > 0 ? hydrateThreadItems(this.db, missingRemoteIds) : [];
+
+    const merged = [...localResults, ...extraRemoteItems].sort(
+      (a, b) => b.lastDate - a.lastDate || b.id - a.id,
+    );
+
+    return {
+      results: merged,
+      fetchedRemote,
+    };
   }
 
   getProviderForAccount(accountId: string): MailProvider | null {

@@ -9,6 +9,7 @@ import {
 import { type AddressObject, simpleParser } from 'mailparser';
 import nodemailer from 'nodemailer';
 import type { ConnectionTestResult, TlsMode } from '../../../shared/ipc.js';
+import { buildImapSearchCriteria } from '../../search/index.js';
 import type {
   ApplyResult,
   Change,
@@ -1230,5 +1231,37 @@ export class ImapProvider implements MailProvider {
           ? `${draftsFolder}:${appended.uid}`
           : `${draftsFolder}:draft-${Date.now()}`,
     };
+  }
+
+  async searchRemote(query: string, opts?: { limit?: number }): Promise<RawMessage[]> {
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+    const criteria = buildImapSearchCriteria(trimmed);
+    const limit = Math.max(1, Math.min(100, opts?.limit ?? 50));
+    const client = await this.getClient();
+    const allFolders = await this.listFolders();
+    const searchFolders = allFolders.filter(
+      (f) => f.role === 'inbox' || f.role === 'archive' || f.role === 'sent',
+    );
+    const foldersToSearch = searchFolders.length > 0 ? searchFolders : allFolders.slice(0, 1);
+
+    const results: RawMessage[] = [];
+    for (const folder of foldersToSearch) {
+      if (results.length >= limit) break;
+      const lock = await client.getMailboxLock(folder.remoteId);
+      try {
+        const matched = await client.search(criteria, { uid: true });
+        const uids = Array.isArray(matched)
+          ? [...matched].sort((a, b) => b - a).slice(0, limit - results.length)
+          : [];
+        if (uids.length === 0) continue;
+        await this.fetchMetadataInBatches(client, uids, folder, (batch) => {
+          results.push(...batch);
+        });
+      } finally {
+        lock.release();
+      }
+    }
+    return results;
   }
 }

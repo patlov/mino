@@ -49,6 +49,10 @@ const mailApi: MailApi = {
   pickAttachments: () => ipcRenderer.invoke(IPC_CHANNELS.pickAttachments),
   getReplyContext: (messageId, mode) =>
     ipcRenderer.invoke(IPC_CHANNELS.getReplyContext, messageId, mode),
+  searchThreads: (query, accountId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.searchThreads, query, accountId),
+  searchRemoteThreads: (query, accountId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.searchRemoteThreads, query, accountId),
   getMessageDetail: (messageId) => ipcRenderer.invoke(IPC_CHANNELS.getMessageDetail, messageId),
   openAttachment: (attachmentId) => ipcRenderer.invoke(IPC_CHANNELS.openAttachment, attachmentId),
   saveAttachment: (attachmentId) => ipcRenderer.invoke(IPC_CHANNELS.saveAttachment, attachmentId),
@@ -56,6 +60,8 @@ const mailApi: MailApi = {
   onSyncStatusChanged: (listener) =>
     subscribe<SyncStatus>(IPC_CHANNELS.syncStatusChanged, listener),
   onLinkHoverChanged: (listener) => subscribe<string>(IPC_CHANNELS.linkHoverChanged, listener),
+  onFocusThreadRequested: (listener) =>
+    subscribe<number>(IPC_CHANNELS.focusThreadRequested, listener),
 };
 
 contextBridge.exposeInMainWorld('mail', mailApi);

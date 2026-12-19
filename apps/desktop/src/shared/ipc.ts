@@ -29,6 +29,8 @@ export const IPC_CHANNELS = {
   sendMail: 'mail:send-mail',
   pickAttachments: 'mail:pick-attachments',
   getReplyContext: 'mail:get-reply-context',
+  searchThreads: 'mail:search-threads',
+  searchRemoteThreads: 'mail:search-remote-threads',
   getMessageDetail: 'mail:get-message-detail',
   openAttachment: 'mail:open-attachment',
   saveAttachment: 'mail:save-attachment',
@@ -36,6 +38,7 @@ export const IPC_CHANNELS = {
   threadsChanged: 'mail:threads-changed',
   syncStatusChanged: 'mail:sync-status-changed',
   linkHoverChanged: 'mail:link-hover-changed',
+  focusThreadRequested: 'mail:focus-thread-requested',
 } as const;
 
 export type TlsMode = 'tls' | 'starttls' | 'proton-bridge';
@@ -293,10 +296,16 @@ export interface MailApi {
     messageId: number,
     mode: 'reply' | 'reply-all' | 'forward',
   ): Promise<ReplyContext | null>;
+  searchThreads(query: string, accountId?: string | null): Promise<ThreadListItem[]>;
+  searchRemoteThreads(
+    query: string,
+    accountId?: string | null,
+  ): Promise<{ results: ThreadListItem[]; fetchedRemote: number }>;
   getMessageDetail(messageId: number): Promise<MessageDetail | null>;
   openAttachment(attachmentId: number): Promise<{ ok: boolean; error?: string }>;
   saveAttachment(attachmentId: number): Promise<{ ok: boolean; path?: string; error?: string }>;
   onThreadsChanged(listener: (accountId: string) => void): () => void;
   onSyncStatusChanged(listener: (status: SyncStatus) => void): () => void;
   onLinkHoverChanged(listener: (url: string) => void): () => void;
+  onFocusThreadRequested(listener: (threadId: number) => void): () => void;
 }

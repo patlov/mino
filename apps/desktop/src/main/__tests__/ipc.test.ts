@@ -38,7 +38,7 @@ describe('IPC handlers', () => {
       );
 
       const health = await handlers.get(IPC_CHANNELS.getHealth)?.({});
-      expect(health).toMatchObject({ ok: true, schemaVersion: 2, stackCount: 6 });
+      expect(health).toMatchObject({ ok: true, schemaVersion: 3, stackCount: 6 });
 
       const stacks = await handlers.get(IPC_CHANNELS.listStacks)?.({});
       expect(stacks).toHaveLength(6);

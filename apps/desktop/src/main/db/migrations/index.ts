@@ -181,4 +181,44 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE threads ADD COLUMN bucket_reasons_json TEXT NOT NULL DEFAULT '[]';
     `,
   },
+  {
+    version: 3,
+    name: '0003_fts_include_snippet',
+    sql: `
+      DROP TRIGGER IF EXISTS messages_fts_ai;
+      DROP TRIGGER IF EXISTS messages_fts_ad;
+      DROP TRIGGER IF EXISTS messages_fts_au;
+      DROP TABLE IF EXISTS messages_fts;
+
+      CREATE VIRTUAL TABLE messages_fts USING fts5(
+        subject,
+        from_name,
+        from_addr,
+        to_text,
+        snippet,
+        body_text,
+        content='messages',
+        content_rowid='id'
+      );
+
+      CREATE TRIGGER messages_fts_ai AFTER INSERT ON messages BEGIN
+        INSERT INTO messages_fts(rowid, subject, from_name, from_addr, to_text, snippet, body_text)
+        VALUES (new.id, new.subject, new.from_name, new.from_addr, new.to_text, new.snippet, COALESCE(new.body_text, ''));
+      END;
+
+      CREATE TRIGGER messages_fts_ad AFTER DELETE ON messages BEGIN
+        INSERT INTO messages_fts(messages_fts, rowid, subject, from_name, from_addr, to_text, snippet, body_text)
+        VALUES ('delete', old.id, old.subject, old.from_name, old.from_addr, old.to_text, old.snippet, COALESCE(old.body_text, ''));
+      END;
+
+      CREATE TRIGGER messages_fts_au AFTER UPDATE OF subject, from_name, from_addr, to_text, snippet, body_text ON messages BEGIN
+        INSERT INTO messages_fts(messages_fts, rowid, subject, from_name, from_addr, to_text, snippet, body_text)
+        VALUES ('delete', old.id, old.subject, old.from_name, old.from_addr, old.to_text, old.snippet, COALESCE(old.body_text, ''));
+        INSERT INTO messages_fts(rowid, subject, from_name, from_addr, to_text, snippet, body_text)
+        VALUES (new.id, new.subject, new.from_name, new.from_addr, new.to_text, new.snippet, COALESCE(new.body_text, ''));
+      END;
+
+      INSERT INTO messages_fts(messages_fts) VALUES('rebuild');
+    `,
+  },
 ];

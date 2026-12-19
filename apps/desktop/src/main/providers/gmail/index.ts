@@ -1,4 +1,5 @@
 import { simpleParser } from 'mailparser';
+import { buildGmailSearchQuery } from '../../search/index.js';
 import type {
   Change,
   EmailAddress,
@@ -616,6 +617,22 @@ export class GmailProvider implements MailProvider {
       }
       throw err;
     }
+  }
+
+  async searchRemote(query: string, opts?: { limit?: number }): Promise<RawMessage[]> {
+    const gmailQuery = buildGmailSearchQuery(query);
+    if (!gmailQuery) return [];
+    const limit = Math.max(1, Math.min(100, opts?.limit ?? 50));
+    const params = new URLSearchParams({
+      q: gmailQuery,
+      maxResults: String(limit),
+    });
+    const page = await this.requestJson<{ messages?: Array<{ id: string }> }>(
+      `/messages?${params.toString()}`,
+    );
+    const ids = (page.messages ?? []).map((m) => m.id).slice(0, limit);
+    if (ids.length === 0) return [];
+    return this.fetchMetadataBatch(ids);
   }
 
   private rescheduleWatch(): void {
