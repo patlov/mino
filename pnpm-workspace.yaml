@@ -1,0 +1,6 @@
+packages:
+  - "apps/*"
+onlyBuiltDependencies:
+  - electron
+  - better-sqlite3
+  - esbuild

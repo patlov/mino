@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+
+run_step() {
+  local label="$1"
+  shift
+  local start_s="$SECONDS"
+  printf '[setup] %s...\n' "$label"
+  "$@"
+  printf '[setup] %s done (%ds)\n' "$label" "$((SECONDS - start_s))"
+}
+
+check_node() {
+  if ! command -v node >/dev/null 2>&1; then
+    echo "Node.js >=22 is required. Install Node.js first." >&2
+    exit 1
+  fi
+  local major
+  major="$(node -p 'process.versions.node.split(".")[0]')"
+  if (( major < 22 )); then
+    echo "Node.js >=22 is required (found $(node -v))." >&2
+    exit 1
+  fi
+}
+
+ensure_pnpm() {
+  if command -v pnpm >/dev/null 2>&1; then
+    return
+  fi
+  if command -v corepack >/dev/null 2>&1; then
+    corepack enable
+    corepack prepare pnpm@12.27.0 --activate
+    return
+  fi
+  echo "pnpm is required. Install pnpm or enable corepack." >&2
+  exit 1
+}
+
+ensure_linux_xvfb() {
+  if [[ "$(uname -s)" != "Linux" ]]; then
+    return
+  fi
+  if command -v xvfb-run >/dev/null 2>&1; then
+    return
+  fi
+  if ! command -v apt-get >/dev/null 2>&1; then
+    return
+  fi
+  local apt_prefix=()
+  if [[ "$(id -u)" -ne 0 ]]; then
+    if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+      apt_prefix=(sudo)
+    else
+      echo "[setup] skipping xvfb install (no non-interactive sudo)"
+      return
+    fi
+  fi
+  "${apt_prefix[@]}" env DEBIAN_FRONTEND=noninteractive apt-get update -qq
+  "${apt_prefix[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq xvfb
+}
+
+ensure_electron_binary() {
+  if [[ ! -d apps/desktop/node_modules/electron/dist ]]; then
+    ELECTRON_RUN_AS_NODE=1 ./apps/desktop/node_modules/.bin/electron --version >/dev/null
+  fi
+}
+
+run_step "Checking Node.js" check_node
+run_step "Ensuring pnpm" ensure_pnpm
+run_step "Ensuring headless display support (Linux)" ensure_linux_xvfb
+run_step "Installing workspace dependencies" pnpm install --frozen-lockfile
+run_step "Ensuring Electron binary" ensure_electron_binary

@@ -1,0 +1,20 @@
+{
+  "name": "stack-mail",
+  "private": true,
+  "version": "0.0.1",
+  "packageManager": "pnpm@12.27.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @stack-mail/desktop dev",
+    "build": "pnpm --filter @stack-mail/desktop build",
+    "typecheck": "pnpm --filter @stack-mail/desktop typecheck",
+    "test": "pnpm --filter @stack-mail/desktop test",
+    "lint": "biome check .",
+    "format": "biome format --write ."
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11"
+  }
+}
