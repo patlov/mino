@@ -11,6 +11,8 @@ import {
   listStackInboxThreadIds,
   recomputeThreadsUnreadCounts,
   recordOutboxFailure,
+  remapMessageRemoteIds,
+  resetOutboxAttempts,
 } from '../db/queries.js';
 import type { MailProvider, OutboxOp } from '../providers/types.js';
 
@@ -46,7 +48,7 @@ function groupByAccount(snapshots: ActionMessageSnapshot[]): Map<string, ActionM
   return map;
 }
 
-function buildInverseOp(op: OutboxOp): OutboxOp | null {
+function buildInverseOp(op: OutboxOp, restoreInbox?: boolean): OutboxOp | null {
   switch (op.type) {
     case 'archive':
       return { type: 'unarchive', remoteIds: op.remoteIds };
@@ -57,7 +59,7 @@ function buildInverseOp(op: OutboxOp): OutboxOp | null {
     case 'read':
       return { type: 'read', remoteIds: op.remoteIds, read: !op.read };
     case 'trash':
-      return { type: 'untrash', remoteIds: op.remoteIds };
+      return { type: 'untrash', remoteIds: op.remoteIds, restoreInbox };
     case 'untrash':
       return { type: 'trash', remoteIds: op.remoteIds };
     case 'move':
@@ -136,11 +138,13 @@ export class OutboxActionService {
   }
 
   starThreads(threadIds: number[], starred: boolean): ActionResult {
-    const snapshots = getMessagesForThreads(this.db, threadIds);
+    const snapshots = getMessagesForThreads(this.db, threadIds).filter(
+      (m) => (m.isStarred === 1) !== starred,
+    );
     const affectedThreads = new Set(snapshots.map((m) => m.threadId)).size;
     const verb = starred ? 'Starred' : 'Removed star from';
     const label =
-      affectedThreads === 1 ? `${verb} conversation` : `${verb} ${affectedThreads} conversations`;
+      affectedThreads <= 1 ? `${verb} conversation` : `${verb} ${affectedThreads} conversations`;
 
     return this.executeAction(
       label,
@@ -216,11 +220,37 @@ export class OutboxActionService {
         // If still unsent in outbox, simply cancel it.
         const cancelled = deleteOutboxOp(this.db, queued.outboxId);
         if (!cancelled) {
-          // Already sent to provider: enqueue the exact inverse op.
-          const inverse = buildInverseOp(queued.op);
-          if (inverse) {
-            enqueueOutboxOp(this.db, queued.accountId, inverse);
-            touchedAccounts.add(queued.accountId);
+          // Already sent to provider: enqueue the exact inverse op (preserving per-snapshot inbox state for trash).
+          if (queued.op.type === 'trash') {
+            const inboxIds: string[] = [];
+            const archivedIds: string[] = [];
+            for (const snap of entry.snapshots) {
+              if (snap.accountId !== queued.accountId) continue;
+              if (snap.inInbox === 1) inboxIds.push(snap.remoteId);
+              else archivedIds.push(snap.remoteId);
+            }
+            if (inboxIds.length > 0) {
+              enqueueOutboxOp(this.db, queued.accountId, {
+                type: 'untrash',
+                remoteIds: inboxIds,
+                restoreInbox: true,
+              });
+              touchedAccounts.add(queued.accountId);
+            }
+            if (archivedIds.length > 0) {
+              enqueueOutboxOp(this.db, queued.accountId, {
+                type: 'untrash',
+                remoteIds: archivedIds,
+                restoreInbox: false,
+              });
+              touchedAccounts.add(queued.accountId);
+            }
+          } else {
+            const inverse = buildInverseOp(queued.op);
+            if (inverse) {
+              enqueueOutboxOp(this.db, queued.accountId, inverse);
+              touchedAccounts.add(queued.accountId);
+            }
           }
         }
       }
@@ -241,6 +271,11 @@ export class OutboxActionService {
     await Promise.all(accountIds.map((id) => this.flushAccount(id)));
   }
 
+  async resetAndFlushAccount(accountId: string): Promise<{ processed: number; failed: number }> {
+    resetOutboxAttempts(this.db, accountId);
+    return this.flushAccount(accountId);
+  }
+
   async flushAccount(accountId: string): Promise<{ processed: number; failed: number }> {
     if (this.flushingAccounts.has(accountId)) {
       return { processed: 0, failed: 0 };
@@ -250,25 +285,28 @@ export class OutboxActionService {
     let failed = 0;
 
     try {
-      const pending = listPendingOutboxOps(this.db, accountId);
-      if (pending.length === 0) {
-        return { processed: 0, failed: 0 };
-      }
-
       const provider = this.getProvider(accountId);
       if (!provider) {
-        return { processed: 0, failed: pending.length };
+        const count = listPendingOutboxOps(this.db, accountId).length;
+        return { processed: 0, failed: count };
       }
 
-      for (const row of pending) {
-        if (row.attempts >= this.maxAttempts) {
-          failed += 1;
-          continue;
+      // Drain live rows so ops enqueued while flushing are also processed in FIFO order.
+      while (true) {
+        const pending = listPendingOutboxOps(this.db, accountId);
+        const row = pending.find((r) => r.attempts < this.maxAttempts);
+        if (!row) {
+          failed += pending.filter((r) => r.attempts >= this.maxAttempts).length;
+          break;
         }
         try {
           await provider.connect();
-          await provider.apply(row.op);
+          const result = await provider.apply(row.op);
           deleteOutboxOp(this.db, row.id);
+          if (result?.remoteIdMap && Object.keys(result.remoteIdMap).length > 0) {
+            remapMessageRemoteIds(this.db, accountId, result.remoteIdMap);
+            this.remapUndoRemoteIds(accountId, result.remoteIdMap);
+          }
           processed += 1;
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
@@ -284,6 +322,23 @@ export class OutboxActionService {
     }
 
     return { processed, failed };
+  }
+
+  private remapUndoRemoteIds(accountId: string, remoteIdMap: Record<string, string>): void {
+    for (const entry of this.undoEntries.values()) {
+      for (const snap of entry.snapshots) {
+        if (snap.accountId === accountId && remoteIdMap[snap.remoteId]) {
+          snap.remoteId = remoteIdMap[snap.remoteId] ?? snap.remoteId;
+        }
+      }
+      for (const queued of entry.queuedOps) {
+        if (queued.accountId !== accountId) continue;
+        queued.op = {
+          ...queued.op,
+          remoteIds: queued.op.remoteIds.map((rid) => remoteIdMap[rid] ?? rid),
+        };
+      }
+    }
   }
 
   private executeAction(

@@ -86,17 +86,6 @@ function toStatusMap(statuses: SyncStatus[]): Record<string, SyncStatus> {
   return map;
 }
 
-function threadExistsInInbox(
-  threadId: number,
-  personalThreads: ThreadListItem[],
-  stackGroups: StackGroupItem[],
-): boolean {
-  if (personalThreads.some((t) => t.id === threadId)) {
-    return true;
-  }
-  return stackGroups.some((group) => group.threads.some((t) => t.id === threadId));
-}
-
 export const useMailStore = create<MailStoreState>((set, get) => ({
   accounts: [],
   selectedAccountId: null,
@@ -192,11 +181,23 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
     const currentExpandedKey = get().expandedStackKey;
     const activeView = get().activeView;
 
-    const stillExists =
-      currentSelectedId !== null &&
-      (activeView === 'starred'
-        ? starredThreads.some((t) => t.id === currentSelectedId)
-        : threadExistsInInbox(currentSelectedId, inbox.personal, inbox.stacks));
+    const visibleIds = new Set<number>();
+    if (activeView === 'starred') {
+      for (const t of starredThreads) visibleIds.add(t.id);
+    } else if (activeView === 'search') {
+      for (const t of inbox.personal) visibleIds.add(t.id);
+      for (const g of inbox.stacks) {
+        for (const t of g.threads) visibleIds.add(t.id);
+      }
+      for (const t of starredThreads) visibleIds.add(t.id);
+    } else {
+      for (const t of inbox.personal) visibleIds.add(t.id);
+      for (const g of inbox.stacks) {
+        for (const t of g.threads) visibleIds.add(t.id);
+      }
+    }
+
+    const stillExists = currentSelectedId !== null && visibleIds.has(currentSelectedId);
     const expandedStillExists =
       currentExpandedKey !== null && inbox.stacks.some((s) => s.key === currentExpandedKey);
 
@@ -207,12 +208,14 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
       if (stillExists && currentSelectedId !== null && state.threadDetails[currentSelectedId]) {
         nextDetails[currentSelectedId] = state.threadDetails[currentSelectedId];
       }
+      const nextSelectedIds = state.selectedThreadIds.filter((id) => visibleIds.has(id));
       return {
         personalThreads: inbox.personal,
         stackGroups: inbox.stacks,
         starredThreads,
         outboxCount,
         selectedThreadId: stillExists ? currentSelectedId : null,
+        selectedThreadIds: nextSelectedIds,
         expandedStackKey: expandedStillExists ? currentExpandedKey : null,
         threadDetails: nextDetails,
       };
@@ -254,7 +257,7 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
   },
 
   setActiveView: (view) => {
-    set({ activeView: view, focusedRowKey: null });
+    set({ activeView: view, focusedRowKey: null, selectedThreadIds: [] });
   },
 
   setSearchQuery: (query) => {

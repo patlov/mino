@@ -79,6 +79,7 @@ describe('OutboxActionService (offline queue, retries, reconnect replay, and und
         apply: vi.fn(async (op) => {
           if (!online) throw new Error('Offline');
           appliedOps.push(op);
+          return undefined;
         }),
         send: async () => ({ remoteId: 's1' }),
         saveDraft: async () => ({ remoteId: 'd1' }),

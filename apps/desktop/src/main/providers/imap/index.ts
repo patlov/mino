@@ -9,6 +9,7 @@ import {
 import { simpleParser } from 'mailparser';
 import type { ConnectionTestResult, TlsMode } from '../../../shared/ipc.js';
 import type {
+  ApplyResult,
   Change,
   EmailAddress,
   FolderInfo,
@@ -940,9 +941,9 @@ export class ImapProvider implements MailProvider {
     return attachment.content;
   }
 
-  async apply(op: OutboxOp): Promise<void> {
+  async apply(op: OutboxOp): Promise<ApplyResult | undefined> {
     if (op.remoteIds.length === 0) {
-      return;
+      return undefined;
     }
 
     const byFolder = new Map<string, number[]>();
@@ -959,38 +960,55 @@ export class ImapProvider implements MailProvider {
     }
 
     const client = await this.getClient();
+    const remoteIdMap: Record<string, string> = {};
+
+    const recordMoveResult = (sourceFolder: string, destFolder: string, result: unknown): void => {
+      if (result === false) {
+        throw new Error(`IMAP MOVE from ${sourceFolder} to ${destFolder} failed`);
+      }
+      if (result && typeof result === 'object' && 'uidMap' in result) {
+        const uidMap = (result as { uidMap?: Map<number, number> }).uidMap;
+        if (uidMap instanceof Map) {
+          for (const [srcUid, dstUid] of uidMap.entries()) {
+            remoteIdMap[`${sourceFolder}:${srcUid}`] = `${destFolder}:${dstUid}`;
+          }
+        }
+      }
+    };
 
     switch (op.type) {
       case 'star': {
         for (const [folder, uids] of byFolder) {
           const lock = await client.getMailboxLock(folder);
           try {
-            if (op.starred) {
-              await client.messageFlagsAdd(uids, ['\\Flagged'], { uid: true });
-            } else {
-              await client.messageFlagsRemove(uids, ['\\Flagged'], { uid: true });
+            const ok = op.starred
+              ? await client.messageFlagsAdd(uids, ['\\Flagged'], { uid: true })
+              : await client.messageFlagsRemove(uids, ['\\Flagged'], { uid: true });
+            if (ok === false) {
+              throw new Error(`IMAP star update failed in ${folder}`);
             }
           } finally {
             lock.release();
           }
         }
-        return;
+        return undefined;
       }
 
       case 'read': {
         for (const [folder, uids] of byFolder) {
           const lock = await client.getMailboxLock(folder);
           try {
-            if (op.read) {
-              await client.messageFlagsAdd(uids, ['\\Seen'], { uid: true });
-            } else {
-              await client.messageFlagsRemove(uids, ['\\Seen'], { uid: true });
+            const ok = op.read
+              ? await client.messageFlagsAdd(uids, ['\\Seen'], { uid: true })
+              : await client.messageFlagsRemove(uids, ['\\Seen'], { uid: true });
+            if (ok === false) {
+              throw new Error(`IMAP read flag update failed in ${folder}`);
             }
           } finally {
             lock.release();
           }
         }
-        return;
+        return undefined;
       }
 
       case 'archive': {
@@ -1006,12 +1024,13 @@ export class ImapProvider implements MailProvider {
           }
           const lock = await client.getMailboxLock(folder);
           try {
-            await client.messageMove(uids, archiveFolder, { uid: true });
+            const moved = await client.messageMove(uids, archiveFolder, { uid: true });
+            recordMoveResult(folder, archiveFolder, moved);
           } finally {
             lock.release();
           }
         }
-        return;
+        return Object.keys(remoteIdMap).length > 0 ? { remoteIdMap } : undefined;
       }
 
       case 'unarchive': {
@@ -1021,31 +1040,35 @@ export class ImapProvider implements MailProvider {
           }
           const lock = await client.getMailboxLock(folder);
           try {
-            await client.messageMove(uids, 'INBOX', { uid: true });
+            const moved = await client.messageMove(uids, 'INBOX', { uid: true });
+            recordMoveResult(folder, 'INBOX', moved);
           } finally {
             lock.release();
           }
         }
-        return;
+        return Object.keys(remoteIdMap).length > 0 ? { remoteIdMap } : undefined;
       }
 
       case 'trash': {
         const folders = await this.listFolders();
-        const trashFolder = folders.find((f) => f.role === 'trash')?.remoteId;
+        let trashFolder = folders.find((f) => f.role === 'trash')?.remoteId;
+        if (!trashFolder) {
+          const created = await client.mailboxCreate('Trash');
+          trashFolder = created?.path || 'Trash';
+        }
         for (const [folder, uids] of byFolder) {
+          if (folder === trashFolder) {
+            continue;
+          }
           const lock = await client.getMailboxLock(folder);
           try {
-            if (trashFolder && folder !== trashFolder) {
-              await client.messageMove(uids, trashFolder, { uid: true });
-            } else {
-              await client.messageFlagsAdd(uids, ['\\Deleted'], { uid: true });
-              await client.messageDelete(uids, { uid: true });
-            }
+            const moved = await client.messageMove(uids, trashFolder, { uid: true });
+            recordMoveResult(folder, trashFolder, moved);
           } finally {
             lock.release();
           }
         }
-        return;
+        return Object.keys(remoteIdMap).length > 0 ? { remoteIdMap } : undefined;
       }
 
       case 'untrash': {
@@ -1055,12 +1078,13 @@ export class ImapProvider implements MailProvider {
           }
           const lock = await client.getMailboxLock(folder);
           try {
-            await client.messageMove(uids, 'INBOX', { uid: true });
+            const moved = await client.messageMove(uids, 'INBOX', { uid: true });
+            recordMoveResult(folder, 'INBOX', moved);
           } finally {
             lock.release();
           }
         }
-        return;
+        return Object.keys(remoteIdMap).length > 0 ? { remoteIdMap } : undefined;
       }
 
       case 'move': {
@@ -1070,12 +1094,13 @@ export class ImapProvider implements MailProvider {
           }
           const lock = await client.getMailboxLock(folder);
           try {
-            await client.messageMove(uids, op.folderRemoteId, { uid: true });
+            const moved = await client.messageMove(uids, op.folderRemoteId, { uid: true });
+            recordMoveResult(folder, op.folderRemoteId, moved);
           } finally {
             lock.release();
           }
         }
-        return;
+        return Object.keys(remoteIdMap).length > 0 ? { remoteIdMap } : undefined;
       }
     }
   }

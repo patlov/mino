@@ -19,7 +19,14 @@ function isEditableTarget(target: EventTarget | null): boolean {
     return false;
   }
   const tag = target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+  if (tag === 'TEXTAREA' || tag === 'SELECT') {
+    return true;
+  }
+  if (tag === 'INPUT') {
+    const type = (target as HTMLInputElement).type.toLowerCase();
+    if (type === 'checkbox' || type === 'radio' || type === 'button' || type === 'submit') {
+      return false;
+    }
     return true;
   }
   return target.isContentEditable || Boolean(target.closest('[contenteditable="true"]'));

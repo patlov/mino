@@ -194,7 +194,7 @@ describe('ImapProvider.apply', () => {
     expect(lockReleases[0]).toHaveBeenCalledTimes(1);
   });
 
-  it('flags \\Deleted and deletes when trashing from trash folder or when no trash folder exists', async () => {
+  it('creates Trash folder when missing and skips messages already in Trash (never expunges)', async () => {
     const noTrash = createMockImapClient([{ path: 'INBOX', name: 'INBOX' }]);
 
     await noTrash.provider.apply({
@@ -202,11 +202,9 @@ describe('ImapProvider.apply', () => {
       remoteIds: ['INBOX:7', 'INBOX:8'],
     });
 
-    expect(noTrash.client.messageMove).not.toHaveBeenCalled();
-    expect(noTrash.client.messageFlagsAdd).toHaveBeenCalledWith([7, 8], ['\\Deleted'], {
-      uid: true,
-    });
-    expect(noTrash.client.messageDelete).toHaveBeenCalledWith([7, 8], { uid: true });
+    expect(noTrash.client.mailboxCreate).toHaveBeenCalledWith('Trash');
+    expect(noTrash.client.messageMove).toHaveBeenCalledWith([7, 8], 'Trash', { uid: true });
+    expect(noTrash.client.messageDelete).not.toHaveBeenCalled();
     expect(noTrash.lockReleases[0]).toHaveBeenCalledTimes(1);
 
     const alreadyInTrash = createMockImapClient([
@@ -219,11 +217,7 @@ describe('ImapProvider.apply', () => {
     });
 
     expect(alreadyInTrash.client.messageMove).not.toHaveBeenCalled();
-    expect(alreadyInTrash.client.messageFlagsAdd).toHaveBeenCalledWith([55], ['\\Deleted'], {
-      uid: true,
-    });
-    expect(alreadyInTrash.client.messageDelete).toHaveBeenCalledWith([55], { uid: true });
-    expect(alreadyInTrash.lockReleases[0]).toHaveBeenCalledTimes(1);
+    expect(alreadyInTrash.client.messageDelete).not.toHaveBeenCalled();
   });
 
   it('untrashes messages back to INBOX and skips messages already in INBOX', async () => {

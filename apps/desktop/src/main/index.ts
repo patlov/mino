@@ -210,7 +210,7 @@ app.whenReady().then(() => {
       onThreadsChanged: (accountId) => broadcast(IPC_CHANNELS.threadsChanged, accountId),
       onSyncStatusChanged: (status) => broadcast(IPC_CHANNELS.syncStatusChanged, status),
       onBeforeSync: async (accountId) => {
-        await outboxService?.flushAccount(accountId);
+        await outboxService?.resetAndFlushAccount(accountId);
       },
     },
   );

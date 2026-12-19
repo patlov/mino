@@ -81,8 +81,12 @@ export type OutboxOp =
   | { type: 'star'; remoteIds: string[]; starred: boolean }
   | { type: 'read'; remoteIds: string[]; read: boolean }
   | { type: 'trash'; remoteIds: string[] }
-  | { type: 'untrash'; remoteIds: string[] }
+  | { type: 'untrash'; remoteIds: string[]; restoreInbox?: boolean }
   | { type: 'move'; remoteIds: string[]; folderRemoteId: string };
+
+export interface ApplyResult {
+  remoteIdMap?: Record<string, string>;
+}
 
 export type Unsubscribe = () => void;
 
@@ -98,7 +102,7 @@ export interface MailProvider {
   watch(onChange: () => void): Unsubscribe;
   fetchBody(remoteId: string): Promise<ParsedBody>;
   fetchAttachment(remoteId: string, partId: string): Promise<Buffer>;
-  apply(op: OutboxOp): Promise<void>;
+  apply(op: OutboxOp): Promise<ApplyResult | undefined>;
   send(mime: Buffer): Promise<{ remoteId: string }>;
   saveDraft(mime: Buffer, existingId?: string): Promise<{ remoteId: string }>;
 }

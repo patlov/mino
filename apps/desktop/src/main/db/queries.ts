@@ -1355,3 +1355,47 @@ export function countPendingOutboxOps(db: MailDatabase): number {
   const row = db.prepare('SELECT COUNT(*) AS count FROM outbox').get() as { count: number };
   return row.count;
 }
+
+export function resetOutboxAttempts(db: MailDatabase, accountId: string): void {
+  db.prepare('UPDATE outbox SET attempts = 0, last_error = NULL WHERE account_id = ?').run(
+    accountId,
+  );
+}
+
+export function remapMessageRemoteIds(
+  db: MailDatabase,
+  accountId: string,
+  remoteIdMap: Record<string, string>,
+): void {
+  const entries = Object.entries(remoteIdMap);
+  if (entries.length === 0) return;
+
+  const updateMsg = db.prepare(
+    'UPDATE messages SET remote_id = ? WHERE account_id = ? AND remote_id = ?',
+  );
+  const selectOutbox = db.prepare('SELECT id, payload FROM outbox WHERE account_id = ?');
+  const updateOutbox = db.prepare('UPDATE outbox SET payload = ? WHERE id = ?');
+
+  const tx = db.transaction(() => {
+    for (const [oldId, newId] of entries) {
+      updateMsg.run(newId, accountId, oldId);
+    }
+    const rows = selectOutbox.all(accountId) as Array<{ id: number; payload: string }>;
+    for (const row of rows) {
+      const op = JSON.parse(row.payload) as OutboxOp;
+      let changed = false;
+      const mappedIds = op.remoteIds.map((rid) => {
+        const replacement = remoteIdMap[rid];
+        if (replacement) {
+          changed = true;
+          return replacement;
+        }
+        return rid;
+      });
+      if (changed) {
+        updateOutbox.run(JSON.stringify({ ...op, remoteIds: mappedIds }), row.id);
+      }
+    }
+  });
+  tx();
+}
