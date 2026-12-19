@@ -601,13 +601,16 @@ export function MessageList() {
     for (const thread of starredThreads) {
       byId.set(thread.id, thread);
     }
+    for (const thread of searchResults) {
+      byId.set(thread.id, thread);
+    }
     const selectedThreads = selectedThreadIds
       .map((id) => byId.get(id))
       .filter((t): t is ThreadListItem => t !== undefined);
     const allStarred = selectedThreads.length > 0 && selectedThreads.every((t) => t.isStarred);
     const hasUnread = selectedThreads.some((t) => t.unreadCount > 0);
     return { allStarred, hasUnread };
-  }, [selectedThreadIds, personalThreads, stackGroups, starredThreads]);
+  }, [selectedThreadIds, personalThreads, stackGroups, starredThreads, searchResults]);
 
   const virtualizer = useVirtualizer({
     count: displayRows.length,

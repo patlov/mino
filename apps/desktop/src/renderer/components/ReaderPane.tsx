@@ -976,6 +976,7 @@ export function ReaderPane() {
   const personalThreads = useMailStore((s) => s.personalThreads);
   const stackGroups = useMailStore((s) => s.stackGroups);
   const starredThreads = useMailStore((s) => s.starredThreads);
+  const searchResults = useMailStore((s) => s.searchResults);
   const stacksMeta = useMailStore((s) => s.stacksMeta);
   const threadDetails = useMailStore((s) => s.threadDetails);
   const loadingThreadId = useMailStore((s) => s.loadingThreadId);
@@ -1003,8 +1004,12 @@ export function ReaderPane() {
     if (starred) {
       return starred;
     }
+    const fromSearch = searchResults.find((t) => t.id === selectedThreadId);
+    if (fromSearch) {
+      return fromSearch;
+    }
     return null;
-  }, [personalThreads, stackGroups, starredThreads, selectedThreadId]);
+  }, [personalThreads, stackGroups, starredThreads, searchResults, selectedThreadId]);
 
   const detail = selectedThreadId !== null ? (threadDetails[selectedThreadId] ?? null) : null;
   const isLoading = selectedThreadId !== null && loadingThreadId === selectedThreadId && !detail;

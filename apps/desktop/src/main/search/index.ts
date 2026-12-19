@@ -2,14 +2,19 @@ import type { BucketSource, ThreadListItem, ThreadParticipant } from '../../shar
 import type { MailDatabase } from '../db';
 import { listStacks } from '../db/queries';
 
+export interface SearchValue {
+  value: string;
+  quoted: boolean;
+}
+
 export interface ParsedSearchQuery {
   raw: string;
-  from: string[];
-  to: string[];
-  subject: string[];
+  from: SearchValue[];
+  to: SearchValue[];
+  subject: SearchValue[];
   hasAttachment: boolean;
   inFilters: string[];
-  terms: Array<{ value: string; quoted: boolean }>;
+  terms: SearchValue[];
 }
 
 const STACK_ALIASES: Record<string, string> = {
@@ -63,19 +68,20 @@ export function parseSearchQuery(raw: string): ParsedSearchQuery {
     const word = match[5];
 
     if (op) {
+      const isQuoted = opQuotedVal !== undefined;
       const val = (opQuotedVal ?? opUnquotedVal ?? '').trim();
       if (!val) continue;
 
       if (op === 'from') {
-        parsed.from.push(val);
+        parsed.from.push({ value: val, quoted: isQuoted });
         continue;
       }
       if (op === 'to') {
-        parsed.to.push(val);
+        parsed.to.push({ value: val, quoted: isQuoted });
         continue;
       }
       if (op === 'subject') {
-        parsed.subject.push(val);
+        parsed.subject.push({ value: val, quoted: isQuoted });
         continue;
       }
       if (op === 'has') {
@@ -141,21 +147,21 @@ export function buildFtsMatchQuery(parsed: ParsedSearchQuery): string | null {
   const parts: string[] = [];
 
   for (const fromVal of parsed.from) {
-    const expr = toFtsExpression(fromVal, false);
+    const expr = toFtsExpression(fromVal.value, fromVal.quoted);
     if (expr) {
       parts.push(`{from_name from_addr} : ${expr}`);
     }
   }
 
   for (const toVal of parsed.to) {
-    const expr = toFtsExpression(toVal, false);
+    const expr = toFtsExpression(toVal.value, toVal.quoted);
     if (expr) {
       parts.push(`to_text : ${expr}`);
     }
   }
 
   for (const subjVal of parsed.subject) {
-    const expr = toFtsExpression(subjVal, false);
+    const expr = toFtsExpression(subjVal.value, subjVal.quoted);
     if (expr) {
       parts.push(`subject : ${expr}`);
     }
@@ -172,14 +178,14 @@ export function buildFtsMatchQuery(parsed: ParsedSearchQuery): string | null {
   return parts.join(' AND ');
 }
 
-interface ResolvedInFilters {
+export interface ResolvedInFilters {
   bucket: string | null;
   requireInbox: boolean;
   requireStarred: boolean;
   unknownBucket: boolean;
 }
 
-function resolveInFilters(db: MailDatabase, inFilters: string[]): ResolvedInFilters {
+export function resolveInFilters(db: MailDatabase, inFilters: string[]): ResolvedInFilters {
   const result: ResolvedInFilters = {
     bucket: null,
     requireInbox: false,
@@ -450,14 +456,21 @@ export function buildGmailSearchQuery(rawQuery: string): string {
   const parsed = parseSearchQuery(rawQuery);
   const parts: string[] = [];
 
-  for (const val of parsed.from) {
-    parts.push(val.includes(' ') ? `from:"${val.replace(/"/g, '')}"` : `from:${val}`);
+  for (const item of parsed.from) {
+    const val = item.value;
+    parts.push(
+      item.quoted || val.includes(' ') ? `from:"${val.replace(/"/g, '')}"` : `from:${val}`,
+    );
   }
-  for (const val of parsed.to) {
-    parts.push(val.includes(' ') ? `to:"${val.replace(/"/g, '')}"` : `to:${val}`);
+  for (const item of parsed.to) {
+    const val = item.value;
+    parts.push(item.quoted || val.includes(' ') ? `to:"${val.replace(/"/g, '')}"` : `to:${val}`);
   }
-  for (const val of parsed.subject) {
-    parts.push(val.includes(' ') ? `subject:"${val.replace(/"/g, '')}"` : `subject:${val}`);
+  for (const item of parsed.subject) {
+    const val = item.value;
+    parts.push(
+      item.quoted || val.includes(' ') ? `subject:"${val.replace(/"/g, '')}"` : `subject:${val}`,
+    );
   }
   if (parsed.hasAttachment) {
     parts.push('has:attachment');
@@ -473,32 +486,39 @@ export function buildGmailSearchQuery(rawQuery: string): string {
   return parts.join(' ').trim();
 }
 
+export interface ImapSearchPlan {
+  baseCriteria: Record<string, unknown>;
+  textTerms: string[];
+  inboxOnly: boolean;
+}
+
 /**
- * Translate our search syntax into an ImapFlow SearchObject for server-side IMAP SEARCH.
+ * Translate our search syntax into an IMAP SEARCH plan.
+ * Returns null if the query has no IMAP-searchable criteria (avoiding an unbounded ALL search).
  */
-export function buildImapSearchCriteria(rawQuery: string): Record<string, unknown> {
+export function buildImapSearchPlan(rawQuery: string): ImapSearchPlan | null {
   const parsed = parseSearchQuery(rawQuery);
-  const criteria: Record<string, unknown> = {};
+  const baseCriteria: Record<string, unknown> = {};
 
   if (parsed.from.length > 0) {
-    criteria.from = parsed.from[0];
+    baseCriteria.from = parsed.from[0]?.value;
   }
   if (parsed.to.length > 0) {
-    criteria.to = parsed.to[0];
+    baseCriteria.to = parsed.to[0]?.value;
   }
   if (parsed.subject.length > 0) {
-    criteria.subject = parsed.subject[0];
-  }
-  if (parsed.terms.length > 0) {
-    criteria.body = parsed.terms.map((t) => t.value).join(' ');
+    baseCriteria.subject = parsed.subject[0]?.value;
   }
   if (parsed.inFilters.includes('starred') || parsed.inFilters.includes('star')) {
-    criteria.flagged = true;
+    baseCriteria.flagged = true;
   }
 
-  if (Object.keys(criteria).length === 0) {
-    criteria.all = true;
+  const textTerms = parsed.terms.map((t) => t.value).filter(Boolean);
+  const inboxOnly = parsed.inFilters.includes('inbox');
+
+  if (Object.keys(baseCriteria).length === 0 && textTerms.length === 0) {
+    return null;
   }
 
-  return criteria;
+  return { baseCriteria, textTerms, inboxOnly };
 }

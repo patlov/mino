@@ -300,7 +300,7 @@ export interface MailApi {
   searchRemoteThreads(
     query: string,
     accountId?: string | null,
-  ): Promise<{ results: ThreadListItem[]; fetchedRemote: number }>;
+  ): Promise<{ results: ThreadListItem[]; fetchedRemote: number; error?: string }>;
   getMessageDetail(messageId: number): Promise<MessageDetail | null>;
   openAttachment(attachmentId: number): Promise<{ ok: boolean; error?: string }>;
   saveAttachment(attachmentId: number): Promise<{ ok: boolean; path?: string; error?: string }>;

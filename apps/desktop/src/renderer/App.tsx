@@ -72,9 +72,18 @@ export function App() {
       setHoveredLinkUrl(url);
     });
     const unsubFocusThread = window.mail.onFocusThreadRequested((threadId) => {
-      const st = useMailStore.getState();
-      st.setActiveView('inbox');
-      void st.selectThread(threadId);
+      void (async () => {
+        const st = useMailStore.getState();
+        // If filtered to a different account than the notified thread, switch to unified inbox first.
+        if (st.selectedAccountId !== null) {
+          const detail = await window.mail.getThreadDetail(threadId);
+          if (detail && detail.accountId !== st.selectedAccountId) {
+            await st.selectAccount(null);
+          }
+        }
+        useMailStore.getState().setActiveView('inbox');
+        await useMailStore.getState().selectThread(threadId);
+      })();
     });
 
     return () => {

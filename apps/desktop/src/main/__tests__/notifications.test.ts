@@ -120,7 +120,21 @@ describe('NotificationService (personal-only notifications)', () => {
         }),
       ];
 
-      const changes: Change[] = incoming.map((message) => ({ type: 'upsert', message }));
+      const changes: Change[] = [
+        ...incoming.map((message): Change => ({ type: 'upsert', message })),
+        {
+          type: 'upsert',
+          isNewArrival: false,
+          message: makeRaw({
+            remoteId: 'INBOX:16',
+            rfcMessageId: '<label-only-old@studio.de>',
+            from: { name: 'Old Label Change', address: 'old@studio.de' },
+            subject: 'Label-only update should not notify',
+            date: now - 5000,
+            snippet: 'Not a new arrival.',
+          }),
+        },
+      ];
 
       const provider: MailProvider = {
         connect: async () => {},

@@ -15,7 +15,7 @@ import { SyncManager } from '../../sync/manager.js';
 import {
   buildFtsMatchQuery,
   buildGmailSearchQuery,
-  buildImapSearchCriteria,
+  buildImapSearchPlan,
   parseSearchQuery,
   searchLocalThreads,
 } from '../index.js';
@@ -65,9 +65,9 @@ describe('parseSearchQuery & query builders', () => {
     const parsed = parseSearchQuery(
       'from:"Clara Weber" to:alice@example.com subject:"Q4 Budget" has:attachment in:receipts "final review" urgent',
     );
-    expect(parsed.from).toEqual(['Clara Weber']);
-    expect(parsed.to).toEqual(['alice@example.com']);
-    expect(parsed.subject).toEqual(['Q4 Budget']);
+    expect(parsed.from).toEqual([{ value: 'Clara Weber', quoted: true }]);
+    expect(parsed.to).toEqual([{ value: 'alice@example.com', quoted: false }]);
+    expect(parsed.subject).toEqual([{ value: 'Q4 Budget', quoted: true }]);
     expect(parsed.hasAttachment).toBe(true);
     expect(parsed.inFilters).toEqual(['receipts']);
     expect(parsed.terms).toEqual([
@@ -81,6 +81,9 @@ describe('parseSearchQuery & query builders', () => {
     expect(fts).toContain('subject : "Q4 Budget"');
     expect(fts).toContain('"final review"');
     expect(fts).toContain('"urgent"*');
+
+    expect(buildFtsMatchQuery(parseSearchQuery('subject:"cat"'))).toBe('subject : "cat"');
+    expect(buildFtsMatchQuery(parseSearchQuery('subject:cat'))).toBe('subject : "cat"*');
   });
 
   it('builds Gmail and IMAP remote search queries', () => {
@@ -88,14 +91,17 @@ describe('parseSearchQuery & query builders', () => {
       buildGmailSearchQuery('from:"Clara Weber" has:attachment in:receipts in:starred invoice'),
     ).toBe('from:"Clara Weber" has:attachment is:starred invoice');
 
-    expect(
-      buildImapSearchCriteria('from:clara subject:Budget in:starred quarterly report'),
-    ).toEqual({
-      from: 'clara',
-      subject: 'Budget',
-      body: 'quarterly report',
-      flagged: true,
+    expect(buildImapSearchPlan('from:clara subject:Budget in:starred quarterly report')).toEqual({
+      baseCriteria: {
+        from: 'clara',
+        subject: 'Budget',
+        flagged: true,
+      },
+      textTerms: ['quarterly', 'report'],
+      inboxOnly: false,
     });
+
+    expect(buildImapSearchPlan('in:receipts has:attachment')).toBeNull();
   });
 });
 

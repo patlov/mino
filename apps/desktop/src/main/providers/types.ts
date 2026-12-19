@@ -70,7 +70,7 @@ export interface SyncState {
 }
 
 export type Change =
-  | { type: 'upsert'; message: RawMessage }
+  | { type: 'upsert'; message: RawMessage; isNewArrival?: boolean }
   | { type: 'delete'; remoteId: string; folderRemoteId?: string }
   | { type: 'flags'; remoteId: string; isRead: boolean; isStarred: boolean; flags: string[] }
   | { type: 'folder_resync'; folderRemoteId: string; messages: RawMessage[] };

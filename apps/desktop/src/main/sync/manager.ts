@@ -27,7 +27,12 @@ import {
   upsertMessagesBatch,
 } from '../db/queries.js';
 import type { MailProvider, Unsubscribe } from '../providers/types.js';
-import { hydrateThreadItems, searchLocalThreads } from '../search/index.js';
+import {
+  hydrateThreadItems,
+  parseSearchQuery,
+  resolveInFilters,
+  searchLocalThreads,
+} from '../search/index.js';
 
 export type ProviderFactory = (account: StoredAccount) => MailProvider | null;
 
@@ -188,7 +193,10 @@ export class SyncManager {
       } else {
         const { changes, state: nextState } = await provider.incrementalSync(account.syncState);
         const upsertRemoteIds = changes
-          .filter((c): c is Extract<typeof c, { type: 'upsert' }> => c.type === 'upsert')
+          .filter(
+            (c): c is Extract<typeof c, { type: 'upsert' }> =>
+              c.type === 'upsert' && c.isNewArrival !== false,
+          )
           .map((c) => c.message.remoteId);
 
         const existingRemoteIds = new Set<string>();
@@ -440,11 +448,14 @@ export class SyncManager {
   async searchRemote(
     query: string,
     accountId?: string | null,
-  ): Promise<{ results: ThreadListItem[]; fetchedRemote: number }> {
+  ): Promise<{ results: ThreadListItem[]; fetchedRemote: number; error?: string }> {
     const trimmed = query.trim();
     if (!trimmed) {
       return { results: [], fetchedRemote: 0 };
     }
+
+    const parsed = parseSearchQuery(trimmed);
+    const inResolved = resolveInFilters(this.db, parsed.inFilters);
 
     const accounts = accountId
       ? [getAccount(this.db, accountId)].filter((a): a is StoredAccount => a !== null)
@@ -452,6 +463,7 @@ export class SyncManager {
 
     let fetchedRemote = 0;
     const remoteMatchedThreadIds = new Set<number>();
+    const errors: string[] = [];
 
     for (const account of accounts) {
       const provider = this.getOrCreateProvider(account);
@@ -477,16 +489,56 @@ export class SyncManager {
             remoteMatchedThreadIds.add(row.threadId);
           }
         }
-      } catch {
-        // One account failing remote search should not hide local or other-account results.
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : String(err));
       }
     }
 
     const localResults = searchLocalThreads(this.db, trimmed, { accountId });
     const seenIds = new Set(localResults.map((t) => t.id));
-    const missingRemoteIds = Array.from(remoteMatchedThreadIds).filter((id) => !seenIds.has(id));
-    const extraRemoteItems =
-      missingRemoteIds.length > 0 ? hydrateThreadItems(this.db, missingRemoteIds) : [];
+    let extraRemoteItems: ThreadListItem[] = [];
+
+    // Only append remote hits not yet matched by local FTS5 when the query includes free-text terms
+    // (which may have matched un-downloaded full bodies on the server) AND they satisfy all structural filters.
+    if (parsed.terms.length > 0 && !inResolved.unknownBucket && remoteMatchedThreadIds.size > 0) {
+      const candidateIds = Array.from(remoteMatchedThreadIds).filter((id) => !seenIds.has(id));
+      if (candidateIds.length > 0) {
+        const clauses: string[] = [`t.id IN (${candidateIds.map(() => '?').join(', ')})`];
+        const params: unknown[] = [...candidateIds];
+        if (accountId) {
+          clauses.push('t.account_id = ?');
+          params.push(accountId);
+        }
+        if (inResolved.bucket) {
+          clauses.push('t.bucket = ?');
+          params.push(inResolved.bucket);
+        }
+        if (parsed.hasAttachment) {
+          clauses.push(
+            'EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.has_attachments = 1)',
+          );
+        }
+        if (inResolved.requireInbox) {
+          clauses.push(
+            'EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.in_inbox = 1)',
+          );
+        }
+        if (inResolved.requireStarred) {
+          clauses.push(
+            'EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.is_starred = 1)',
+          );
+        }
+        const filteredRows = this.db
+          .prepare(`SELECT t.id FROM threads t WHERE ${clauses.join(' AND ')}`)
+          .all(...params) as Array<{ id: number }>;
+        if (filteredRows.length > 0) {
+          extraRemoteItems = hydrateThreadItems(
+            this.db,
+            filteredRows.map((r) => r.id),
+          );
+        }
+      }
+    }
 
     const merged = [...localResults, ...extraRemoteItems].sort(
       (a, b) => b.lastDate - a.lastDate || b.id - a.id,
@@ -495,6 +547,7 @@ export class SyncManager {
     return {
       results: merged,
       fetchedRemote,
+      error: errors.length > 0 && fetchedRemote === 0 ? errors[0] : undefined,
     };
   }
 

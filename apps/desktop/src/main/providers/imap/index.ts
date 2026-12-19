@@ -9,7 +9,7 @@ import {
 import { type AddressObject, simpleParser } from 'mailparser';
 import nodemailer from 'nodemailer';
 import type { ConnectionTestResult, TlsMode } from '../../../shared/ipc.js';
-import { buildImapSearchCriteria } from '../../search/index.js';
+import { buildImapSearchPlan } from '../../search/index.js';
 import type {
   ApplyResult,
   Change,
@@ -1236,13 +1236,14 @@ export class ImapProvider implements MailProvider {
   async searchRemote(query: string, opts?: { limit?: number }): Promise<RawMessage[]> {
     const trimmed = query.trim();
     if (!trimmed) return [];
-    const criteria = buildImapSearchCriteria(trimmed);
+    const plan = buildImapSearchPlan(trimmed);
+    if (!plan) return [];
     const limit = Math.max(1, Math.min(100, opts?.limit ?? 50));
     const client = await this.getClient();
     const allFolders = await this.listFolders();
-    const searchFolders = allFolders.filter(
-      (f) => f.role === 'inbox' || f.role === 'archive' || f.role === 'sent',
-    );
+    const searchFolders = plan.inboxOnly
+      ? allFolders.filter((f) => f.role === 'inbox')
+      : allFolders.filter((f) => f.role === 'inbox' || f.role === 'archive' || f.role === 'sent');
     const foldersToSearch = searchFolders.length > 0 ? searchFolders : allFolders.slice(0, 1);
 
     const results: RawMessage[] = [];
@@ -1250,10 +1251,29 @@ export class ImapProvider implements MailProvider {
       if (results.length >= limit) break;
       const lock = await client.getMailboxLock(folder.remoteId);
       try {
-        const matched = await client.search(criteria, { uid: true });
-        const uids = Array.isArray(matched)
-          ? [...matched].sort((a, b) => b - a).slice(0, limit - results.length)
-          : [];
+        let matchedUids: number[] | null = null;
+        if (plan.textTerms.length === 0) {
+          const matched = await client.search(plan.baseCriteria, { uid: true });
+          matchedUids = Array.isArray(matched) ? [...matched] : [];
+        } else {
+          // Intersect per-term TEXT searches so multi-word queries match separate words anywhere in headers/body.
+          for (const term of plan.textTerms) {
+            const matched = await client.search(
+              { ...plan.baseCriteria, text: term },
+              { uid: true },
+            );
+            const current = Array.isArray(matched) ? matched : [];
+            if (matchedUids === null) {
+              matchedUids = [...current];
+            } else {
+              const currentSet = new Set(current);
+              matchedUids = matchedUids.filter((uid) => currentSet.has(uid));
+            }
+            if (matchedUids.length === 0) break;
+          }
+        }
+
+        const uids = (matchedUids ?? []).sort((a, b) => b - a).slice(0, limit - results.length);
         if (uids.length === 0) continue;
         await this.fetchMetadataInBatches(client, uids, folder, (batch) => {
           results.push(...batch);
