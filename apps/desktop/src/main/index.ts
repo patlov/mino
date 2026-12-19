@@ -259,6 +259,7 @@ app.whenReady().then(() => {
       const result = await dialog.showSaveDialog({ defaultPath: defaultFilename });
       return result.canceled ? null : (result.filePath ?? null);
     },
+    onThreadsChanged: (accountId) => broadcast(IPC_CHANNELS.threadsChanged, accountId),
   });
 
   installCspHeader();

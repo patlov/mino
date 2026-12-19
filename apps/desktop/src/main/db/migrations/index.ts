@@ -174,4 +174,11 @@ export const MIGRATIONS: readonly Migration[] = [
         ('other', 'Other automated', 6, 'inbox');
     `,
   },
+  {
+    version: 2,
+    name: '0002_thread_bucket_reasons',
+    sql: `
+      ALTER TABLE threads ADD COLUMN bucket_reasons_json TEXT NOT NULL DEFAULT '[]';
+    `,
+  },
 ];

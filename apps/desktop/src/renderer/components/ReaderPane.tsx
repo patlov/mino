@@ -1,4 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  BucketSource,
+  MessageDetail,
+  MoveSenderInput,
+  StackRow,
+  ThreadDetail,
+  ThreadListItem,
+} from '../../shared/ipc.js';
 import { buildReaderSrcDoc, sanitizeEmailHtml } from '../lib/sanitizeHtml.js';
 import { useMailStore } from '../store.js';
 
@@ -18,6 +26,32 @@ function formatFullDate(timestampMs: number): string {
     hour: 'numeric',
     minute: '2-digit',
   });
+}
+
+function formatShortDate(timestampMs: number): string {
+  if (!timestampMs) {
+    return '';
+  }
+  const date = new Date(timestampMs);
+  if (Number.isNaN(date.getTime())) {
+    return '';
+  }
+
+  const now = new Date();
+  const isToday =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+
+  if (isToday) {
+    return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  }
+
+  if (date.getFullYear() === now.getFullYear()) {
+    return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  }
+
+  return date.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 function formatBytes(bytes: number): string {
@@ -45,50 +79,70 @@ function formatRecipients(list: Array<{ name: string; address: string }>): strin
     .join(', ');
 }
 
-export function ReaderPane() {
-  const selectedMessageId = useMailStore((s) => s.selectedMessageId);
-  const messages = useMailStore((s) => s.messages);
-  const messageDetails = useMailStore((s) => s.messageDetails);
-  const loadingDetailId = useMailStore((s) => s.loadingDetailId);
-  const hoveredLinkUrl = useMailStore((s) => s.hoveredLinkUrl);
+function getBucketTitle(bucket: string, stacksMeta: StackRow[]): string {
+  if (bucket === 'personal') {
+    return 'Personal';
+  }
+  return stacksMeta.find((s) => s.key === bucket)?.title ?? bucket;
+}
 
-  const [viewModes, setViewModes] = useState<Record<number, 'html' | 'text'>>({});
-  const [allowedRemoteIds, setAllowedRemoteIds] = useState<Record<number, boolean>>({});
-  const [attachmentNoticeState, setAttachmentNoticeState] = useState<{
-    messageId: number;
-    text: string;
-  } | null>(null);
+function getBucketSourceLabel(source: BucketSource): string {
+  switch (source) {
+    case 'user':
+      return 'user (manual override)';
+    case 'header':
+      return 'header (mail headers)';
+    case 'rule':
+      return 'rule (heuristic)';
+    case 'llm':
+      return 'llm (model)';
+  }
+}
 
-  const selectedSummary = useMemo(
-    () => messages.find((m) => m.id === selectedMessageId) ?? null,
-    [messages, selectedMessageId],
-  );
-  const detail = selectedMessageId !== null ? (messageDetails[selectedMessageId] ?? null) : null;
-  const isLoading = selectedMessageId !== null && loadingDetailId === selectedMessageId && !detail;
+function extractDomain(email: string): string {
+  const normalized = email.trim().toLowerCase();
+  const atIdx = normalized.lastIndexOf('@');
+  if (atIdx < 0 || atIdx === normalized.length - 1) {
+    return '';
+  }
+  return normalized.slice(atIdx + 1);
+}
 
-  const viewMode: 'html' | 'text' =
-    selectedMessageId !== null ? (viewModes[selectedMessageId] ?? 'html') : 'html';
-  const attachmentNotice =
-    attachmentNoticeState && attachmentNoticeState.messageId === selectedMessageId
-      ? attachmentNoticeState.text
-      : null;
+interface MessageCardProps {
+  message: MessageDetail;
+  isExpanded: boolean;
+  canToggle: boolean;
+  fillAvailableHeight: boolean;
+  onToggleExpand: () => void;
+}
 
-  const allowRemoteImages =
-    selectedMessageId !== null ? Boolean(allowedRemoteIds[selectedMessageId]) : false;
+function ConversationMessageCard({
+  message,
+  isExpanded,
+  canToggle,
+  fillAvailableHeight,
+  onToggleExpand,
+}: MessageCardProps) {
+  const [viewMode, setViewMode] = useState<'html' | 'text'>('html');
+  const [allowRemoteImages, setAllowRemoteImages] = useState(false);
+  const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
 
-  const hasHtml = Boolean(detail?.bodyHtml?.trim());
-  const hasText = Boolean(detail?.bodyText?.trim());
+  const senderName = message.fromName.trim() || message.fromAddr || '(Unknown sender)';
+  const senderAddress = message.fromAddr || '';
+
+  const hasHtml = Boolean(message.bodyHtml?.trim());
+  const hasText = Boolean(message.bodyText?.trim());
   const showingHtml = hasHtml && (viewMode === 'html' || !hasText);
 
   const sanitized = useMemo(() => {
-    if (!detail?.bodyHtml || !showingHtml) {
+    if (!isExpanded || !message.bodyHtml || !showingHtml) {
       return null;
     }
-    return sanitizeEmailHtml(detail.bodyHtml, {
+    return sanitizeEmailHtml(message.bodyHtml, {
       allowRemoteImages,
-      cidMap: detail.cidMap ?? {},
+      cidMap: message.cidMap ?? {},
     });
-  }, [detail?.bodyHtml, detail?.cidMap, allowRemoteImages, showingHtml]);
+  }, [isExpanded, message.bodyHtml, message.cidMap, allowRemoteImages, showingHtml]);
 
   const srcDoc = useMemo(() => {
     if (!sanitized) {
@@ -98,50 +152,112 @@ export function ReaderPane() {
   }, [sanitized, allowRemoteImages]);
 
   async function handleOpenAttachment(attachmentId: number) {
-    if (selectedMessageId === null) return;
-    setAttachmentNoticeState(null);
+    setAttachmentNotice(null);
     const res = await window.mail.openAttachment(attachmentId);
     if (!res.ok) {
-      setAttachmentNoticeState({
-        messageId: selectedMessageId,
-        text: res.error ?? 'Could not open attachment.',
-      });
+      setAttachmentNotice(res.error ?? 'Could not open attachment.');
     }
   }
 
   async function handleSaveAttachment(attachmentId: number) {
-    if (selectedMessageId === null) return;
-    setAttachmentNoticeState(null);
+    setAttachmentNotice(null);
     const res = await window.mail.saveAttachment(attachmentId);
     if (!res.ok && res.error) {
-      setAttachmentNoticeState({ messageId: selectedMessageId, text: res.error });
+      setAttachmentNotice(res.error);
     } else if (res.ok && res.path) {
-      setAttachmentNoticeState({ messageId: selectedMessageId, text: `Saved to ${res.path}` });
+      setAttachmentNotice(`Saved to ${res.path}`);
     }
   }
 
-  if (selectedMessageId === null) {
+  if (!isExpanded) {
     return (
-      <section className="relative flex flex-1 min-w-0 flex-col items-center justify-center bg-white px-8 text-center dark:bg-neutral-950">
-        <p className="text-[14px] text-neutral-400 dark:text-neutral-500">
-          Select a message to read
-        </p>
-      </section>
+      <button
+        type="button"
+        onClick={onToggleExpand}
+        aria-expanded="false"
+        className="flex shrink-0 items-center gap-3 border-b border-neutral-200/80 bg-neutral-50/50 px-6 py-2.5 text-left transition-colors hover:bg-neutral-100/70 dark:border-neutral-800 dark:bg-neutral-900/35 dark:hover:bg-neutral-900/80"
+      >
+        <span className="max-w-[180px] shrink-0 truncate text-[13px] font-medium text-neutral-900 dark:text-neutral-100">
+          {senderName}
+        </span>
+        <span className="min-w-0 flex-1 truncate text-[12.5px] text-neutral-500 dark:text-neutral-400">
+          {message.snippet || '(No preview)'}
+        </span>
+        <span className="flex shrink-0 items-center gap-2 text-[11.5px] text-neutral-400 dark:text-neutral-500">
+          {message.hasAttachments && (
+            <svg
+              aria-hidden="true"
+              className="h-3.5 w-3.5 shrink-0"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M13.5 7.5 7.75 13.25a3.5 3.5 0 0 1-4.95-4.95l6.1-6.1a2.25 2.25 0 0 1 3.18 3.18l-6.1 6.1a1 1 0 0 1-1.41-1.41L10.1 4.5" />
+            </svg>
+          )}
+          <time>{formatShortDate(message.date)}</time>
+        </span>
+      </button>
     );
   }
 
-  const headerSource = detail ?? selectedSummary;
-  const senderName = headerSource?.fromName.trim() || headerSource?.fromAddr || '';
-  const senderAddress = headerSource?.fromAddr || '';
-
   return (
-    <section className="relative flex flex-1 min-w-0 flex-col bg-white dark:bg-neutral-950">
-      {headerSource && (
-        <div className="shrink-0 border-b border-neutral-200 px-6 py-4 dark:border-neutral-800">
-          <div className="flex items-start justify-between gap-4">
-            <h1 className="min-w-0 text-[17px] font-semibold leading-snug tracking-tight text-neutral-950 dark:text-neutral-50">
-              {headerSource.subject || '(No subject)'}
-            </h1>
+    <article
+      className={`flex flex-col border-b border-neutral-200 bg-white last:border-b-0 dark:border-neutral-800 dark:bg-neutral-950 ${
+        fillAvailableHeight ? 'min-h-[420px] flex-1' : 'shrink-0'
+      }`}
+    >
+      <div className="shrink-0 border-b border-neutral-100 px-6 py-3 dark:border-neutral-800/80">
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[13px]">
+              {canToggle ? (
+                <button
+                  type="button"
+                  onClick={onToggleExpand}
+                  aria-expanded="true"
+                  title="Collapse message"
+                  className="inline-flex items-center gap-1.5 text-left font-medium text-neutral-900 transition-colors hover:text-blue-600 dark:text-neutral-100 dark:hover:text-blue-400"
+                >
+                  <span>{senderName}</span>
+                </button>
+              ) : (
+                <span className="font-medium text-neutral-900 dark:text-neutral-100">
+                  {senderName}
+                </span>
+              )}
+              {message.fromName.trim() && senderAddress && (
+                <span className="text-[12.5px] text-neutral-500 dark:text-neutral-400">
+                  &lt;{senderAddress}&gt;
+                </span>
+              )}
+            </div>
+
+            {(message.to.length > 0 || message.cc.length > 0) && (
+              <div className="mt-1 space-y-0.5 text-[12px] text-neutral-500 dark:text-neutral-400">
+                {message.to.length > 0 && (
+                  <div className="truncate">
+                    <span className="text-neutral-400 dark:text-neutral-500">To: </span>
+                    <span>{formatRecipients(message.to)}</span>
+                  </div>
+                )}
+                {message.cc.length > 0 && (
+                  <div className="truncate">
+                    <span className="text-neutral-400 dark:text-neutral-500">Cc: </span>
+                    <span>{formatRecipients(message.cc)}</span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2.5">
+            <time className="text-[12px] text-neutral-400 dark:text-neutral-500">
+              {formatFullDate(message.date)}
+            </time>
 
             {hasHtml && hasText && (
               <fieldset
@@ -150,7 +266,7 @@ export function ReaderPane() {
               >
                 <button
                   type="button"
-                  onClick={() => setViewModes((prev) => ({ ...prev, [selectedMessageId]: 'html' }))}
+                  onClick={() => setViewMode('html')}
                   className={`rounded px-2 py-0.5 font-medium transition-colors ${
                     viewMode === 'html'
                       ? 'bg-white text-neutral-900 shadow-xs dark:bg-neutral-800 dark:text-neutral-100'
@@ -161,7 +277,7 @@ export function ReaderPane() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setViewModes((prev) => ({ ...prev, [selectedMessageId]: 'text' }))}
+                  onClick={() => setViewMode('text')}
                   className={`rounded px-2 py-0.5 font-medium transition-colors ${
                     viewMode === 'text'
                       ? 'bg-white text-neutral-900 shadow-xs dark:bg-neutral-800 dark:text-neutral-100'
@@ -172,42 +288,32 @@ export function ReaderPane() {
                 </button>
               </fieldset>
             )}
-          </div>
 
-          <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-[13px]">
-            <div className="min-w-0">
-              <span className="font-medium text-neutral-900 dark:text-neutral-100">
-                {senderName}
-              </span>
-              {headerSource.fromName.trim() && senderAddress && (
-                <span className="ml-1.5 text-neutral-500 dark:text-neutral-400">
-                  &lt;{senderAddress}&gt;
-                </span>
-              )}
-            </div>
-            <time className="shrink-0 text-[12px] text-neutral-400 dark:text-neutral-500">
-              {formatFullDate(headerSource.date)}
-            </time>
+            {canToggle && (
+              <button
+                type="button"
+                onClick={onToggleExpand}
+                title="Collapse message"
+                aria-label="Collapse message"
+                className="rounded p-1 text-neutral-400 transition-colors hover:bg-neutral-100 hover:text-neutral-700 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+              >
+                <svg
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="m4 10 4-4 4 4" />
+                </svg>
+              </button>
+            )}
           </div>
-
-          {detail && (detail.to.length > 0 || detail.cc.length > 0) && (
-            <div className="mt-1.5 space-y-0.5 text-[12px] text-neutral-500 dark:text-neutral-400">
-              {detail.to.length > 0 && (
-                <div className="truncate">
-                  <span className="text-neutral-400 dark:text-neutral-500">To: </span>
-                  <span>{formatRecipients(detail.to)}</span>
-                </div>
-              )}
-              {detail.cc.length > 0 && (
-                <div className="truncate">
-                  <span className="text-neutral-400 dark:text-neutral-500">Cc: </span>
-                  <span>{formatRecipients(detail.cc)}</span>
-                </div>
-              )}
-            </div>
-          )}
         </div>
-      )}
+      </div>
 
       {showingHtml && sanitized && !allowRemoteImages && sanitized.blockedRemoteImages > 0 && (
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-neutral-200 bg-neutral-50 px-6 py-2 text-[12.5px] text-neutral-600 dark:border-neutral-800 dark:bg-neutral-900/70 dark:text-neutral-300">
@@ -217,11 +323,7 @@ export function ReaderPane() {
           </span>
           <button
             type="button"
-            onClick={() => {
-              if (selectedMessageId !== null) {
-                setAllowedRemoteIds((prev) => ({ ...prev, [selectedMessageId]: true }));
-              }
-            }}
+            onClick={() => setAllowRemoteImages(true)}
             className="shrink-0 rounded-md border border-neutral-300 bg-white px-2.5 py-1 text-[12px] font-medium text-neutral-800 transition-colors hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100 dark:hover:bg-neutral-700"
           >
             Load images
@@ -243,38 +345,34 @@ export function ReaderPane() {
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-hidden">
-        {isLoading ? (
-          <div className="flex h-full items-center justify-center text-[13px] text-neutral-400 dark:text-neutral-500">
-            Loading message…
-          </div>
-        ) : !detail ? (
-          <div className="flex h-full items-center justify-center text-[13px] text-neutral-400 dark:text-neutral-500">
-            Message unavailable.
-          </div>
-        ) : showingHtml ? (
+      <div className={fillAvailableHeight ? 'flex min-h-0 flex-1 flex-col' : 'flex flex-col'}>
+        {showingHtml ? (
           <iframe
             sandbox="allow-popups"
             srcDoc={srcDoc}
-            className="h-full w-full border-0"
-            title="Email body"
+            className={
+              fillAvailableHeight
+                ? 'min-h-[320px] w-full flex-1 border-0'
+                : 'h-[420px] w-full border-0'
+            }
+            title={`Email body from ${senderName}`}
           />
         ) : (
-          <div className="h-full overflow-y-auto px-6 py-5">
+          <div className="px-6 py-5">
             <pre className="whitespace-pre-wrap break-words font-sans text-[14px] leading-relaxed text-neutral-800 dark:text-neutral-200">
-              {detail.bodyText || '(Empty message)'}
+              {message.bodyText || '(Empty message)'}
             </pre>
           </div>
         )}
       </div>
 
-      {detail && detail.attachments.length > 0 && (
+      {message.attachments.length > 0 && (
         <div className="shrink-0 border-t border-neutral-200 bg-neutral-50/80 px-6 py-3 dark:border-neutral-800 dark:bg-neutral-900/60">
           <div className="mb-2 flex items-center justify-between text-[11.5px] font-medium text-neutral-500 dark:text-neutral-400">
             <span>
-              {detail.attachments.length === 1
+              {message.attachments.length === 1
                 ? '1 attachment'
-                : `${detail.attachments.length} attachments`}
+                : `${message.attachments.length} attachments`}
             </span>
             {attachmentNotice && (
               <span className="truncate pl-4 font-normal text-neutral-600 dark:text-neutral-300">
@@ -283,7 +381,7 @@ export function ReaderPane() {
             )}
           </div>
           <div className="flex flex-wrap gap-2">
-            {detail.attachments.map((att) => (
+            {message.attachments.map((att) => (
               <div
                 key={att.id}
                 className="flex max-w-full items-center gap-2.5 rounded-lg border border-neutral-200 bg-white px-3 py-1.5 text-[12.5px] dark:border-neutral-700/80 dark:bg-neutral-900"
@@ -317,6 +415,397 @@ export function ReaderPane() {
           </div>
         </div>
       )}
+    </article>
+  );
+}
+interface ThreadViewProps {
+  summary: ThreadListItem | null;
+  detail: ThreadDetail | null;
+  isLoading: boolean;
+  stacksMeta: StackRow[];
+  onMoveSender: (input: MoveSenderInput) => Promise<void>;
+}
+
+function ThreadView({ summary, detail, isLoading, stacksMeta, onMoveSender }: ThreadViewProps) {
+  const [openPopover, setOpenPopover] = useState<'why' | 'move' | null>(null);
+  const [moveScope, setMoveScope] = useState<'address' | 'domain'>('address');
+  const [isMoving, setIsMoving] = useState(false);
+  const [expandedOverrides, setExpandedOverrides] = useState<Record<number, boolean>>({});
+
+  const controlsRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (openPopover === null) {
+      return;
+    }
+
+    const handlePointerDown = (event: MouseEvent) => {
+      if (controlsRef.current && !controlsRef.current.contains(event.target as Node)) {
+        setOpenPopover(null);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setOpenPopover(null);
+      }
+    };
+
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [openPopover]);
+
+  const subject = detail?.subject ?? summary?.subject ?? '';
+  const bucket = detail?.bucket ?? summary?.bucket ?? 'personal';
+  const bucketSource: BucketSource = detail?.bucketSource ?? summary?.bucketSource ?? 'rule';
+  const bucketReasons = detail?.bucketReasons ?? summary?.bucketReasons ?? [];
+  const bucketTitle = getBucketTitle(bucket, stacksMeta);
+
+  const messages = detail?.messages ?? [];
+  const accounts = useMailStore((s) => s.accounts);
+  const selfAddresses = useMemo(
+    () => new Set(accounts.map((a) => a.email.trim().toLowerCase())),
+    [accounts],
+  );
+  // Match classifier's primary sender: first message not sent by the user's own account.
+  const primaryMsg =
+    messages.find((m) => {
+      const addr = m.fromAddr.trim().toLowerCase();
+      return addr.length > 0 && !selfAddresses.has(addr);
+    }) ??
+    messages[0] ??
+    null;
+  const primarySenderAddr = (primaryMsg?.fromAddr || summary?.fromAddr || '').trim().toLowerCase();
+  const primarySenderDomain = extractDomain(primarySenderAddr);
+
+  const reasonEntries = useMemo(() => {
+    const counts = new Map<string, number>();
+    return bucketReasons.map((reason) => {
+      const count = (counts.get(reason) ?? 0) + 1;
+      counts.set(reason, count);
+      return { id: `${reason}::${count}`, text: reason };
+    });
+  }, [bucketReasons]);
+
+  const bucketOptions = useMemo(() => {
+    const sortedStacks = [...stacksMeta].sort((a, b) => a.sortOrder - b.sortOrder);
+    return [
+      { key: 'personal', title: 'Personal' },
+      ...sortedStacks.map((s) => ({ key: s.key, title: s.title })),
+    ];
+  }, [stacksMeta]);
+
+  const expandedStates = messages.map((msg, index) => {
+    const override = expandedOverrides[msg.id];
+    if (override !== undefined) {
+      return override;
+    }
+    return index === messages.length - 1;
+  });
+
+  const expandedCount = expandedStates.filter(Boolean).length;
+
+  async function handleSelectBucket(targetBucket: string) {
+    if (!primarySenderAddr || isMoving) {
+      return;
+    }
+    const effectiveScope = moveScope === 'domain' && primarySenderDomain ? 'domain' : 'address';
+    const matchValue = effectiveScope === 'domain' ? primarySenderDomain : primarySenderAddr;
+
+    setIsMoving(true);
+    try {
+      await onMoveSender({
+        matchKind: effectiveScope,
+        matchValue,
+        bucket: targetBucket,
+      });
+      setOpenPopover(null);
+    } finally {
+      setIsMoving(false);
+    }
+  }
+
+  return (
+    <>
+      <header className="shrink-0 border-b border-neutral-200 px-6 py-4 dark:border-neutral-800">
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            <h1 className="text-[17px] font-semibold leading-snug tracking-tight text-neutral-950 dark:text-neutral-50">
+              {subject || '(No subject)'}
+            </h1>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+              <span
+                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11.5px] font-medium ${
+                  bucket === 'personal'
+                    ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                    : 'bg-neutral-100 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300'
+                }`}
+              >
+                {bucketTitle}
+              </span>
+              {messages.length > 1 && (
+                <span className="text-[12px] text-neutral-400 dark:text-neutral-500">
+                  {messages.length} messages
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div ref={controlsRef} className="relative flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setOpenPopover((prev) => (prev === 'why' ? null : 'why'))}
+              aria-expanded={openPopover === 'why'}
+              aria-haspopup="dialog"
+              title="Why is this here?"
+              className={`inline-flex h-7 w-7 items-center justify-center rounded-md border text-[12px] font-semibold transition-colors ${
+                openPopover === 'why'
+                  ? 'border-neutral-400 bg-neutral-100 text-neutral-900 dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100'
+                  : 'border-neutral-200 bg-white text-neutral-500 hover:bg-neutral-100 hover:text-neutral-800 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200'
+              }`}
+            >
+              ?
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setOpenPopover((prev) => (prev === 'move' ? null : 'move'))}
+              disabled={!primarySenderAddr}
+              aria-expanded={openPopover === 'move'}
+              aria-haspopup="dialog"
+              className={`inline-flex h-7 items-center gap-1 rounded-md border px-2.5 text-[12px] font-medium transition-colors disabled:cursor-default disabled:opacity-50 ${
+                openPopover === 'move'
+                  ? 'border-neutral-400 bg-neutral-100 text-neutral-900 dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100'
+                  : 'border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800'
+              }`}
+            >
+              <span>Move to…</span>
+              <svg
+                aria-hidden="true"
+                className="h-3 w-3 text-neutral-400"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="m4 6 4 4 4-4" />
+              </svg>
+            </button>
+
+            {openPopover === 'why' && (
+              <div
+                role="dialog"
+                aria-label="Why is this thread here?"
+                className="absolute top-9 right-0 z-30 w-80 rounded-lg border border-neutral-200 bg-white p-3.5 text-left shadow-lg dark:border-neutral-700 dark:bg-neutral-900"
+              >
+                <div className="text-[12px] font-semibold text-neutral-900 dark:text-neutral-100">
+                  Why is this here?
+                </div>
+
+                <dl className="mt-2.5 space-y-1.5 text-[12px]">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="text-neutral-400 dark:text-neutral-500">Bucket</dt>
+                    <dd className="font-mono text-[11.5px] text-neutral-800 dark:text-neutral-200">
+                      {bucketTitle} ({bucket})
+                    </dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="text-neutral-400 dark:text-neutral-500">Decision source</dt>
+                    <dd className="font-mono text-[11.5px] text-neutral-800 dark:text-neutral-200">
+                      {getBucketSourceLabel(bucketSource)}
+                    </dd>
+                  </div>
+                </dl>
+
+                <div className="mt-3 border-t border-neutral-100 pt-2.5 dark:border-neutral-800">
+                  <div className="text-[11px] font-medium uppercase tracking-wide text-neutral-400 dark:text-neutral-500">
+                    Reasons
+                  </div>
+                  {reasonEntries.length > 0 ? (
+                    <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[12px] leading-snug text-neutral-700 dark:text-neutral-300">
+                      {reasonEntries.map((entry) => (
+                        <li key={entry.id}>{entry.text}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mt-1 text-[12px] text-neutral-400 dark:text-neutral-500">
+                      No detailed reasons recorded.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {openPopover === 'move' && (
+              <div
+                role="dialog"
+                aria-label="Move sender to bucket"
+                className="absolute top-9 right-0 z-30 w-80 rounded-lg border border-neutral-200 bg-white p-3 text-left shadow-lg dark:border-neutral-700 dark:bg-neutral-900"
+              >
+                <div className="text-[12px] font-semibold text-neutral-900 dark:text-neutral-100">
+                  Always move mail from
+                </div>
+
+                <fieldset
+                  aria-label="Override scope"
+                  className="mt-2 grid grid-cols-2 gap-1 rounded-md border border-neutral-200 bg-neutral-100/80 p-0.5 text-[11.5px] dark:border-neutral-700 dark:bg-neutral-950"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setMoveScope('address')}
+                    className={`min-w-0 rounded px-2 py-1 text-left transition-colors ${
+                      moveScope === 'address'
+                        ? 'bg-white text-neutral-900 shadow-2xs dark:bg-neutral-800 dark:text-neutral-100'
+                        : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200'
+                    }`}
+                    title={primarySenderAddr}
+                  >
+                    <div className="font-medium">This sender</div>
+                    <div className="truncate font-mono text-[10.5px] opacity-75">
+                      {primarySenderAddr}
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!primarySenderDomain}
+                    onClick={() => setMoveScope('domain')}
+                    className={`min-w-0 rounded px-2 py-1 text-left transition-colors disabled:opacity-40 ${
+                      moveScope === 'domain'
+                        ? 'bg-white text-neutral-900 shadow-2xs dark:bg-neutral-800 dark:text-neutral-100'
+                        : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200'
+                    }`}
+                    title={primarySenderDomain ? `@${primarySenderDomain}` : undefined}
+                  >
+                    <div className="font-medium">Whole domain</div>
+                    <div className="truncate font-mono text-[10.5px] opacity-75">
+                      {primarySenderDomain ? `@${primarySenderDomain}` : 'Unavailable'}
+                    </div>
+                  </button>
+                </fieldset>
+
+                <div className="mt-2.5 space-y-0.5 border-t border-neutral-100 pt-2 dark:border-neutral-800">
+                  {bucketOptions.map((option) => {
+                    const isCurrent = option.key === bucket;
+                    return (
+                      <button
+                        key={option.key}
+                        type="button"
+                        disabled={isMoving}
+                        onClick={() => void handleSelectBucket(option.key)}
+                        className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-[12.5px] transition-colors disabled:opacity-60 ${
+                          isCurrent
+                            ? 'bg-blue-50 font-medium text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                            : 'text-neutral-800 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800'
+                        }`}
+                      >
+                        <span>{option.title}</span>
+                        {isCurrent && (
+                          <span className="text-[11px] text-blue-600 dark:text-blue-400">
+                            Current
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        {isLoading ? (
+          <div className="flex flex-1 items-center justify-center text-[13px] text-neutral-400 dark:text-neutral-500">
+            Loading conversation…
+          </div>
+        ) : !detail || messages.length === 0 ? (
+          <div className="flex flex-1 items-center justify-center text-[13px] text-neutral-400 dark:text-neutral-500">
+            Conversation unavailable.
+          </div>
+        ) : (
+          messages.map((msg, index) => {
+            const isExpanded = expandedStates[index];
+            const fillAvailableHeight = isExpanded && expandedCount === 1;
+            return (
+              <ConversationMessageCard
+                key={msg.id}
+                message={msg}
+                isExpanded={isExpanded}
+                canToggle={messages.length > 1}
+                fillAvailableHeight={fillAvailableHeight}
+                onToggleExpand={() =>
+                  setExpandedOverrides((prev) => ({
+                    ...prev,
+                    [msg.id]: !isExpanded,
+                  }))
+                }
+              />
+            );
+          })
+        )}
+      </div>
+    </>
+  );
+}
+
+export function ReaderPane() {
+  const selectedThreadId = useMailStore((s) => s.selectedThreadId);
+  const personalThreads = useMailStore((s) => s.personalThreads);
+  const stackGroups = useMailStore((s) => s.stackGroups);
+  const stacksMeta = useMailStore((s) => s.stacksMeta);
+  const threadDetails = useMailStore((s) => s.threadDetails);
+  const loadingThreadId = useMailStore((s) => s.loadingThreadId);
+  const hoveredLinkUrl = useMailStore((s) => s.hoveredLinkUrl);
+  const moveSenderToBucket = useMailStore((s) => s.moveSenderToBucket);
+
+  const selectedSummary = useMemo<ThreadListItem | null>(() => {
+    if (selectedThreadId === null) {
+      return null;
+    }
+    const personal = personalThreads.find((t) => t.id === selectedThreadId);
+    if (personal) {
+      return personal;
+    }
+    for (const group of stackGroups) {
+      const found = group.threads.find((t) => t.id === selectedThreadId);
+      if (found) {
+        return found;
+      }
+    }
+    return null;
+  }, [personalThreads, stackGroups, selectedThreadId]);
+
+  const detail = selectedThreadId !== null ? (threadDetails[selectedThreadId] ?? null) : null;
+  const isLoading = selectedThreadId !== null && loadingThreadId === selectedThreadId && !detail;
+
+  if (selectedThreadId === null) {
+    return (
+      <section className="relative flex min-w-0 flex-1 flex-col items-center justify-center bg-white px-8 text-center dark:bg-neutral-950">
+        <p className="text-[14px] text-neutral-400 dark:text-neutral-500">
+          Select a conversation to read
+        </p>
+      </section>
+    );
+  }
+
+  return (
+    <section className="relative flex min-w-0 flex-1 flex-col bg-white dark:bg-neutral-950">
+      <ThreadView
+        key={selectedThreadId}
+        summary={selectedSummary}
+        detail={detail}
+        isLoading={isLoading}
+        stacksMeta={stacksMeta}
+        onMoveSender={moveSenderToBucket}
+      />
 
       {hoveredLinkUrl && (
         <div

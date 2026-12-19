@@ -10,6 +10,10 @@ export const IPC_CHANNELS = {
   triggerSync: 'mail:trigger-sync',
   getSyncStatus: 'mail:get-sync-status',
   listInboxMessages: 'mail:list-inbox-messages',
+  listInboxThreads: 'mail:list-inbox-threads',
+  getThreadDetail: 'mail:get-thread-detail',
+  moveSenderToBucket: 'mail:move-sender-to-bucket',
+  rerunClassifier: 'mail:rerun-classifier',
   getMessageDetail: 'mail:get-message-detail',
   openAttachment: 'mail:open-attachment',
   saveAttachment: 'mail:save-attachment',
@@ -116,6 +120,66 @@ export interface MessageDetail extends MessageListItem {
   cidMap: Record<string, string>;
 }
 
+export type BucketSource = 'rule' | 'header' | 'llm' | 'user';
+
+export interface ThreadParticipant {
+  name: string;
+  address: string;
+}
+
+export interface ThreadListItem {
+  id: number;
+  accountId: string;
+  subject: string;
+  snippet: string;
+  lastDate: number;
+  unreadCount: number;
+  messageCount: number;
+  isStarred: boolean;
+  hasAttachments: boolean;
+  fromAddr: string;
+  fromName: string;
+  participants: ThreadParticipant[];
+  bucket: string;
+  bucketSource: BucketSource;
+  bucketReasons: string[];
+  latestMessageId: number;
+}
+
+export interface StackGroupItem {
+  key: string;
+  title: string;
+  icon: string;
+  sortOrder: number;
+  unreadCount: number;
+  threadCount: number;
+  lastDate: number;
+  latestSender: string;
+  latestSubject: string;
+  threads: ThreadListItem[];
+}
+
+export interface StackedInboxData {
+  personal: ThreadListItem[];
+  stacks: StackGroupItem[];
+}
+
+export interface ThreadDetail {
+  id: number;
+  accountId: string;
+  subject: string;
+  bucket: string;
+  bucketSource: BucketSource;
+  bucketReasons: string[];
+  messages: MessageDetail[];
+}
+
+export interface MoveSenderInput {
+  matchKind: 'address' | 'domain';
+  matchValue: string;
+  bucket: string;
+}
+
 export interface MailApi {
   getHealth(): Promise<HealthResponse>;
   listStacks(): Promise<StackRow[]>;
@@ -128,6 +192,10 @@ export interface MailApi {
   triggerSync(accountId?: string): Promise<void>;
   getSyncStatus(): Promise<SyncStatus[]>;
   listInboxMessages(accountId?: string | null): Promise<MessageListItem[]>;
+  listInboxThreads(accountId?: string | null): Promise<StackedInboxData>;
+  getThreadDetail(threadId: number): Promise<ThreadDetail | null>;
+  moveSenderToBucket(input: MoveSenderInput): Promise<{ updatedThreads: number }>;
+  rerunClassifier(): Promise<{ updatedThreads: number }>;
   getMessageDetail(messageId: number): Promise<MessageDetail | null>;
   openAttachment(attachmentId: number): Promise<{ ok: boolean; error?: string }>;
   saveAttachment(attachmentId: number): Promise<{ ok: boolean; path?: string; error?: string }>;

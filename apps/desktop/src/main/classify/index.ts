@@ -1,0 +1,470 @@
+export interface ClassifierMessage {
+  fromAddr: string;
+  fromName: string;
+  subject: string;
+  snippet: string;
+  bodyText?: string | null;
+  isSent: boolean;
+  headers: Record<string, string | string[]>;
+  gmailCategories?: string[];
+}
+
+export interface ClassifierThread {
+  accountEmail: string;
+  userAddresses?: string[];
+  subject: string;
+  messages: ClassifierMessage[];
+}
+
+export type SenderStatsMap = Record<string, { userRepliedCount: number; receivedCount: number }>;
+
+export interface StackOverrideEntry {
+  matchKind: 'address' | 'domain';
+  matchValue: string;
+  bucket: string;
+}
+
+export interface ClassificationResult {
+  bucket: string;
+  source: 'rule' | 'header' | 'llm' | 'user';
+  reasons: string[];
+  weakSingleSoftSignal: boolean;
+}
+
+const PRECEDENCE_BULK_RE = /\b(?:bulk|list|junk)\b/i;
+const AUTO_SUBMITTED_NO_RE = /^no$/i;
+
+const HARD_LOCAL_PART_RE = /^(?:no-?reply|notifications?|mailer-daemon|bounce)(?:[._+-].*)?$/i;
+const SOFT_LOCAL_PART_RE = /^(?:info|hello|team|support|news)(?:[._+-].*)?$/i;
+
+const ESP_PATTERNS: ReadonlyArray<{ name: string; pattern: RegExp; isMarketingEsp: boolean }> = [
+  { name: 'SendGrid', pattern: /sendgrid/i, isMarketingEsp: false },
+  { name: 'Mailchimp', pattern: /mailchimp|mcsv\.net|mandrill/i, isMarketingEsp: true },
+  { name: 'Mailgun', pattern: /mailgun/i, isMarketingEsp: false },
+  { name: 'Amazon SES', pattern: /amazonses/i, isMarketingEsp: false },
+  { name: 'Postmark', pattern: /postmarkapp|mtasv\.net/i, isMarketingEsp: false },
+  { name: 'Customer.io', pattern: /customer\.io|customeriomail/i, isMarketingEsp: false },
+  { name: 'HubSpot', pattern: /hubspot|hs-email/i, isMarketingEsp: true },
+  { name: 'Salesforce MC', pattern: /exacttarget|salesforce|sfmc/i, isMarketingEsp: true },
+  { name: 'Klaviyo', pattern: /klaviyo|klaviyomail/i, isMarketingEsp: true },
+  { name: 'Braze', pattern: /braze|appboy/i, isMarketingEsp: true },
+];
+
+const GMAIL_CATEGORY_TO_BUCKET: Record<string, string> = {
+  CATEGORY_PROMOTIONS: 'marketing',
+  CATEGORY_SOCIAL: 'social',
+  CATEGORY_UPDATES: 'notifications',
+  CATEGORY_FORUMS: 'newsletters',
+};
+
+const RECEIPT_RE =
+  /\b(?:your\s+order|order\s*(?:#|number|no\.?|confirm\w*|summary|receipt|shipped|delivered|status)|invoice|receipt|rechnung|bestellung|buchung|shipped|versand|booking|your\s+payment|payment\s+(?:received|confirm\w*|receipt|processed|succeeded|failed)|zahlungsbestätigung)\b|\b(?:order|invoice|confirmation)\s*#/i;
+
+const PRODUCT_NOTIFICATION_DOMAINS: readonly string[] = [
+  'github.com',
+  'linear.app',
+  'slack.com',
+  'atlassian.net',
+  'jira.com',
+  'notion.so',
+  'vercel.com',
+  'sentry.io',
+  'figma.com',
+  'apple.com',
+  'stripe.com',
+  'gitlab.com',
+  'cloudflare.com',
+  'aws.amazon.com',
+];
+
+const NOTIFICATION_CONTENT_RE =
+  /\b(?:verification code|security code|2fa|one-time(?:\s+(?:code|password|passcode|pin))?|otp|login alert|new sign-?in|password reset|reset your password|confirm your email)\b/i;
+
+const SOCIAL_DOMAINS: readonly string[] = [
+  'linkedin.com',
+  'x.com',
+  'twitter.com',
+  'facebookmail.com',
+  'instagram.com',
+  'redditmail.com',
+  'discord.com',
+  'meetup.com',
+  'bsky.app',
+  'threads.net',
+  'quora.com',
+];
+
+const NEWSLETTER_DOMAINS: readonly string[] = [
+  'substack.com',
+  'beehiiv.com',
+  'buttondown.email',
+  'ghost.io',
+  'convertkit.com',
+  'revue.email',
+  'medium.com',
+];
+
+const NEWSLETTER_CONTENT_RE = /\b(?:digest|newsletter|weekly roundup)\b/i;
+
+const MARKETING_CONTENT_RE =
+  /(?:\d+\s*)?%\s*off\b|\b(?:sale|discount|limited time|promo(?:tion|tional)?|offer|black friday|cyber monday|coupon|save\s+\$?\d+|new arrival|product launch|webinar|free trial)\b/i;
+
+function normalizeAddress(email: string): string {
+  const trimmed = email.trim();
+  if (!trimmed) {
+    return '';
+  }
+  const angleMatch = trimmed.match(/<([^<>]+)>/);
+  return (angleMatch ? angleMatch[1] : trimmed).trim().toLowerCase();
+}
+
+export function extractDomain(email: string): string {
+  const normalized = normalizeAddress(email);
+  const atIndex = normalized.lastIndexOf('@');
+  if (atIndex === -1) {
+    return '';
+  }
+  return normalized.slice(atIndex + 1).trim();
+}
+
+function extractLocalPart(email: string): string {
+  const normalized = normalizeAddress(email);
+  const atIndex = normalized.lastIndexOf('@');
+  if (atIndex === -1) {
+    return '';
+  }
+  return normalized.slice(0, atIndex).trim();
+}
+
+function matchesDomain(domain: string, target: string): boolean {
+  return domain === target || domain.endsWith(`.${target}`);
+}
+
+function isGoogleNotificationSender(addr: string, domain: string): boolean {
+  if (!matchesDomain(domain, 'google.com')) {
+    return false;
+  }
+  const local = extractLocalPart(addr);
+  return (
+    /(?:accounts|calendar|security|no-?reply)/i.test(local) ||
+    /(?:accounts|calendar|security)\./i.test(domain)
+  );
+}
+
+function buildNormalizedHeaders(headers: Record<string, string | string[]>): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  for (const [rawKey, rawVal] of Object.entries(headers)) {
+    const key = rawKey.toLowerCase();
+    const values = Array.isArray(rawVal) ? rawVal : [rawVal];
+    const cleaned = values.map((v) => String(v).trim()).filter((v) => v.length > 0);
+    if (cleaned.length === 0) {
+      continue;
+    }
+    const existing = map.get(key);
+    if (existing) {
+      existing.push(...cleaned);
+    } else {
+      map.set(key, cleaned);
+    }
+  }
+  return map;
+}
+
+function extractGmailCategories(msg: ClassifierMessage, headers: Map<string, string[]>): string[] {
+  const found = new Set<string>();
+  const addTokens = (raw: string): void => {
+    for (const token of raw.split(/[\s,]+/)) {
+      const upper = token.trim().toUpperCase();
+      if (upper in GMAIL_CATEGORY_TO_BUCKET) {
+        found.add(upper);
+      }
+    }
+  };
+  if (msg.gmailCategories) {
+    for (const cat of msg.gmailCategories) {
+      addTokens(cat);
+    }
+  }
+  const headerVals = headers.get('x-gmail-categories');
+  if (headerVals) {
+    for (const val of headerVals) {
+      addTokens(val);
+    }
+  }
+  return [...found];
+}
+
+export function classify(
+  thread: ClassifierThread,
+  senderStats: SenderStatsMap,
+  overrides: readonly StackOverrideEntry[],
+): ClassificationResult {
+  const userAddressSet = new Set<string>();
+  const addUserAddr = (addr: string): void => {
+    const normalized = normalizeAddress(addr);
+    if (normalized) {
+      userAddressSet.add(normalized);
+    }
+  };
+  addUserAddr(thread.accountEmail);
+  if (thread.userAddresses) {
+    for (const addr of thread.userAddresses) {
+      addUserAddr(addr);
+    }
+  }
+
+  const primaryMsg =
+    thread.messages.find(
+      (msg) => !msg.isSent && !userAddressSet.has(normalizeAddress(msg.fromAddr)),
+    ) ?? thread.messages[0];
+  const primaryAddr = primaryMsg ? normalizeAddress(primaryMsg.fromAddr) : '';
+  const primaryDomain = extractDomain(primaryAddr);
+
+  // Step 1: User override (exact address takes precedence over domain).
+  if (primaryAddr) {
+    const addressOverride = overrides.find(
+      (ov) => ov.matchKind === 'address' && ov.matchValue.trim().toLowerCase() === primaryAddr,
+    );
+    if (addressOverride) {
+      return {
+        bucket: addressOverride.bucket,
+        source: 'user',
+        reasons: [`User override for address ${primaryAddr}`],
+        weakSingleSoftSignal: false,
+      };
+    }
+  }
+  if (primaryDomain) {
+    const domainOverride = overrides.find(
+      (ov) =>
+        ov.matchKind === 'domain' &&
+        ov.matchValue.trim().toLowerCase().replace(/^@/, '') === primaryDomain,
+    );
+    if (domainOverride) {
+      return {
+        bucket: domainOverride.bucket,
+        source: 'user',
+        reasons: [`User override for domain ${primaryDomain}`],
+        weakSingleSoftSignal: false,
+      };
+    }
+  }
+
+  // Step 2: Sent by me / thread I took part in.
+  const userParticipated = thread.messages.some(
+    (msg) => msg.isSent || userAddressSet.has(normalizeAddress(msg.fromAddr)),
+  );
+  if (userParticipated) {
+    return {
+      bucket: 'personal',
+      source: 'rule',
+      reasons: ['User participated in thread'],
+      weakSingleSoftSignal: false,
+    };
+  }
+
+  // Step 3: Known human (previously replied to primary sender).
+  if (primaryAddr && (senderStats[primaryAddr]?.userRepliedCount ?? 0) > 0) {
+    return {
+      bucket: 'personal',
+      source: 'rule',
+      reasons: ['Previously replied to sender'],
+      weakSingleSoftSignal: false,
+    };
+  }
+
+  // Step 4: Automation signals.
+  const hardSignals = new Map<string, string>();
+  const softSignals = new Map<string, string>();
+  let hasHeaderSignal = false;
+  let hasListUnsubscribe = false;
+  let hasListId = false;
+  const detectedEsps = new Set<string>();
+  const gmailCategories = new Set<string>();
+
+  for (const msg of thread.messages) {
+    const headers = buildNormalizedHeaders(msg.headers);
+
+    if (headers.has('list-unsubscribe')) {
+      hasListUnsubscribe = true;
+      hasHeaderSignal = true;
+      hardSignals.set('header:list-unsubscribe', 'List-Unsubscribe header present');
+    }
+
+    if (headers.has('list-id')) {
+      hasListId = true;
+      hasHeaderSignal = true;
+      hardSignals.set('header:list-id', 'List-Id header present');
+    }
+
+    const precedenceVals = headers.get('precedence');
+    if (precedenceVals?.some((v) => PRECEDENCE_BULK_RE.test(v))) {
+      hasHeaderSignal = true;
+      hardSignals.set('header:precedence', 'Precedence header indicates bulk/list mail');
+    }
+
+    const autoSubmittedVals = headers.get('auto-submitted');
+    if (autoSubmittedVals?.some((v) => !AUTO_SUBMITTED_NO_RE.test(v))) {
+      hasHeaderSignal = true;
+      hardSignals.set('header:auto-submitted', 'Auto-Submitted header present');
+    }
+
+    const localPart = extractLocalPart(msg.fromAddr);
+    if (localPart) {
+      if (HARD_LOCAL_PART_RE.test(localPart)) {
+        hardSignals.set(`local:${localPart}`, `Automated sender address (${localPart}@)`);
+      } else if (SOFT_LOCAL_PART_RE.test(localPart)) {
+        softSignals.set(`local:${localPart}`, `Role sender address (${localPart}@)`);
+      }
+    }
+
+    const espHeaderText = [
+      ...(headers.get('received') ?? []),
+      ...(headers.get('x-mailer') ?? []),
+      ...(headers.get('return-path') ?? []),
+    ].join('\n');
+    if (espHeaderText) {
+      for (const esp of ESP_PATTERNS) {
+        if (esp.pattern.test(espHeaderText)) {
+          hasHeaderSignal = true;
+          detectedEsps.add(esp.name);
+          softSignals.set(`esp:${esp.name}`, `ESP fingerprint: ${esp.name}`);
+        }
+      }
+    }
+
+    for (const cat of extractGmailCategories(msg, headers)) {
+      hasHeaderSignal = true;
+      gmailCategories.add(cat);
+      hardSignals.set(`gmail:${cat}`, `Gmail category: ${cat}`);
+    }
+  }
+
+  // Step 6: No signals at all -> plain mail from unknown sender defaults to personal.
+  if (hardSignals.size === 0 && softSignals.size === 0) {
+    return {
+      bucket: 'personal',
+      source: 'rule',
+      reasons: ['No automation signals detected'],
+      weakSingleSoftSignal: false,
+    };
+  }
+
+  // Step 5: Pick stack for automated mail.
+  const source: 'header' | 'rule' = hasHeaderSignal ? 'header' : 'rule';
+  const reasons: string[] = [...hardSignals.values(), ...softSignals.values()];
+
+  const subjectAndSnippet = [
+    thread.subject,
+    ...thread.messages.flatMap((m) => [m.subject, m.snippet]),
+  ].join('\n');
+
+  const fullText = [subjectAndSnippet, ...thread.messages.map((m) => m.bodyText ?? '')].join('\n');
+
+  const senderAndSubject = [
+    thread.subject,
+    ...thread.messages.flatMap((m) => [m.subject, m.fromName, m.fromAddr]),
+  ].join('\n');
+
+  const senderEntries = thread.messages
+    .map((m) => {
+      const addr = normalizeAddress(m.fromAddr);
+      return { addr, domain: extractDomain(addr) };
+    })
+    .filter((entry) => entry.domain.length > 0);
+
+  let bucket = 'other';
+
+  // 5.1 Receipts
+  if (RECEIPT_RE.test(fullText)) {
+    bucket = 'receipts';
+    reasons.push('Matched receipt/order keywords');
+  }
+
+  // 5.2 Notifications (known product domains or 2FA / security patterns)
+  if (bucket === 'other') {
+    const matchedProductDomain = senderEntries.find(
+      (entry) =>
+        PRODUCT_NOTIFICATION_DOMAINS.some((d) => matchesDomain(entry.domain, d)) ||
+        isGoogleNotificationSender(entry.addr, entry.domain),
+    );
+    if (matchedProductDomain) {
+      bucket = 'notifications';
+      reasons.push(`Product notification domain (${matchedProductDomain.domain})`);
+    } else if (NOTIFICATION_CONTENT_RE.test(subjectAndSnippet)) {
+      bucket = 'notifications';
+      reasons.push('Matched verification/security alert pattern');
+    }
+  }
+
+  // 5.3 Social (checked before list-id newsletter fallback so social mail with List-Id stays social)
+  if (bucket === 'other') {
+    const matchedSocial = senderEntries.find((entry) =>
+      SOCIAL_DOMAINS.some((d) => matchesDomain(entry.domain, d)),
+    );
+    if (matchedSocial) {
+      bucket = 'social';
+      reasons.push(`Social platform domain (${matchedSocial.domain})`);
+    }
+  }
+
+  // 5.4 Newsletters (platform domains, digest/newsletter keywords, or List-Id header)
+  if (bucket === 'other') {
+    const matchedNewsletterDomain = senderEntries.find((entry) =>
+      NEWSLETTER_DOMAINS.some((d) => matchesDomain(entry.domain, d)),
+    );
+    if (matchedNewsletterDomain) {
+      bucket = 'newsletters';
+      reasons.push(`Newsletter platform domain (${matchedNewsletterDomain.domain})`);
+    } else if (NEWSLETTER_CONTENT_RE.test(senderAndSubject)) {
+      bucket = 'newsletters';
+      reasons.push('Matched newsletter/digest keywords');
+    } else if (hasListId) {
+      bucket = 'newsletters';
+      reasons.push('List-Id header indicates mailing list or newsletter');
+    }
+  }
+
+  // 5.5 Gmail categories map
+  if (bucket === 'other' && gmailCategories.size > 0) {
+    const priorityOrder = [
+      'CATEGORY_SOCIAL',
+      'CATEGORY_FORUMS',
+      'CATEGORY_UPDATES',
+      'CATEGORY_PROMOTIONS',
+    ];
+    for (const cat of priorityOrder) {
+      if (gmailCategories.has(cat)) {
+        bucket = GMAIL_CATEGORY_TO_BUCKET[cat];
+        reasons.push(`Mapped ${cat} to ${bucket}`);
+        break;
+      }
+    }
+  }
+
+  // 5.6 Marketing
+  if (bucket === 'other') {
+    if (MARKETING_CONTENT_RE.test(subjectAndSnippet)) {
+      bucket = 'marketing';
+      reasons.push('Matched promotional/marketing keywords');
+    } else if (hasListUnsubscribe) {
+      const marketingEsp = ESP_PATTERNS.find(
+        (esp) => esp.isMarketingEsp && detectedEsps.has(esp.name),
+      );
+      if (marketingEsp) {
+        bucket = 'marketing';
+        reasons.push(`Marketing ESP (${marketingEsp.name}) with List-Unsubscribe`);
+      }
+    }
+  }
+
+  const weakSingleSoftSignal =
+    bucket === 'other' && hardSignals.size === 0 && softSignals.size === 1;
+
+  return {
+    bucket,
+    source,
+    reasons,
+    weakSingleSoftSignal,
+  };
+}

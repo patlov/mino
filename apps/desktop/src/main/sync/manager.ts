@@ -1,17 +1,22 @@
 import { existsSync, readFileSync } from 'node:fs';
-import type { MessageDetail, SyncStatus } from '../../shared/ipc.js';
+import type { MessageDetail, SyncStatus, ThreadDetail } from '../../shared/ipc.js';
 import { writeAttachmentToCache } from '../attachments.js';
 import type { MailDatabase } from '../db/index.js';
 import {
+  classifyAccountThreads,
   clearFolderMessages,
   deleteMessageByRemoteId,
   getAccount,
   getAttachmentWithMessage,
   getMessageRow,
+  getThreadRow,
   getUnfetchedTopInboxMessageIds,
   listAccounts,
   listMessageAttachments,
+  listThreadMessageIds,
   pruneAccountMessagesExcept,
+  rebuildImapThreads,
+  refreshSenderStats,
   type StoredAccount,
   saveMessageBody,
   toMessageDetail,
@@ -173,7 +178,9 @@ export class SyncManager {
           this.events.onThreadsChanged?.(accountId);
         });
         pruneAccountMessagesExcept(this.db, accountId, seenRemoteIds, syncWindowMinDate);
+        this.finalizeAccountThreadsAndClassify(account);
         updateAccountSyncState(this.db, accountId, nextState);
+        this.events.onThreadsChanged?.(accountId);
       } else {
         const { changes, state: nextState } = await provider.incrementalSync(account.syncState);
         for (const change of changes) {
@@ -205,6 +212,9 @@ export class SyncManager {
             );
           }
         }
+        if (changes.length > 0) {
+          this.finalizeAccountThreadsAndClassify(account);
+        }
         updateAccountSyncState(this.db, accountId, nextState);
         if (changes.length > 0) {
           this.events.onThreadsChanged?.(accountId);
@@ -234,6 +244,44 @@ export class SyncManager {
         void this.syncAccount(accountId);
       }
     }
+  }
+
+  async getThreadDetail(threadId: number): Promise<ThreadDetail | null> {
+    const thread = getThreadRow(this.db, threadId);
+    if (!thread) {
+      return null;
+    }
+    const msgIds = listThreadMessageIds(this.db, threadId);
+    const messages: MessageDetail[] = [];
+    for (const id of msgIds) {
+      const detail = await this.getMessageDetail(id);
+      if (detail) {
+        messages.push(detail);
+      }
+    }
+    let bucketReasons: string[] = [];
+    try {
+      bucketReasons = JSON.parse(thread.bucket_reasons_json) as string[];
+    } catch {
+      bucketReasons = [];
+    }
+    return {
+      id: thread.id,
+      accountId: thread.account_id,
+      subject: thread.subject || '(No subject)',
+      bucket: thread.bucket,
+      bucketSource: thread.bucket_source,
+      bucketReasons,
+      messages,
+    };
+  }
+
+  private finalizeAccountThreadsAndClassify(account: StoredAccount): void {
+    if (account.kind === 'imap') {
+      rebuildImapThreads(this.db, account.id);
+    }
+    refreshSenderStats(this.db, account.id, account.email);
+    classifyAccountThreads(this.db, account.id);
   }
 
   async getMessageDetail(messageId: number): Promise<MessageDetail | null> {

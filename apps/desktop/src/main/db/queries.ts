@@ -1,12 +1,25 @@
 import type {
   AccountSummary,
   AttachmentInfo,
+  BucketSource,
   HealthResponse,
   MessageDetail,
   MessageListItem,
+  MoveSenderInput,
+  StackedInboxData,
+  StackGroupItem,
   StackRow,
+  ThreadListItem,
+  ThreadParticipant,
   TlsMode,
 } from '../../shared/ipc.js';
+import {
+  type ClassifierMessage,
+  classify,
+  extractDomain,
+  type SenderStatsMap,
+  type StackOverrideEntry,
+} from '../classify/index.js';
 import type {
   EmailAddress,
   FolderInfo,
@@ -14,6 +27,7 @@ import type {
   RawMessage,
   SyncState,
 } from '../providers/types.js';
+import { computeJwzThreads, type ThreadableMessage } from '../sync/threading.js';
 import type { MailDatabase } from './index.js';
 
 export interface StoredAccount extends AccountSummary {
@@ -630,4 +644,506 @@ export function toMessageDetail(
     attachments,
     cidMap,
   };
+}
+
+export function rebuildImapThreads(db: MailDatabase, accountId: string): number {
+  const rows = db
+    .prepare(
+      `SELECT id, rfc_message_id, in_reply_to, references_json, subject, date, from_addr, from_name, in_inbox, is_sent
+       FROM messages
+       WHERE account_id = ? AND is_draft = 0
+       ORDER BY date ASC, id ASC`,
+    )
+    .all(accountId) as Array<{
+    id: number;
+    rfc_message_id: string | null;
+    in_reply_to: string | null;
+    references_json: string;
+    subject: string;
+    date: number;
+    from_addr: string;
+    from_name: string;
+    in_inbox: number;
+    is_sent: number;
+  }>;
+
+  // Deduplicate IMAP folder copies (e.g. INBOX + [Gmail]/All Mail) by normalized RFC Message-ID,
+  // preferring the INBOX copy, then non-sent copy, then lowest id.
+  const bestByRfcId = new Map<string, (typeof rows)[number]>();
+  const dedupedRows: typeof rows = [];
+  const duplicateMsgIds: number[] = [];
+
+  for (const r of rows) {
+    const normId = r.rfc_message_id?.trim().toLowerCase();
+    if (!normId) {
+      dedupedRows.push(r);
+      continue;
+    }
+    const prev = bestByRfcId.get(normId);
+    if (!prev) {
+      bestByRfcId.set(normId, r);
+    } else {
+      const rBetter =
+        r.in_inbox > prev.in_inbox || (r.in_inbox === prev.in_inbox && r.is_sent < prev.is_sent);
+      if (rBetter) {
+        duplicateMsgIds.push(prev.id);
+        bestByRfcId.set(normId, r);
+      } else {
+        duplicateMsgIds.push(r.id);
+      }
+    }
+  }
+  for (const r of bestByRfcId.values()) {
+    dedupedRows.push(r);
+  }
+  dedupedRows.sort((a, b) => a.date - b.date || a.id - b.id);
+
+  const threadable: ThreadableMessage[] = dedupedRows.map((r) => {
+    let references: string[] = [];
+    try {
+      const parsed = JSON.parse(r.references_json);
+      if (Array.isArray(parsed)) references = parsed as string[];
+    } catch {
+      references = [];
+    }
+    return {
+      id: r.id,
+      rfcMessageId: r.rfc_message_id,
+      inReplyTo: r.in_reply_to,
+      references,
+      subject: r.subject,
+      date: r.date,
+      fromAddr: r.from_addr,
+      fromName: r.from_name,
+    };
+  });
+
+  const computed = computeJwzThreads(threadable, 30);
+
+  const upsertThread = db.prepare(`
+    INSERT INTO threads (account_id, remote_thread_id, subject, last_date, unread_count, message_count, participants_json)
+    VALUES (?, ?, ?, ?, 0, 0, ?)
+    ON CONFLICT (account_id, remote_thread_id) DO UPDATE SET
+      subject = excluded.subject,
+      last_date = excluded.last_date,
+      participants_json = excluded.participants_json
+  `);
+  const selectThreadId = db.prepare(
+    'SELECT id FROM threads WHERE account_id = ? AND remote_thread_id = ?',
+  );
+  const assignMsgThread = db.prepare('UPDATE messages SET thread_id = ? WHERE id = ?');
+
+  const activeThreadIds = new Set<number>();
+
+  const tx = db.transaction(() => {
+    // Detach drafts and duplicate folder copies from threads.
+    db.prepare('UPDATE messages SET thread_id = NULL WHERE account_id = ? AND is_draft = 1').run(
+      accountId,
+    );
+    for (const dupId of duplicateMsgIds) {
+      assignMsgThread.run(null, dupId);
+    }
+
+    // Pass 1: upsert all threads and reassign every message before computing counts.
+    for (const thread of computed) {
+      upsertThread.run(
+        accountId,
+        thread.key,
+        thread.subject,
+        thread.lastDate,
+        JSON.stringify(thread.participants),
+      );
+      const tRow = selectThreadId.get(accountId, thread.key) as { id: number } | undefined;
+      if (!tRow) continue;
+      activeThreadIds.add(tRow.id);
+      for (const msgId of thread.messageIds) {
+        assignMsgThread.run(tRow.id, msgId);
+      }
+    }
+
+    // Pass 2: recompute stats for every active thread once all reassignments are done.
+    for (const tid of activeThreadIds) {
+      recomputeOrDeleteThread(db, tid);
+    }
+
+    // Remove threads no longer referenced by any message in this account.
+    const existingThreads = db
+      .prepare('SELECT id FROM threads WHERE account_id = ?')
+      .all(accountId) as Array<{ id: number }>;
+    const delThread = db.prepare('DELETE FROM threads WHERE id = ?');
+    for (const row of existingThreads) {
+      if (!activeThreadIds.has(row.id)) {
+        delThread.run(row.id);
+      }
+    }
+  });
+  tx();
+  return computed.length;
+}
+
+export function refreshSenderStats(
+  db: MailDatabase,
+  accountId: string,
+  accountEmail: string,
+): void {
+  const normalizedSelf = accountEmail.trim().toLowerCase();
+
+  const received = db
+    .prepare(
+      `SELECT LOWER(from_addr) AS addr,
+              MAX(from_name) AS displayName,
+              COUNT(*) AS receivedCount,
+              MAX(date) AS lastSeen
+       FROM messages
+       WHERE account_id = ? AND thread_id IS NOT NULL AND is_draft = 0 AND from_addr != '' AND is_sent = 0 AND LOWER(from_addr) != ?
+       GROUP BY LOWER(from_addr)`,
+    )
+    .all(accountId, normalizedSelf) as Array<{
+    addr: string;
+    displayName: string;
+    receivedCount: number;
+    lastSeen: number;
+  }>;
+
+  // Senders the user has replied to in any thread containing a non-draft sent message.
+  const replied = db
+    .prepare(
+      `SELECT LOWER(m.from_addr) AS addr, COUNT(DISTINCT m.thread_id) AS repliedThreads
+       FROM messages m
+       WHERE m.account_id = ?
+         AND m.thread_id IS NOT NULL
+         AND m.is_draft = 0
+         AND m.is_sent = 0
+         AND LOWER(m.from_addr) != ?
+         AND EXISTS (
+           SELECT 1 FROM messages s
+           WHERE s.thread_id = m.thread_id
+             AND s.is_draft = 0
+             AND (s.is_sent = 1 OR LOWER(s.from_addr) = ?)
+         )
+       GROUP BY LOWER(m.from_addr)`,
+    )
+    .all(accountId, normalizedSelf, normalizedSelf) as Array<{
+    addr: string;
+    repliedThreads: number;
+  }>;
+
+  const repliedMap = new Map(replied.map((r) => [r.addr, r.repliedThreads]));
+
+  const upsertSender = db.prepare(`
+    INSERT INTO senders (address, domain, display_name, user_replied_count, received_count, last_seen)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT (address) DO UPDATE SET
+      display_name = CASE WHEN excluded.display_name != '' THEN excluded.display_name ELSE senders.display_name END,
+      user_replied_count = MAX(senders.user_replied_count, excluded.user_replied_count),
+      received_count = MAX(senders.received_count, excluded.received_count),
+      last_seen = MAX(senders.last_seen, excluded.last_seen)
+  `);
+
+  const tx = db.transaction(() => {
+    for (const row of received) {
+      const domain = extractDomain(row.addr);
+      upsertSender.run(
+        row.addr,
+        domain,
+        row.displayName || '',
+        repliedMap.get(row.addr) ?? 0,
+        row.receivedCount,
+        row.lastSeen,
+      );
+    }
+  });
+  tx();
+}
+
+export function loadSenderStatsMap(db: MailDatabase): SenderStatsMap {
+  const rows = db
+    .prepare('SELECT address, user_replied_count, received_count FROM senders')
+    .all() as Array<{
+    address: string;
+    user_replied_count: number;
+    received_count: number;
+  }>;
+  const map: SenderStatsMap = {};
+  for (const row of rows) {
+    map[row.address.toLowerCase()] = {
+      userRepliedCount: row.user_replied_count,
+      receivedCount: row.received_count,
+    };
+  }
+  return map;
+}
+
+export function loadStackOverrides(db: MailDatabase): StackOverrideEntry[] {
+  return db
+    .prepare(
+      'SELECT match_kind AS matchKind, match_value AS matchValue, bucket FROM stack_overrides ORDER BY created_at DESC',
+    )
+    .all() as StackOverrideEntry[];
+}
+
+export function upsertStackOverride(db: MailDatabase, input: MoveSenderInput): void {
+  const normalizedValue = input.matchValue.trim().toLowerCase().replace(/^@/, '');
+  if (!normalizedValue) {
+    throw new Error('Override match value cannot be empty');
+  }
+  db.prepare(`
+    INSERT INTO stack_overrides (match_kind, match_value, bucket, created_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT (match_kind, match_value) DO UPDATE SET
+      bucket = excluded.bucket,
+      created_at = excluded.created_at
+  `).run(input.matchKind, normalizedValue, input.bucket, Date.now());
+}
+
+export function classifyAccountThreads(db: MailDatabase, accountId: string): number {
+  const account = getAccount(db, accountId);
+  if (!account) {
+    return 0;
+  }
+  const allAccounts = listAccounts(db);
+  const userAddresses = allAccounts.map((a) => a.email.toLowerCase());
+  const senderStats = loadSenderStatsMap(db);
+  const overrides = loadStackOverrides(db);
+
+  const threadRows = db
+    .prepare('SELECT id, subject FROM threads WHERE account_id = ?')
+    .all(accountId) as Array<{ id: number; subject: string }>;
+
+  const msgStmt = db.prepare(`
+    SELECT from_addr, from_name, subject, snippet, body_text, is_sent, headers_json, flags_json
+    FROM messages WHERE thread_id = ? ORDER BY date ASC, id ASC
+  `);
+  const updateThread = db.prepare(`
+    UPDATE threads
+    SET bucket = ?, bucket_source = ?, bucket_reasons_json = ?, participants_json = ?
+    WHERE id = ?
+  `);
+
+  let updated = 0;
+  const tx = db.transaction(() => {
+    for (const thread of threadRows) {
+      const msgRows = msgStmt.all(thread.id) as Array<{
+        from_addr: string;
+        from_name: string;
+        subject: string;
+        snippet: string;
+        body_text: string | null;
+        is_sent: number;
+        headers_json: string;
+        flags_json: string;
+      }>;
+      if (msgRows.length === 0) continue;
+
+      const participants: ThreadParticipant[] = [];
+      const seenAddr = new Set<string>();
+
+      const messages: ClassifierMessage[] = msgRows.map((m) => {
+        const lower = m.from_addr.trim().toLowerCase();
+        if (lower && !seenAddr.has(lower)) {
+          seenAddr.add(lower);
+          participants.push({ name: m.from_name, address: lower });
+        }
+        let headers: Record<string, string | string[]> = {};
+        try {
+          headers = JSON.parse(m.headers_json) as Record<string, string | string[]>;
+        } catch {
+          headers = {};
+        }
+        let flags: string[] = [];
+        try {
+          flags = JSON.parse(m.flags_json) as string[];
+        } catch {
+          flags = [];
+        }
+        const gmailCategories = flags.filter((f) => f.startsWith('CATEGORY_'));
+        return {
+          fromAddr: m.from_addr,
+          fromName: m.from_name,
+          subject: m.subject,
+          snippet: m.snippet,
+          bodyText: m.body_text,
+          isSent: m.is_sent === 1,
+          headers,
+          gmailCategories,
+        };
+      });
+
+      const result = classify(
+        {
+          accountEmail: account.email,
+          userAddresses,
+          subject: thread.subject,
+          messages,
+        },
+        senderStats,
+        overrides,
+      );
+
+      updateThread.run(
+        result.bucket,
+        result.source,
+        JSON.stringify(result.reasons),
+        JSON.stringify(participants),
+        thread.id,
+      );
+      updated += 1;
+    }
+  });
+  tx();
+  return updated;
+}
+
+export function classifyAllThreads(db: MailDatabase): number {
+  let total = 0;
+  for (const account of listAccounts(db)) {
+    total += classifyAccountThreads(db, account.id);
+  }
+  return total;
+}
+
+export interface ThreadMetaRow {
+  id: number;
+  account_id: string;
+  subject: string;
+  bucket: string;
+  bucket_source: BucketSource;
+  bucket_reasons_json: string;
+}
+
+export function getThreadRow(db: MailDatabase, threadId: number): ThreadMetaRow | null {
+  return (
+    (db
+      .prepare(
+        'SELECT id, account_id, subject, bucket, bucket_source, bucket_reasons_json FROM threads WHERE id = ?',
+      )
+      .get(threadId) as ThreadMetaRow | undefined) ?? null
+  );
+}
+
+export function listThreadMessageIds(db: MailDatabase, threadId: number): number[] {
+  const rows = db
+    .prepare('SELECT id FROM messages WHERE thread_id = ? ORDER BY date ASC, id ASC')
+    .all(threadId) as Array<{ id: number }>;
+  return rows.map((r) => r.id);
+}
+
+export function listInboxThreads(db: MailDatabase, accountId?: string | null): StackedInboxData {
+  const whereAccount = accountId ? 'AND t.account_id = ?' : '';
+  const sql = `
+    SELECT
+      t.id,
+      t.account_id AS accountId,
+      t.subject,
+      t.last_date AS lastDate,
+      t.unread_count AS unreadCount,
+      t.message_count AS messageCount,
+      t.participants_json AS participantsJson,
+      t.bucket,
+      t.bucket_source AS bucketSource,
+      t.bucket_reasons_json AS bucketReasonsJson,
+      (SELECT MAX(m.is_starred) FROM messages m WHERE m.thread_id = t.id) AS isStarred,
+      (SELECT MAX(m.has_attachments) FROM messages m WHERE m.thread_id = t.id) AS hasAttachments,
+      (SELECT m.id FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC, m.id DESC LIMIT 1) AS latestMessageId,
+      (SELECT m.from_addr FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC, m.id DESC LIMIT 1) AS fromAddr,
+      (SELECT m.from_name FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC, m.id DESC LIMIT 1) AS fromName,
+      (SELECT m.snippet FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC, m.id DESC LIMIT 1) AS snippet
+    FROM threads t
+    WHERE EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.in_inbox = 1)
+      ${whereAccount}
+    ORDER BY t.last_date DESC, t.id DESC
+  `;
+
+  const rows = (accountId ? db.prepare(sql).all(accountId) : db.prepare(sql).all()) as Array<{
+    id: number;
+    accountId: string;
+    subject: string;
+    lastDate: number;
+    unreadCount: number;
+    messageCount: number;
+    participantsJson: string;
+    bucket: string;
+    bucketSource: BucketSource;
+    bucketReasonsJson: string;
+    isStarred: number | null;
+    hasAttachments: number | null;
+    latestMessageId: number | null;
+    fromAddr: string | null;
+    fromName: string | null;
+    snippet: string | null;
+  }>;
+
+  const stacksMeta = listStacks(db);
+  const stackMetaMap = new Map(stacksMeta.map((s) => [s.key, s]));
+
+  const personal: ThreadListItem[] = [];
+  const grouped = new Map<string, ThreadListItem[]>();
+
+  for (const row of rows) {
+    let participants: ThreadParticipant[] = [];
+    try {
+      participants = JSON.parse(row.participantsJson) as ThreadParticipant[];
+    } catch {
+      participants = [];
+    }
+    let bucketReasons: string[] = [];
+    try {
+      bucketReasons = JSON.parse(row.bucketReasonsJson) as string[];
+    } catch {
+      bucketReasons = [];
+    }
+
+    const item: ThreadListItem = {
+      id: row.id,
+      accountId: row.accountId,
+      subject: row.subject || '(No subject)',
+      snippet: row.snippet ?? '',
+      lastDate: row.lastDate,
+      unreadCount: row.unreadCount,
+      messageCount: row.messageCount,
+      isStarred: row.isStarred === 1,
+      hasAttachments: row.hasAttachments === 1,
+      fromAddr: row.fromAddr ?? '',
+      fromName: row.fromName ?? '',
+      participants,
+      bucket: row.bucket,
+      bucketSource: row.bucketSource,
+      bucketReasons,
+      latestMessageId: row.latestMessageId ?? 0,
+    };
+
+    if (item.bucket === 'personal' || !stackMetaMap.has(item.bucket)) {
+      personal.push(item);
+    } else {
+      const list = grouped.get(item.bucket) ?? [];
+      list.push(item);
+      grouped.set(item.bucket, list);
+    }
+  }
+
+  const stacks: StackGroupItem[] = [];
+  for (const [key, threads] of grouped.entries()) {
+    const meta = stackMetaMap.get(key);
+    if (!meta || threads.length === 0) continue;
+    const latest = threads[0];
+    if (!latest) continue;
+    const unreadCount = threads.reduce((sum, t) => sum + t.unreadCount, 0);
+    stacks.push({
+      key: meta.key,
+      title: meta.title,
+      icon: meta.icon,
+      sortOrder: meta.sortOrder,
+      unreadCount,
+      threadCount: threads.length,
+      lastDate: latest.lastDate,
+      latestSender: latest.fromName || latest.fromAddr,
+      latestSubject: latest.subject,
+      threads,
+    });
+  }
+
+  // Order stacks by most recent message descending.
+  stacks.sort((a, b) => b.lastDate - a.lastDate || a.sortOrder - b.sortOrder);
+
+  return { personal, stacks };
 }
