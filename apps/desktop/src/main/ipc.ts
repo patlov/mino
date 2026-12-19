@@ -4,12 +4,15 @@ import type { IpcMain } from 'electron';
 import {
   type AccountSummary,
   type AutodiscoverResult,
+  type ComposeAttachmentInput,
+  type ComposeDraftInput,
   type ConnectionTestResult,
   type ImapAccountInput,
   IPC_CHANNELS,
   type MoveSenderInput,
 } from '../shared/ipc.js';
 import { isExecutableAttachment } from './attachments.js';
+import type { ComposeService } from './compose/service.js';
 import type { MailDatabase } from './db/index.js';
 import {
   classifyAllThreads,
@@ -32,6 +35,8 @@ export interface IpcDependencies {
   secrets?: SecretStore;
   syncManager?: SyncManager;
   outbox?: OutboxActionService;
+  compose?: ComposeService;
+  pickAttachments?: () => Promise<ComposeAttachmentInput[]>;
   autodiscoverImap?: (email: string, protonBridge?: boolean) => Promise<AutodiscoverResult>;
   testImapConnection?: (input: ImapAccountInput) => Promise<ConnectionTestResult>;
   connectGmail?: (clientIdOverride?: string) => Promise<{
@@ -224,6 +229,37 @@ export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDepen
   });
 
   ipc.handle(IPC_CHANNELS.getOutboxCount, () => deps.outbox?.getPendingCount() ?? 0);
+
+  ipc.handle(IPC_CHANNELS.listDrafts, (_event, accountId?: string | null) =>
+    deps.compose ? deps.compose.listDrafts(accountId) : [],
+  );
+
+  ipc.handle(IPC_CHANNELS.saveDraft, (_event, input: ComposeDraftInput) => {
+    if (!deps.compose) throw new Error('Compose service unavailable');
+    return deps.compose.saveDraft(input);
+  });
+
+  ipc.handle(IPC_CHANNELS.deleteDraft, (_event, draftId: number) => {
+    deps.compose?.deleteDraft(draftId);
+  });
+
+  ipc.handle(IPC_CHANNELS.sendMail, (_event, input: ComposeDraftInput) => {
+    if (!deps.compose) throw new Error('Compose service unavailable');
+    return deps.compose.sendMail(input);
+  });
+
+  ipc.handle(IPC_CHANNELS.pickAttachments, async () => {
+    if (!deps.pickAttachments) return [];
+    return deps.pickAttachments();
+  });
+
+  ipc.handle(
+    IPC_CHANNELS.getReplyContext,
+    (_event, messageId: number, mode: 'reply' | 'reply-all' | 'forward') => {
+      if (!deps.compose) return null;
+      return deps.compose.getReplyContext(messageId, mode);
+    },
+  );
 
   ipc.handle(IPC_CHANNELS.getMessageDetail, async (_event, messageId: number) => {
     if (!deps.syncManager) {

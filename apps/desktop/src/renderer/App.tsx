@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { ThreadListItem } from '../shared/ipc.js';
 import { AccountSetupModal } from './components/AccountSetupModal.js';
 import { CommandPalette } from './components/CommandPalette.js';
+import { Composer } from './components/Composer.js';
 import {
   buildInboxDisplayRows,
   getRowStack,
@@ -54,6 +55,7 @@ export function App() {
   const updateSyncStatus = useMailStore((s) => s.updateSyncStatus);
   const setHoveredLinkUrl = useMailStore((s) => s.setHoveredLinkUrl);
   const bootError = useMailStore((s) => s.bootError);
+  const composer = useMailStore((s) => s.composer);
 
   const gPrefixUntilRef = useRef<number>(0);
 
@@ -128,7 +130,13 @@ export function App() {
       }
 
       // Do not process single-key shortcuts while modals are open or while typing in an editable element.
-      if (state.showCommandPalette || state.showAccountModal || isEditableTarget(event.target)) {
+      const isModalComposerOpen = state.composer !== null && state.composer.inlineThreadId === null;
+      if (
+        state.showCommandPalette ||
+        state.showAccountModal ||
+        isModalComposerOpen ||
+        isEditableTarget(event.target)
+      ) {
         return;
       }
 
@@ -361,12 +369,30 @@ export function App() {
           return;
         }
 
-        case 'c':
+        case 'c': {
+          event.preventDefault();
+          state.openNewComposer();
+          return;
+        }
+
         case 'r':
         case 'a':
         case 'f': {
+          const targetDetail = singleTargetThread
+            ? state.threadDetails[singleTargetThread.id]
+            : state.selectedThreadId !== null
+              ? state.threadDetails[state.selectedThreadId]
+              : undefined;
+          const latestMsgId =
+            targetDetail && targetDetail.messages.length > 0
+              ? targetDetail.messages[targetDetail.messages.length - 1].id
+              : singleTargetThread?.latestMessageId;
+          if (!latestMsgId) {
+            return;
+          }
           event.preventDefault();
-          state.showToast('Composer arrives in M5', undefined, false);
+          const mode = lower === 'r' ? 'reply' : lower === 'a' ? 'reply-all' : 'forward';
+          void state.openReplyComposer(latestMsgId, mode);
           return;
         }
 
@@ -400,6 +426,7 @@ export function App() {
       </main>
 
       <AccountSetupModal />
+      {composer && composer.inlineThreadId === null && <Composer variant="modal" />}
       <CommandPalette />
       <UndoToast />
     </div>

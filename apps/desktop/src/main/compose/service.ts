@@ -1,0 +1,214 @@
+import { randomUUID } from 'node:crypto';
+import type { ComposeDraftInput, DraftRecord, ReplyContext } from '../../shared/ipc.js';
+import type { MailDatabase } from '../db/index.js';
+import {
+  classifyAccountThreads,
+  deleteDraftRow,
+  getAccount,
+  getDraftRow,
+  getMessageForReply,
+  getThreadRemoteId,
+  incrementSenderRepliedCounts,
+  insertSentMessage,
+  listDrafts,
+  updateDraftRemoteId,
+  upsertLocalDraft,
+} from '../db/queries.js';
+import type { EmailAddress, MailProvider } from '../providers/types.js';
+import { buildReplyContext, buildRfc2822Mime } from './mime.js';
+
+export interface ComposeServiceDeps {
+  db: MailDatabase;
+  getProvider: (accountId: string) => MailProvider | null;
+  ensureBodyLoaded?: (messageId: number) => Promise<void>;
+  onThreadsChanged?: (accountId: string) => void;
+}
+
+function parseAddresses(raw: string): EmailAddress[] {
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as EmailAddress[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseStringArray(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as string[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export class ComposeService {
+  constructor(private readonly deps: ComposeServiceDeps) {}
+
+  listDrafts(accountId?: string | null): DraftRecord[] {
+    return listDrafts(this.deps.db, accountId);
+  }
+
+  async getReplyContext(
+    messageId: number,
+    mode: 'reply' | 'reply-all' | 'forward',
+  ): Promise<ReplyContext | null> {
+    if (this.deps.ensureBodyLoaded) {
+      await this.deps.ensureBodyLoaded(messageId);
+    }
+    const row = getMessageForReply(this.deps.db, messageId);
+    if (!row) {
+      return null;
+    }
+    const account = getAccount(this.deps.db, row.account_id);
+    if (!account) {
+      return null;
+    }
+
+    return buildReplyContext({
+      mode,
+      accountId: account.id,
+      selfEmail: account.email,
+      threadId: row.thread_id,
+      parent: {
+        fromAddr: row.from_addr,
+        fromName: row.from_name,
+        to: parseAddresses(row.to_json),
+        cc: parseAddresses(row.cc_json),
+        subject: row.subject,
+        date: row.date,
+        rfcMessageId: row.rfc_message_id,
+        references: parseStringArray(row.references_json),
+        bodyText: row.body_text,
+        bodyHtml: row.body_html,
+      },
+    });
+  }
+
+  async saveDraft(input: ComposeDraftInput): Promise<DraftRecord> {
+    const account = getAccount(this.deps.db, input.accountId);
+    if (!account) {
+      throw new Error('Account not found');
+    }
+
+    const existingBefore = input.draftId ? getDraftRow(this.deps.db, input.draftId) : null;
+    const localDraft = upsertLocalDraft(this.deps.db, input, `local-draft:${randomUUID()}`);
+
+    // Best-effort sync to provider so offline draft editing still succeeds locally.
+    const provider = this.deps.getProvider(account.id);
+    if (provider) {
+      try {
+        const { mime } = await buildRfc2822Mime({
+          from: { name: account.displayName, address: account.email },
+          to: input.to,
+          cc: input.cc,
+          subject: input.subject,
+          bodyText: input.bodyText,
+          bodyHtml: input.bodyHtml,
+          inReplyTo: input.inReplyTo,
+          references: input.references,
+          attachments: (input.attachments ?? []).map((a) => ({
+            filename: a.filename,
+            path: a.path,
+            contentType: a.mime,
+          })),
+        });
+
+        await provider.connect();
+        const existingRemoteId =
+          existingBefore && !existingBefore.remoteId.startsWith('local-draft:')
+            ? existingBefore.remoteId
+            : undefined;
+        const remoteThreadId =
+          account.kind === 'gmail' && input.threadId
+            ? (getThreadRemoteId(this.deps.db, input.threadId) ?? undefined)
+            : undefined;
+
+        const saved = await provider.saveDraft(mime, existingRemoteId, {
+          threadId: remoteThreadId,
+        });
+        updateDraftRemoteId(this.deps.db, localDraft.id, saved.remoteId);
+        return (
+          getDraftRow(this.deps.db, localDraft.id) ?? { ...localDraft, remoteId: saved.remoteId }
+        );
+      } catch {
+        // Keep local draft persisted even if provider is offline.
+      }
+    }
+
+    return localDraft;
+  }
+
+  deleteDraft(draftId: number): void {
+    deleteDraftRow(this.deps.db, draftId);
+  }
+
+  async sendMail(input: ComposeDraftInput): Promise<{ ok: true; remoteId: string }> {
+    const account = getAccount(this.deps.db, input.accountId);
+    if (!account) {
+      throw new Error('Account not found');
+    }
+    const cleanTo = input.to.map((a) => a.trim()).filter(Boolean);
+    const cleanCc = input.cc.map((a) => a.trim()).filter(Boolean);
+    if (cleanTo.length === 0) {
+      throw new Error('At least one recipient in To is required');
+    }
+
+    const provider = this.deps.getProvider(account.id);
+    if (!provider) {
+      throw new Error('Mail provider is not available for this account');
+    }
+
+    const { mime, messageId } = await buildRfc2822Mime({
+      from: { name: account.displayName, address: account.email },
+      to: cleanTo,
+      cc: cleanCc,
+      subject: input.subject,
+      bodyText: input.bodyText,
+      bodyHtml: input.bodyHtml,
+      inReplyTo: input.inReplyTo,
+      references: input.references,
+      attachments: (input.attachments ?? []).map((a) => ({
+        filename: a.filename,
+        path: a.path,
+        contentType: a.mime,
+      })),
+    });
+
+    const remoteThreadId =
+      account.kind === 'gmail' && input.threadId
+        ? (getThreadRemoteId(this.deps.db, input.threadId) ?? undefined)
+        : undefined;
+
+    await provider.connect();
+    const sent = await provider.send(mime, { threadId: remoteThreadId });
+
+    if (input.draftId) {
+      deleteDraftRow(this.deps.db, input.draftId);
+    }
+
+    insertSentMessage(this.deps.db, {
+      accountId: account.id,
+      remoteId: sent.remoteId || `sent:${randomUUID()}`,
+      rfcMessageId: messageId,
+      threadId: input.threadId ?? null,
+      inReplyTo: input.inReplyTo ?? null,
+      references: input.references ?? [],
+      fromAddr: account.email,
+      fromName: account.displayName,
+      to: cleanTo,
+      cc: cleanCc,
+      subject: input.subject,
+      bodyText: input.bodyText,
+      bodyHtml: input.bodyHtml,
+      hasAttachments: (input.attachments?.length ?? 0) > 0,
+    });
+
+    // Replying promotes the recipient sender to personal for future and existing threads.
+    incrementSenderRepliedCounts(this.deps.db, [...cleanTo, ...cleanCc], account.email);
+    classifyAccountThreads(this.deps.db, account.id);
+    this.deps.onThreadsChanged?.(account.id);
+
+    return { ok: true, remoteId: sent.remoteId };
+  }
+}

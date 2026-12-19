@@ -53,12 +53,15 @@ export function CommandPalette() {
   const focusedRowKey = useMailStore((s) => s.focusedRowKey);
   const selectedThreadId = useMailStore((s) => s.selectedThreadId);
   const selectedThreadIds = useMailStore((s) => s.selectedThreadIds);
+  const threadDetails = useMailStore((s) => s.threadDetails);
   const toast = useMailStore((s) => s.toast);
 
   const setActiveView = useMailStore((s) => s.setActiveView);
   const selectThread = useMailStore((s) => s.selectThread);
   const collapseStack = useMailStore((s) => s.collapseStack);
   const requestMovePopover = useMailStore((s) => s.requestMovePopover);
+  const openNewComposer = useMailStore((s) => s.openNewComposer);
+  const openReplyComposer = useMailStore((s) => s.openReplyComposer);
   const archiveThreads = useMailStore((s) => s.archiveThreads);
   const starThreads = useMailStore((s) => s.starThreads);
   const markThreadsRead = useMailStore((s) => s.markThreadsRead);
@@ -138,6 +141,65 @@ export function CommandPalette() {
     );
 
     const list: PaletteCommand[] = [];
+
+    const replyTargetDetail = singleTargetThread
+      ? threadDetails[singleTargetThread.id]
+      : selectedThreadId !== null
+        ? threadDetails[selectedThreadId]
+        : undefined;
+    const latestMessageId =
+      replyTargetDetail && replyTargetDetail.messages.length > 0
+        ? replyTargetDetail.messages[replyTargetDetail.messages.length - 1].id
+        : (singleTargetThread?.latestMessageId ?? null);
+
+    list.push(
+      {
+        id: 'compose-new',
+        label: 'Compose new message',
+        keywords: 'compose new mail write draft email',
+        shortcut: ['C'],
+        run: () => openNewComposer(),
+      },
+      {
+        id: 'reply',
+        label: 'Reply',
+        keywords: 'reply respond message email',
+        shortcut: ['R'],
+        disabled: latestMessageId === null,
+        run: () => {
+          if (latestMessageId !== null) {
+            return openReplyComposer(latestMessageId, 'reply');
+          }
+          return undefined;
+        },
+      },
+      {
+        id: 'reply-all',
+        label: 'Reply all',
+        keywords: 'reply all respond everyone cc',
+        shortcut: ['A'],
+        disabled: latestMessageId === null,
+        run: () => {
+          if (latestMessageId !== null) {
+            return openReplyComposer(latestMessageId, 'reply-all');
+          }
+          return undefined;
+        },
+      },
+      {
+        id: 'forward',
+        label: 'Forward',
+        keywords: 'forward send share email',
+        shortcut: ['F'],
+        disabled: latestMessageId === null,
+        run: () => {
+          if (latestMessageId !== null) {
+            return openReplyComposer(latestMessageId, 'forward');
+          }
+          return undefined;
+        },
+      },
+    );
 
     if (selectedThreadIds.length > 0) {
       list.push({
@@ -296,7 +358,10 @@ export function CommandPalette() {
     focusedRowKey,
     selectedThreadId,
     selectedThreadIds,
+    threadDetails,
     toast,
+    openNewComposer,
+    openReplyComposer,
     archiveThreads,
     archiveStack,
     starThreads,

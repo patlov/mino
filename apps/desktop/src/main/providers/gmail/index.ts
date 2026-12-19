@@ -567,16 +567,28 @@ export class GmailProvider implements MailProvider {
     }
   }
 
-  async send(mime: Buffer): Promise<{ remoteId: string }> {
+  async send(mime: Buffer, opts?: { threadId?: string }): Promise<{ remoteId: string }> {
+    const body: { raw: string; threadId?: string } = { raw: encodeBase64Url(mime) };
+    if (opts?.threadId) {
+      body.threadId = opts.threadId;
+    }
     const res = await this.requestJson<{ id: string }>('/messages/send', {
       method: 'POST',
-      body: JSON.stringify({ raw: encodeBase64Url(mime) }),
+      body: JSON.stringify(body),
     });
     return { remoteId: res.id };
   }
 
-  async saveDraft(mime: Buffer, existingId?: string): Promise<{ remoteId: string }> {
-    const payload = JSON.stringify({ message: { raw: encodeBase64Url(mime) } });
+  async saveDraft(
+    mime: Buffer,
+    existingId?: string,
+    opts?: { threadId?: string },
+  ): Promise<{ remoteId: string }> {
+    const message: { raw: string; threadId?: string } = { raw: encodeBase64Url(mime) };
+    if (opts?.threadId) {
+      message.threadId = opts.threadId;
+    }
+    const payload = JSON.stringify({ message });
     if (existingId) {
       const res = await this.requestJson<{ id: string }>(
         `/drafts/${encodeURIComponent(existingId)}`,

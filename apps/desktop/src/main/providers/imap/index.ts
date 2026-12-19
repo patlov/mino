@@ -6,7 +6,8 @@ import {
   type MessageAddressObject,
   type MessageStructureObject,
 } from 'imapflow';
-import { simpleParser } from 'mailparser';
+import { type AddressObject, simpleParser } from 'mailparser';
+import nodemailer from 'nodemailer';
 import type { ConnectionTestResult, TlsMode } from '../../../shared/ipc.js';
 import type {
   ApplyResult,
@@ -50,6 +51,19 @@ const DEFAULT_RECONNECT_BASE_MS = 1000;
 const DEFAULT_RECONNECT_MAX_MS = 300_000;
 const DEFAULT_BATCH_SIZE = 100;
 const LOGOUT_TIMEOUT_MS = 1500;
+const SMTP_AUTO_SAVES_SENT_RE =
+  /gmail\.com|googlemail\.com|icloud\.com|mail\.me\.com|fastmail\.com|127\.0\.0\.1|localhost/i;
+
+function extractParsedAddresses(field: AddressObject | AddressObject[] | undefined): string[] {
+  if (!field) {
+    return [];
+  }
+  const list = Array.isArray(field) ? field : [field];
+  return list
+    .flatMap((item) => item.value)
+    .map((entry) => entry.address?.trim())
+    .filter((addr): addr is string => Boolean(addr));
+}
 
 const METADATA_HEADERS = [
   'message-id',
@@ -1105,11 +1119,92 @@ export class ImapProvider implements MailProvider {
     }
   }
 
-  async send(_mime: Buffer): Promise<{ remoteId: string }> {
-    throw new Error('ImapProvider.send is not implemented until M4/M5');
+  async send(mime: Buffer): Promise<{ remoteId: string }> {
+    if (this.config.tlsMode === 'proton-bridge' && !isLocalhost(this.config.smtpHost)) {
+      throw new Error(
+        `TLS mode "proton-bridge" is only allowed for localhost or 127.0.0.1 (got "${this.config.smtpHost}")`,
+      );
+    }
+
+    const parsed = await simpleParser(mime);
+    const envelopeFrom = parsed.from?.value[0]?.address?.trim() || this.config.email;
+    const envelopeTo = [
+      ...extractParsedAddresses(parsed.to),
+      ...extractParsedAddresses(parsed.cc),
+      ...extractParsedAddresses(parsed.bcc),
+    ];
+
+    const transport = nodemailer.createTransport({
+      host: this.config.smtpHost,
+      port: this.config.smtpPort,
+      secure: this.config.tlsMode === 'tls',
+      requireTLS: this.config.tlsMode === 'starttls',
+      tls:
+        this.config.tlsMode === 'proton-bridge'
+          ? { rejectUnauthorized: false }
+          : { rejectUnauthorized: true },
+      auth: this.config.accessToken
+        ? { type: 'OAuth2', user: this.config.email, accessToken: this.config.accessToken }
+        : { user: this.config.email, pass: this.config.password },
+    });
+
+    let info: { messageId?: string };
+    try {
+      info = await transport.sendMail({
+        raw: mime,
+        ...(envelopeTo.length > 0 ? { envelope: { from: envelopeFrom, to: envelopeTo } } : {}),
+        ...(parsed.messageId ? { messageId: parsed.messageId } : {}),
+      });
+    } finally {
+      transport.close();
+    }
+
+    if (!SMTP_AUTO_SAVES_SENT_RE.test(this.config.smtpHost)) {
+      const client = await this.getClient();
+      const folders = await this.listFolders();
+      let sentFolder = folders.find((f) => f.role === 'sent')?.remoteId;
+      if (!sentFolder) {
+        const created = await client.mailboxCreate('Sent');
+        sentFolder = created?.path || 'Sent';
+      }
+      await client.append(sentFolder, mime, ['\\Seen']);
+    }
+
+    return { remoteId: info.messageId || parsed.messageId || `sent:${Date.now()}` };
   }
 
-  async saveDraft(_mime: Buffer, _existingId?: string): Promise<{ remoteId: string }> {
-    throw new Error('ImapProvider.saveDraft is not implemented until M4/M5');
+  async saveDraft(mime: Buffer, existingId?: string): Promise<{ remoteId: string }> {
+    const client = await this.getClient();
+    const folders = await this.listFolders();
+    let draftsFolder = folders.find((f) => f.role === 'drafts')?.remoteId;
+    if (!draftsFolder) {
+      const created = await client.mailboxCreate('Drafts');
+      draftsFolder = created?.path || 'Drafts';
+    }
+
+    if (existingId) {
+      try {
+        const parsed = parseRemoteId(existingId);
+        if (parsed.folder === draftsFolder) {
+          const lock = await client.getMailboxLock(draftsFolder);
+          try {
+            await client.messageFlagsAdd(String(parsed.uid), ['\\Deleted'], { uid: true });
+            await client.messageDelete(String(parsed.uid), { uid: true });
+          } finally {
+            lock.release();
+          }
+        }
+      } catch {
+        // Best-effort delete of previous draft; ignore invalid remoteId or already-deleted UID.
+      }
+    }
+
+    const appended = await client.append(draftsFolder, mime, ['\\Draft', '\\Seen']);
+    return {
+      remoteId:
+        appended && typeof appended === 'object' && 'uid' in appended && appended.uid
+          ? `${draftsFolder}:${appended.uid}`
+          : `${draftsFolder}:draft-${Date.now()}`,
+    };
   }
 }

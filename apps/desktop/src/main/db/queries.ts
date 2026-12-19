@@ -2,6 +2,8 @@ import type {
   AccountSummary,
   AttachmentInfo,
   BucketSource,
+  ComposeDraftInput,
+  DraftRecord,
   HealthResponse,
   MessageDetail,
   MessageListItem,
@@ -1395,6 +1397,300 @@ export function remapMessageRemoteIds(
       if (changed) {
         updateOutbox.run(JSON.stringify({ ...op, remoteIds: mappedIds }), row.id);
       }
+    }
+  });
+  tx();
+}
+
+interface DraftDbRow {
+  id: number;
+  account_id: string;
+  remote_id: string;
+  thread_id: number | null;
+  to_json: string;
+  cc_json: string;
+  subject: string;
+  body_text: string | null;
+  body_html: string | null;
+  in_reply_to: string | null;
+  references_json: string;
+  date: number;
+}
+
+function parseAddressStrings(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((item) => (typeof item === 'string' ? item : ((item as EmailAddress)?.address ?? '')))
+      .filter((s) => s.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+function mapDraftRow(row: DraftDbRow): DraftRecord {
+  let references: string[] = [];
+  try {
+    const parsed = JSON.parse(row.references_json);
+    if (Array.isArray(parsed)) references = parsed as string[];
+  } catch {
+    references = [];
+  }
+  return {
+    id: row.id,
+    accountId: row.account_id,
+    remoteId: row.remote_id,
+    threadId: row.thread_id,
+    to: parseAddressStrings(row.to_json),
+    cc: parseAddressStrings(row.cc_json),
+    subject: row.subject,
+    bodyText: row.body_text ?? '',
+    bodyHtml: row.body_html ?? '',
+    inReplyTo: row.in_reply_to,
+    references,
+    updatedAt: row.date,
+  };
+}
+
+export function listDrafts(db: MailDatabase, accountId?: string | null): DraftRecord[] {
+  const rows = (
+    accountId
+      ? db
+          .prepare(
+            `SELECT id, account_id, remote_id, thread_id, to_json, cc_json, subject,
+                    body_text, body_html, in_reply_to, references_json, date
+             FROM messages WHERE is_draft = 1 AND account_id = ?
+             ORDER BY date DESC, id DESC`,
+          )
+          .all(accountId)
+      : db
+          .prepare(
+            `SELECT id, account_id, remote_id, thread_id, to_json, cc_json, subject,
+                    body_text, body_html, in_reply_to, references_json, date
+             FROM messages WHERE is_draft = 1
+             ORDER BY date DESC, id DESC`,
+          )
+          .all()
+  ) as DraftDbRow[];
+  return rows.map(mapDraftRow);
+}
+
+export function getDraftRow(db: MailDatabase, draftId: number): DraftRecord | null {
+  const row = db
+    .prepare(
+      `SELECT id, account_id, remote_id, thread_id, to_json, cc_json, subject,
+              body_text, body_html, in_reply_to, references_json, date
+       FROM messages WHERE id = ? AND is_draft = 1`,
+    )
+    .get(draftId) as DraftDbRow | undefined;
+  return row ? mapDraftRow(row) : null;
+}
+
+export function upsertLocalDraft(
+  db: MailDatabase,
+  input: ComposeDraftInput,
+  fallbackRemoteId: string,
+): DraftRecord {
+  const now = Date.now();
+  const toObjs = input.to.map((address) => ({ name: '', address }));
+  const ccObjs = input.cc.map((address) => ({ name: '', address }));
+  const snippet = input.bodyText.replace(/\s+/g, ' ').trim().slice(0, 160);
+  const refsJson = JSON.stringify(input.references ?? []);
+
+  if (input.draftId) {
+    const existing = getDraftRow(db, input.draftId);
+    if (existing) {
+      db.prepare(`
+        UPDATE messages
+        SET account_id = ?, thread_id = ?, to_json = ?, to_text = ?, cc_json = ?,
+            subject = ?, snippet = ?, body_text = ?, body_html = ?,
+            in_reply_to = ?, references_json = ?, date = ?
+        WHERE id = ? AND is_draft = 1
+      `).run(
+        input.accountId,
+        input.threadId ?? null,
+        JSON.stringify(toObjs),
+        input.to.join(', '),
+        JSON.stringify(ccObjs),
+        input.subject,
+        snippet,
+        input.bodyText,
+        input.bodyHtml,
+        input.inReplyTo ?? null,
+        refsJson,
+        now,
+        input.draftId,
+      );
+      const updated = getDraftRow(db, input.draftId);
+      if (updated) return updated;
+    }
+  }
+
+  const account = getAccount(db, input.accountId);
+  const info = db
+    .prepare(`
+      INSERT INTO messages (
+        account_id, remote_id, thread_id, in_reply_to, references_json,
+        from_addr, from_name, to_json, to_text, cc_json, subject, snippet,
+        date, size, flags_json, has_attachments, headers_json,
+        body_text, body_html, is_read, is_starred, in_inbox, is_draft, is_sent
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '["\\\\Draft"]', ?, '{}', ?, ?, 1, 0, 0, 1, 0)
+    `)
+    .run(
+      input.accountId,
+      fallbackRemoteId,
+      input.threadId ?? null,
+      input.inReplyTo ?? null,
+      refsJson,
+      account?.email ?? '',
+      account?.displayName ?? '',
+      JSON.stringify(toObjs),
+      input.to.join(', '),
+      JSON.stringify(ccObjs),
+      input.subject,
+      snippet,
+      now,
+      (input.attachments?.length ?? 0) > 0 ? 1 : 0,
+      input.bodyText,
+      input.bodyHtml,
+    );
+
+  const created = getDraftRow(db, Number(info.lastInsertRowid));
+  if (!created) {
+    throw new Error('Failed to persist local draft');
+  }
+  return created;
+}
+
+export function updateDraftRemoteId(db: MailDatabase, draftId: number, remoteId: string): void {
+  db.prepare('UPDATE messages SET remote_id = ? WHERE id = ? AND is_draft = 1').run(
+    remoteId,
+    draftId,
+  );
+}
+
+export function deleteDraftRow(db: MailDatabase, draftId: number): void {
+  db.prepare('DELETE FROM messages WHERE id = ? AND is_draft = 1').run(draftId);
+}
+
+export interface ReplySourceRow {
+  id: number;
+  account_id: string;
+  thread_id: number | null;
+  rfc_message_id: string | null;
+  references_json: string;
+  from_addr: string;
+  from_name: string;
+  to_json: string;
+  cc_json: string;
+  subject: string;
+  date: number;
+  body_text: string | null;
+  body_html: string | null;
+}
+
+export function getMessageForReply(db: MailDatabase, messageId: number): ReplySourceRow | null {
+  return (
+    (db
+      .prepare(
+        `SELECT id, account_id, thread_id, rfc_message_id, references_json,
+                from_addr, from_name, to_json, cc_json, subject, date, body_text, body_html
+         FROM messages WHERE id = ?`,
+      )
+      .get(messageId) as ReplySourceRow | undefined) ?? null
+  );
+}
+
+export function getThreadRemoteId(db: MailDatabase, threadId: number): string | null {
+  const row = db.prepare('SELECT remote_thread_id FROM threads WHERE id = ?').get(threadId) as
+    | { remote_thread_id: string | null }
+    | undefined;
+  return row?.remote_thread_id ?? null;
+}
+
+export function insertSentMessage(
+  db: MailDatabase,
+  params: {
+    accountId: string;
+    remoteId: string;
+    rfcMessageId: string;
+    threadId: number | null;
+    inReplyTo: string | null;
+    references: string[];
+    fromAddr: string;
+    fromName: string;
+    to: string[];
+    cc: string[];
+    subject: string;
+    bodyText: string;
+    bodyHtml: string;
+    hasAttachments: boolean;
+  },
+): number {
+  const now = Date.now();
+  const toObjs = params.to.map((address) => ({ name: '', address }));
+  const ccObjs = params.cc.map((address) => ({ name: '', address }));
+  const snippet = params.bodyText.replace(/\s+/g, ' ').trim().slice(0, 160);
+
+  const tx = db.transaction(() => {
+    const info = db
+      .prepare(`
+        INSERT INTO messages (
+          account_id, remote_id, thread_id, rfc_message_id, in_reply_to, references_json,
+          from_addr, from_name, to_json, to_text, cc_json, subject, snippet,
+          date, size, flags_json, has_attachments, headers_json,
+          body_text, body_html, is_read, is_starred, in_inbox, is_draft, is_sent
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '["\\\\Seen"]', ?, '{}', ?, ?, 1, 0, 0, 0, 1)
+      `)
+      .run(
+        params.accountId,
+        params.remoteId,
+        params.threadId,
+        params.rfcMessageId,
+        params.inReplyTo,
+        JSON.stringify(params.references),
+        params.fromAddr,
+        params.fromName,
+        JSON.stringify(toObjs),
+        params.to.join(', '),
+        JSON.stringify(ccObjs),
+        params.subject,
+        snippet,
+        now,
+        params.hasAttachments ? 1 : 0,
+        params.bodyText,
+        params.bodyHtml,
+      );
+    if (params.threadId !== null) {
+      recomputeOrDeleteThread(db, params.threadId);
+    }
+    return Number(info.lastInsertRowid);
+  });
+  return tx();
+}
+
+export function incrementSenderRepliedCounts(
+  db: MailDatabase,
+  recipientAddresses: string[],
+  selfEmail: string,
+): void {
+  const selfLower = selfEmail.trim().toLowerCase();
+  const now = Date.now();
+  const stmt = db.prepare(`
+    INSERT INTO senders (address, domain, display_name, user_replied_count, received_count, last_seen)
+    VALUES (?, ?, '', 1, 0, ?)
+    ON CONFLICT (address) DO UPDATE SET
+      user_replied_count = senders.user_replied_count + 1,
+      last_seen = MAX(senders.last_seen, excluded.last_seen)
+  `);
+  const seen = new Set<string>();
+  const tx = db.transaction(() => {
+    for (const raw of recipientAddresses) {
+      const addr = raw.trim().toLowerCase();
+      if (!addr || addr === selfLower || !addr.includes('@') || seen.has(addr)) continue;
+      seen.add(addr);
+      stmt.run(addr, extractDomain(addr), now);
     }
   });
   tx();

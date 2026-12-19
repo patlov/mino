@@ -9,6 +9,7 @@ import type {
 } from '../../shared/ipc.js';
 import { buildReaderSrcDoc, sanitizeEmailHtml } from '../lib/sanitizeHtml.js';
 import { useMailStore } from '../store.js';
+import { Composer } from './Composer.js';
 
 function formatFullDate(timestampMs: number): string {
   if (!timestampMs) {
@@ -448,6 +449,8 @@ function ThreadView({
   const starThreads = useMailStore((s) => s.starThreads);
   const markThreadsRead = useMailStore((s) => s.markThreadsRead);
   const trashThreads = useMailStore((s) => s.trashThreads);
+  const composer = useMailStore((s) => s.composer);
+  const openReplyComposer = useMailStore((s) => s.openReplyComposer);
 
   const controlsRef = useRef<HTMLDivElement>(null);
 
@@ -538,6 +541,8 @@ function ThreadView({
   });
 
   const expandedCount = expandedStates.filter(Boolean).length;
+  const latestMessage = messages.length > 0 ? messages[messages.length - 1] : null;
+  const showInlineComposer = Boolean(composer && composer.inlineThreadId === threadId);
 
   async function handleSelectBucket(targetBucket: string) {
     if (!primarySenderAddr || isMoving) {
@@ -871,25 +876,95 @@ function ThreadView({
             Conversation unavailable.
           </div>
         ) : (
-          messages.map((msg, index) => {
-            const isExpanded = expandedStates[index];
-            const fillAvailableHeight = isExpanded && expandedCount === 1;
-            return (
-              <ConversationMessageCard
-                key={msg.id}
-                message={msg}
-                isExpanded={isExpanded}
-                canToggle={messages.length > 1}
-                fillAvailableHeight={fillAvailableHeight}
-                onToggleExpand={() =>
-                  setExpandedOverrides((prev) => ({
-                    ...prev,
-                    [msg.id]: !isExpanded,
-                  }))
-                }
-              />
-            );
-          })
+          <>
+            {messages.map((msg, index) => {
+              const isExpanded = expandedStates[index];
+              const fillAvailableHeight = !showInlineComposer && isExpanded && expandedCount === 1;
+              return (
+                <ConversationMessageCard
+                  key={msg.id}
+                  message={msg}
+                  isExpanded={isExpanded}
+                  canToggle={messages.length > 1}
+                  fillAvailableHeight={fillAvailableHeight}
+                  onToggleExpand={() =>
+                    setExpandedOverrides((prev) => ({
+                      ...prev,
+                      [msg.id]: !isExpanded,
+                    }))
+                  }
+                />
+              );
+            })}
+
+            {latestMessage && !showInlineComposer && (
+              <div className="flex shrink-0 items-center gap-2 border-t border-neutral-200 bg-neutral-50/60 px-6 py-3 dark:border-neutral-800 dark:bg-neutral-900/40">
+                <button
+                  type="button"
+                  onClick={() => void openReplyComposer(latestMessage.id, 'reply')}
+                  title="Reply (R)"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-3 text-[12.5px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-neutral-950 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                >
+                  <svg
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M6.5 4.25 2.75 8l3.75 3.75" />
+                    <path d="M3 8h6.25a4 4 0 0 1 4 4v.5" />
+                  </svg>
+                  <span>Reply</span>
+                  <kbd className="rounded border border-neutral-200 bg-neutral-100 px-1 py-0.25 font-mono text-[10px] leading-none text-neutral-500 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-400">
+                    R
+                  </kbd>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void openReplyComposer(latestMessage.id, 'reply-all')}
+                  title="Reply all (A)"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-3 text-[12.5px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-neutral-950 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                >
+                  <span>Reply all</span>
+                  <kbd className="rounded border border-neutral-200 bg-neutral-100 px-1 py-0.25 font-mono text-[10px] leading-none text-neutral-500 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-400">
+                    A
+                  </kbd>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void openReplyComposer(latestMessage.id, 'forward')}
+                  title="Forward (F)"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-3 text-[12.5px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-neutral-950 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                >
+                  <svg
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M9.5 4.25 13.25 8 9.5 11.75" />
+                    <path d="M13 8H6.75a4 4 0 0 0-4 4v.5" />
+                  </svg>
+                  <span>Forward</span>
+                  <kbd className="rounded border border-neutral-200 bg-neutral-100 px-1 py-0.25 font-mono text-[10px] leading-none text-neutral-500 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-400">
+                    F
+                  </kbd>
+                </button>
+              </div>
+            )}
+
+            {showInlineComposer && <Composer variant="inline" />}
+          </>
         )}
       </div>
     </>
