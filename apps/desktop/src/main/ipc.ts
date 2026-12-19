@@ -7,16 +7,20 @@ import {
   type ConnectionTestResult,
   type ImapAccountInput,
   IPC_CHANNELS,
+  type MoveSenderInput,
 } from '../shared/ipc.js';
 import { isExecutableAttachment } from './attachments.js';
 import type { MailDatabase } from './db/index.js';
 import {
+  classifyAllThreads,
   deleteAccount,
   getHealth,
   insertAccount,
   listAccounts,
   listInboxMessages,
+  listInboxThreads,
   listStacks,
+  upsertStackOverride,
 } from './db/queries.js';
 import type { SecretStore } from './secrets.js';
 import type { SyncManager } from './sync/manager.js';
@@ -34,6 +38,7 @@ export interface IpcDependencies {
   }>;
   openPath?: (filePath: string) => Promise<string>;
   showSaveDialog?: (defaultFilename: string) => Promise<string | null>;
+  onThreadsChanged?: (accountId: string) => void;
 }
 
 function toAccountSummary(account: AccountSummary): AccountSummary {
@@ -151,6 +156,30 @@ export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDepen
   ipc.handle(IPC_CHANNELS.listInboxMessages, (_event, accountId?: string | null) =>
     listInboxMessages(db, accountId),
   );
+
+  ipc.handle(IPC_CHANNELS.listInboxThreads, (_event, accountId?: string | null) =>
+    listInboxThreads(db, accountId),
+  );
+
+  ipc.handle(IPC_CHANNELS.getThreadDetail, async (_event, threadId: number) => {
+    if (!deps.syncManager) {
+      return null;
+    }
+    return deps.syncManager.getThreadDetail(threadId);
+  });
+
+  ipc.handle(IPC_CHANNELS.moveSenderToBucket, (_event, input: MoveSenderInput) => {
+    upsertStackOverride(db, input);
+    const updatedThreads = classifyAllThreads(db);
+    deps.onThreadsChanged?.('*');
+    return { updatedThreads };
+  });
+
+  ipc.handle(IPC_CHANNELS.rerunClassifier, () => {
+    const updatedThreads = classifyAllThreads(db);
+    deps.onThreadsChanged?.('*');
+    return { updatedThreads };
+  });
 
   ipc.handle(IPC_CHANNELS.getMessageDetail, async (_event, messageId: number) => {
     if (!deps.syncManager) {

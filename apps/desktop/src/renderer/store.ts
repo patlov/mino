@@ -2,9 +2,12 @@ import { create } from 'zustand';
 import type {
   AccountSummary,
   HealthResponse,
-  MessageDetail,
-  MessageListItem,
+  MoveSenderInput,
+  StackGroupItem,
+  StackRow,
   SyncStatus,
+  ThreadDetail,
+  ThreadListItem,
 } from '../shared/ipc.js';
 
 export type ActiveView = 'inbox' | 'starred' | 'search';
@@ -14,10 +17,13 @@ export interface MailStoreState {
   selectedAccountId: string | null;
   activeView: ActiveView;
   searchQuery: string;
-  messages: MessageListItem[];
-  selectedMessageId: number | null;
-  messageDetails: Record<number, MessageDetail>;
-  loadingDetailId: number | null;
+  stacksMeta: StackRow[];
+  personalThreads: ThreadListItem[];
+  stackGroups: StackGroupItem[];
+  expandedStackKey: string | null;
+  selectedThreadId: number | null;
+  threadDetails: Record<number, ThreadDetail>;
+  loadingThreadId: number | null;
   syncStatuses: Record<string, SyncStatus>;
   showAccountModal: boolean;
   hoveredLinkUrl: string;
@@ -26,11 +32,15 @@ export interface MailStoreState {
 
   bootstrap: () => Promise<void>;
   refreshAccounts: () => Promise<void>;
-  refreshMessages: () => Promise<void>;
+  refreshInbox: () => Promise<void>;
   selectAccount: (id: string | null) => Promise<void>;
   setActiveView: (view: ActiveView) => void;
   setSearchQuery: (query: string) => void;
-  selectMessage: (id: number | null) => Promise<void>;
+  toggleStack: (key: string) => void;
+  collapseStack: () => void;
+  selectThread: (threadId: number | null) => Promise<void>;
+  moveSenderToBucket: (input: MoveSenderInput) => Promise<void>;
+  rerunClassifier: () => Promise<void>;
   triggerSync: (accountId?: string) => Promise<void>;
   setShowAccountModal: (open: boolean) => void;
   setHoveredLinkUrl: (url: string) => void;
@@ -45,15 +55,29 @@ function toStatusMap(statuses: SyncStatus[]): Record<string, SyncStatus> {
   return map;
 }
 
+function threadExistsInInbox(
+  threadId: number,
+  personalThreads: ThreadListItem[],
+  stackGroups: StackGroupItem[],
+): boolean {
+  if (personalThreads.some((t) => t.id === threadId)) {
+    return true;
+  }
+  return stackGroups.some((group) => group.threads.some((t) => t.id === threadId));
+}
+
 export const useMailStore = create<MailStoreState>((set, get) => ({
   accounts: [],
   selectedAccountId: null,
   activeView: 'inbox',
   searchQuery: '',
-  messages: [],
-  selectedMessageId: null,
-  messageDetails: {},
-  loadingDetailId: null,
+  stacksMeta: [],
+  personalThreads: [],
+  stackGroups: [],
+  expandedStackKey: null,
+  selectedThreadId: null,
+  threadDetails: {},
+  loadingThreadId: null,
   syncStatuses: {},
   showAccountModal: false,
   hoveredLinkUrl: '',
@@ -63,11 +87,11 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
   bootstrap: async () => {
     try {
       const selectedAccountId = get().selectedAccountId;
-      const [health, accounts, statuses, messages] = await Promise.all([
+      const [health, stacksMeta, accounts, statuses] = await Promise.all([
         window.mail.getHealth(),
+        window.mail.listStacks(),
         window.mail.listAccounts(),
         window.mail.getSyncStatus(),
-        window.mail.listInboxMessages(selectedAccountId),
       ]);
 
       const validSelectedAccountId =
@@ -77,20 +101,14 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
 
       set({
         health,
+        stacksMeta,
         accounts,
         selectedAccountId: validSelectedAccountId,
         syncStatuses: toStatusMap(statuses),
-        messages,
         bootError: null,
       });
 
-      const currentSelectedMessageId = get().selectedMessageId;
-      if (
-        currentSelectedMessageId !== null &&
-        !messages.some((m) => m.id === currentSelectedMessageId)
-      ) {
-        set({ selectedMessageId: null });
-      }
+      await get().refreshInbox();
     } catch (err) {
       set({
         bootError: err instanceof Error ? err.message : String(err),
@@ -116,35 +134,65 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
       syncStatuses: toStatusMap(statuses),
     });
 
-    await get().refreshMessages();
+    await get().refreshInbox();
   },
 
-  refreshMessages: async () => {
+  refreshInbox: async () => {
     const selectedAccountId = get().selectedAccountId;
-    const messages = await window.mail.listInboxMessages(selectedAccountId);
+    const inbox = await window.mail.listInboxThreads(selectedAccountId);
 
     // Guard against stale response if account changed while in flight.
     if (get().selectedAccountId !== selectedAccountId) {
       return;
     }
 
-    const currentSelectedId = get().selectedMessageId;
+    const currentSelectedId = get().selectedThreadId;
+    const currentExpandedKey = get().expandedStackKey;
+
     const stillExists =
-      currentSelectedId !== null && messages.some((m) => m.id === currentSelectedId);
+      currentSelectedId !== null &&
+      threadExistsInInbox(currentSelectedId, inbox.personal, inbox.stacks);
+    const expandedStillExists =
+      currentExpandedKey !== null && inbox.stacks.some((s) => s.key === currentExpandedKey);
 
     set({
-      messages,
-      selectedMessageId: stillExists ? currentSelectedId : null,
+      personalThreads: inbox.personal,
+      stackGroups: inbox.stacks,
+      selectedThreadId: stillExists ? currentSelectedId : null,
+      expandedStackKey: expandedStillExists ? currentExpandedKey : null,
     });
+
+    if (stillExists && currentSelectedId !== null) {
+      const hasCached = Boolean(get().threadDetails[currentSelectedId]);
+      const isLoadingSelected = get().loadingThreadId === currentSelectedId;
+      if (hasCached || isLoadingSelected) {
+        try {
+          const refreshed = await window.mail.getThreadDetail(currentSelectedId);
+          set((state) => ({
+            threadDetails: refreshed
+              ? { ...state.threadDetails, [currentSelectedId]: refreshed }
+              : state.threadDetails,
+            loadingThreadId:
+              state.loadingThreadId === currentSelectedId ? null : state.loadingThreadId,
+          }));
+        } catch {
+          set((state) => ({
+            loadingThreadId:
+              state.loadingThreadId === currentSelectedId ? null : state.loadingThreadId,
+          }));
+        }
+      }
+    }
   },
 
   selectAccount: async (id) => {
     set({
       selectedAccountId: id,
-      selectedMessageId: null,
+      selectedThreadId: null,
+      expandedStackKey: null,
       hoveredLinkUrl: '',
     });
-    await get().refreshMessages();
+    await get().refreshInbox();
   },
 
   setActiveView: (view) => {
@@ -155,35 +203,67 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
     set({ searchQuery: query });
   },
 
-  selectMessage: async (id) => {
+  toggleStack: (key) => {
+    set((state) => ({
+      expandedStackKey: state.expandedStackKey === key ? null : key,
+    }));
+  },
+
+  collapseStack: () => {
+    set({ expandedStackKey: null });
+  },
+
+  selectThread: async (threadId) => {
     set({
-      selectedMessageId: id,
+      selectedThreadId: threadId,
       hoveredLinkUrl: '',
     });
 
-    if (id === null) {
-      set({ loadingDetailId: null });
+    if (threadId === null) {
+      set({ loadingThreadId: null });
       return;
     }
 
-    const cached = get().messageDetails[id];
+    const cached = get().threadDetails[threadId];
     if (cached) {
-      set({ loadingDetailId: null });
+      set({ loadingThreadId: null });
       return;
     }
 
-    set({ loadingDetailId: id });
+    set({ loadingThreadId: threadId });
     try {
-      const detail = await window.mail.getMessageDetail(id);
+      const detail = await window.mail.getThreadDetail(threadId);
       set((state) => ({
-        messageDetails: detail ? { ...state.messageDetails, [id]: detail } : state.messageDetails,
-        loadingDetailId: state.loadingDetailId === id ? null : state.loadingDetailId,
+        threadDetails: detail
+          ? { ...state.threadDetails, [threadId]: detail }
+          : state.threadDetails,
+        loadingThreadId: state.loadingThreadId === threadId ? null : state.loadingThreadId,
       }));
     } catch {
       set((state) => ({
-        loadingDetailId: state.loadingDetailId === id ? null : state.loadingDetailId,
+        loadingThreadId: state.loadingThreadId === threadId ? null : state.loadingThreadId,
       }));
     }
+  },
+
+  moveSenderToBucket: async (input) => {
+    await window.mail.moveSenderToBucket(input);
+    const currentSelectedId = get().selectedThreadId;
+    set({
+      threadDetails: {},
+      loadingThreadId: currentSelectedId,
+    });
+    await get().refreshInbox();
+  },
+
+  rerunClassifier: async () => {
+    await window.mail.rerunClassifier();
+    const currentSelectedId = get().selectedThreadId;
+    set({
+      threadDetails: {},
+      loadingThreadId: currentSelectedId,
+    });
+    await get().refreshInbox();
   },
 
   triggerSync: async (accountId) => {

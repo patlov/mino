@@ -7,7 +7,10 @@ import { useMailStore } from './store.js';
 
 export function App() {
   const bootstrap = useMailStore((s) => s.bootstrap);
-  const refreshMessages = useMailStore((s) => s.refreshMessages);
+  const refreshInbox = useMailStore((s) => s.refreshInbox);
+  const collapseStack = useMailStore((s) => s.collapseStack);
+  const expandedStackKey = useMailStore((s) => s.expandedStackKey);
+  const showAccountModal = useMailStore((s) => s.showAccountModal);
   const updateSyncStatus = useMailStore((s) => s.updateSyncStatus);
   const setHoveredLinkUrl = useMailStore((s) => s.setHoveredLinkUrl);
   const bootError = useMailStore((s) => s.bootError);
@@ -16,7 +19,7 @@ export function App() {
     void bootstrap();
 
     const unsubThreads = window.mail.onThreadsChanged(() => {
-      void refreshMessages();
+      void refreshInbox();
     });
     const unsubSyncStatus = window.mail.onSyncStatusChanged((status) => {
       updateSyncStatus(status);
@@ -30,7 +33,24 @@ export function App() {
       unsubSyncStatus();
       unsubLinkHover();
     };
-  }, [bootstrap, refreshMessages, updateSyncStatus, setHoveredLinkUrl]);
+  }, [bootstrap, refreshInbox, updateSyncStatus, setHoveredLinkUrl]);
+
+  useEffect(() => {
+    if (expandedStackKey === null || showAccountModal) {
+      return;
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        collapseStack();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [expandedStackKey, showAccountModal, collapseStack]);
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-white text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">

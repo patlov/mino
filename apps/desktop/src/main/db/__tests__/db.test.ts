@@ -6,11 +6,11 @@ describe('SQLite database and migrations', () => {
   it('applies initial schema idempotently and seeds default stacks', () => {
     const db = openDatabase(':memory:');
     try {
-      expect(runMigrations(db)).toBe(1);
+      expect(runMigrations(db)).toBe(2);
 
       const health = getHealth(db);
       expect(health.ok).toBe(true);
-      expect(health.schemaVersion).toBe(1);
+      expect(health.schemaVersion).toBe(2);
       expect(health.stackCount).toBe(6);
 
       const stacks = listStacks(db);
@@ -32,13 +32,14 @@ describe('SQLite database and migrations', () => {
     try {
       runMigrations(db, [
         { version: 1, name: '0001_initial_schema', sql: '' },
-        { version: 3, name: '0003_later', sql: 'CREATE TABLE temp_m3 (id INTEGER PRIMARY KEY);' },
+        { version: 2, name: '0002_thread_bucket_reasons', sql: '' },
+        { version: 4, name: '0004_later', sql: 'CREATE TABLE temp_m4 (id INTEGER PRIMARY KEY);' },
       ]);
       expect(() =>
         runMigrations(db, [
-          { version: 2, name: '0002_out_of_order', sql: 'CREATE TABLE temp_m2 (id INTEGER);' },
+          { version: 3, name: '0003_out_of_order', sql: 'CREATE TABLE temp_m3 (id INTEGER);' },
         ]),
-      ).toThrow(/Non-forward migration 2/);
+      ).toThrow(/Non-forward migration 3/);
     } finally {
       db.close();
     }
