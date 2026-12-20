@@ -1,0 +1,95 @@
+name: Release macOS DMG
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (leave empty to use v<apps/desktop/package.json version>)"
+        required: false
+        type: string
+      publish_release:
+        description: "Publish or update a GitHub Release with the built .dmg"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-mac:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify before packaging
+        run: |
+          pnpm typecheck
+          pnpm lint
+          pnpm test
+
+      - name: Resolve release tag & version
+        id: meta
+        shell: bash
+        run: |
+          PKG_VERSION=$(node -p "require('./apps/desktop/package.json').version")
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ inputs.tag }}" ]]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="v${PKG_VERSION}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${PKG_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Electron app & package macOS DMG (arm64)
+        working-directory: apps/desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.CSC_LINK != '' && 'true' || 'false' }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+        run: |
+          pnpm build
+          npx --yes electron-builder --mac dmg --arm64 --config electron-builder.yml
+
+      - name: Upload DMG workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mino-macos-dmg-${{ steps.meta.outputs.tag }}
+          path: apps/desktop/dist/*.dmg
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' || inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          shopt -s nullglob
+          DMG_FILES=(apps/desktop/dist/*.dmg)
+          if [[ ${#DMG_FILES[@]} -eq 0 ]]; then
+            echo "No .dmg files found in apps/desktop/dist/" >&2
+            exit 1
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${DMG_FILES[@]}" --clobber
+          else
+            gh release create "$TAG" "${DMG_FILES[@]}" \
+              --title "Mino ${TAG}" \
+              --generate-notes
+          fi

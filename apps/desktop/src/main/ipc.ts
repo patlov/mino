@@ -14,6 +14,7 @@ import {
   type SubmitPaperCutInput,
   type SubmitPaperCutResult,
   type UpdateAppSettingsInput,
+  type UpdateCheckResult,
 } from '../shared/ipc.js';
 import { isExecutableAttachment } from './attachments.js';
 import { runLlmFallbackForAccount } from './classify/llm.js';
@@ -61,6 +62,8 @@ export interface IpcDependencies {
   showSaveDialog?: (defaultFilename: string) => Promise<string | null>;
   capturePaperCutContext?: () => Promise<PaperCutContext>;
   submitPaperCutReport?: (input: SubmitPaperCutInput) => Promise<SubmitPaperCutResult>;
+  checkForUpdates?: () => Promise<UpdateCheckResult>;
+  openUpdateUrl?: (url: string) => Promise<{ ok: boolean; error?: string }>;
   onThreadsChanged?: (accountId: string) => void;
 }
 
@@ -341,6 +344,29 @@ export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDepen
       updateAppSettings(deps.db, deps.secrets, { paperCutRepo: input.repo.trim() });
     }
     return deps.submitPaperCutReport(input);
+  });
+
+  ipc.handle(IPC_CHANNELS.checkForUpdates, async () => {
+    if (!deps.checkForUpdates) {
+      return {
+        currentVersion: '0.1.0',
+        latestVersion: null,
+        updateAvailable: false,
+        releaseUrl: null,
+        dmgUrl: null,
+        releaseNotes: null,
+        checkedAt: Date.now(),
+        error: 'Update check unavailable.',
+      };
+    }
+    return deps.checkForUpdates();
+  });
+
+  ipc.handle(IPC_CHANNELS.openUpdateUrl, async (_event, url: string) => {
+    if (!deps.openUpdateUrl) {
+      return { ok: false, error: 'Unable to open browser.' };
+    }
+    return deps.openUpdateUrl(url);
   });
 
   ipc.handle(IPC_CHANNELS.getMessageDetail, async (_event, messageId: number) => {

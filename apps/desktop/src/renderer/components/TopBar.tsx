@@ -101,6 +101,8 @@ export function TopBar() {
   const openPaperCutModal = useMailStore((s) => s.openPaperCutModal);
   const openNewComposer = useMailStore((s) => s.openNewComposer);
   const openDraftComposer = useMailStore((s) => s.openDraftComposer);
+  const updateInfo = useMailStore((s) => s.updateInfo);
+  const openUpdateDownload = useMailStore((s) => s.openUpdateDownload);
 
   const [showDraftsMenu, setShowDraftsMenu] = useState(false);
   const [showAccountsMenu, setShowAccountsMenu] = useState(false);
@@ -333,8 +335,19 @@ export function TopBar() {
         })}
       </nav>
 
-      {/* Right slot: Compose + ⌘K + Account + Sync + Feedback + Settings */}
+      {/* Right slot: Update pill + Compose + ⌘K + Account + Sync + Feedback + Settings */}
       <div className="app-no-drag flex items-center gap-1.5 justify-self-end">
+        {updateInfo?.updateAvailable && updateInfo.latestVersion && (
+          <button
+            type="button"
+            onClick={() => void openUpdateDownload()}
+            title={`Download Mino v${updateInfo.latestVersion} (.dmg)`}
+            className="inline-flex h-6 items-center gap-1 rounded-full bg-accent/12 px-2.5 text-[11px] font-medium text-accent ring-1 ring-accent/25 transition-colors hover:bg-accent/18 dark:bg-accent/20 dark:text-[#A9B1FA] dark:ring-accent/35 dark:hover:bg-accent/28"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-accent dark:bg-[#8B95F6]" />
+            <span>Update v{updateInfo.latestVersion}</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={() => openNewComposer()}

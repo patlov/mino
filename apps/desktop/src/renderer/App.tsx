@@ -142,7 +142,12 @@ export function App() {
       })();
     });
 
+    const updateTimer = window.setTimeout(() => {
+      void useMailStore.getState().checkForUpdates();
+    }, 4000);
+
     return () => {
+      window.clearTimeout(updateTimer);
       unsubThreads();
       unsubSyncStatus();
       unsubLinkHover();

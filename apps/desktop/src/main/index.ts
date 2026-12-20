@@ -18,6 +18,7 @@ import { buildAppShellCsp, classifyExternalUrl, isAllowedAppNavigation } from '.
 import { getAppSettings } from './settings.js';
 import { SyncManager } from './sync/manager.js';
 import { OutboxActionService } from './sync/outbox.js';
+import { checkForUpdates, isAllowedUpdateUrl } from './updates.js';
 
 interface StoredGmailSecret {
   clientId: string;
@@ -376,6 +377,19 @@ app.whenReady().then(() => {
       submitPaperCut(input, {
         openExternal: (url) => shell.openExternal(url),
       }),
+    checkForUpdates: async () =>
+      checkForUpdates({
+        currentVersion: app.getVersion(),
+        repo: db ? getAppSettings(db, secrets).paperCutRepo : '',
+        arch: process.arch,
+      }),
+    openUpdateUrl: async (rawUrl) => {
+      if (!isAllowedUpdateUrl(rawUrl)) {
+        return { ok: false, error: 'Blocked non-GitHub update URL.' };
+      }
+      await shell.openExternal(rawUrl);
+      return { ok: true };
+    },
     showSaveDialog: async (defaultFilename) => {
       const result = await dialog.showSaveDialog({ defaultPath: defaultFilename });
       return result.canceled ? null : (result.filePath ?? null);

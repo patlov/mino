@@ -61,6 +61,10 @@ export function SettingsModal() {
   const allowedImageSenders = useMailStore((s) => s.allowedImageSenders);
   const revokeImageSender = useMailStore((s) => s.revokeImageSender);
   const rerunClassifier = useMailStore((s) => s.rerunClassifier);
+  const updateInfo = useMailStore((s) => s.updateInfo);
+  const checkingUpdates = useMailStore((s) => s.checkingUpdates);
+  const checkForUpdates = useMailStore((s) => s.checkForUpdates);
+  const openUpdateDownload = useMailStore((s) => s.openUpdateDownload);
 
   const [syncWindowDays, setSyncWindowDays] = useState(90);
   const [paperCutRepo, setPaperCutRepo] = useState('');
@@ -536,6 +540,61 @@ export function SettingsModal() {
                     {rerunning ? 'Re-classifying…' : 'Save & re-run classifier now'}
                   </button>
                 </div>
+              </div>
+            )}
+          </section>
+
+          {/* App Updates */}
+          <section className="space-y-2.5 border-t border-neutral-200 pt-4 dark:border-neutral-800">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-[12px] font-semibold tracking-wide text-neutral-500 uppercase dark:text-neutral-400">
+                  App Updates
+                </h3>
+                <p className="mt-0.5 text-[11.5px] text-neutral-500 dark:text-neutral-400">
+                  Checks GitHub Releases for newer macOS <code className="font-mono">.dmg</code>{' '}
+                  builds.
+                  {updateInfo ? ` Current: v${updateInfo.currentVersion}.` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={checkingUpdates}
+                onClick={() => void checkForUpdates()}
+                className="shrink-0 rounded-md border border-neutral-200 bg-white px-2.5 py-1 text-[12px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200 dark:hover:bg-neutral-800"
+              >
+                {checkingUpdates ? 'Checking…' : 'Check for updates'}
+              </button>
+            </div>
+
+            {updateInfo && (
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-black/[0.07] bg-neutral-50/80 px-3 py-2 text-[12px] dark:border-white/[0.08] dark:bg-white/[0.025]">
+                {updateInfo.updateAvailable && updateInfo.latestVersion ? (
+                  <>
+                    <span className="font-medium text-neutral-900 dark:text-[#EDEDEF]">
+                      Mino v{updateInfo.latestVersion} is available
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void openUpdateDownload()}
+                      className="shrink-0 rounded-[6px] bg-[#5E6AD2] px-2.5 py-1 text-[11.5px] font-medium text-white transition-colors hover:bg-[#525EC4] dark:bg-[#717CE6] dark:hover:bg-[#808BEB]"
+                    >
+                      Download {updateInfo.dmgUrl ? '.dmg' : 'Release'}
+                    </button>
+                  </>
+                ) : updateInfo.error ? (
+                  <span className="text-neutral-500 dark:text-[#8E9099]">
+                    Couldn’t check GitHub Releases ({updateInfo.error}).
+                  </span>
+                ) : updateInfo.latestVersion ? (
+                  <span className="text-emerald-700 dark:text-emerald-400">
+                    You’re up to date (v{updateInfo.currentVersion}).
+                  </span>
+                ) : (
+                  <span className="text-neutral-500 dark:text-[#8E9099]">
+                    No GitHub Releases published yet for {paperCutRepo.trim() || 'patlov/mino'}.
+                  </span>
+                )}
               </div>
             )}
           </section>

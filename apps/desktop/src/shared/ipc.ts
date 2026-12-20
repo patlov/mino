@@ -38,6 +38,8 @@ export const IPC_CHANNELS = {
   revokeImageSender: 'mail:revoke-image-sender',
   capturePaperCutContext: 'mail:capture-papercut-context',
   submitPaperCutReport: 'mail:submit-papercut-report',
+  checkForUpdates: 'mail:check-for-updates',
+  openUpdateUrl: 'mail:open-update-url',
   getMessageDetail: 'mail:get-message-detail',
   openAttachment: 'mail:open-attachment',
   saveAttachment: 'mail:save-attachment',
@@ -326,6 +328,17 @@ export interface SubmitPaperCutResult {
   error?: string;
 }
 
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releaseUrl: string | null;
+  dmgUrl: string | null;
+  releaseNotes: string | null;
+  checkedAt: number;
+  error?: string;
+}
+
 export interface MailApi {
   getHealth(): Promise<HealthResponse>;
   listStacks(): Promise<StackRow[]>;
@@ -372,6 +385,8 @@ export interface MailApi {
   revokeImageSender(address: string): Promise<AllowedImageSender[]>;
   capturePaperCutContext(): Promise<PaperCutContext>;
   submitPaperCutReport(input: SubmitPaperCutInput): Promise<SubmitPaperCutResult>;
+  checkForUpdates(): Promise<UpdateCheckResult>;
+  openUpdateUrl(url: string): Promise<{ ok: boolean; error?: string }>;
   getMessageDetail(messageId: number): Promise<MessageDetail | null>;
   openAttachment(attachmentId: number): Promise<{ ok: boolean; error?: string }>;
   saveAttachment(attachmentId: number): Promise<{ ok: boolean; path?: string; error?: string }>;

@@ -15,6 +15,7 @@ import type {
   ThreadDetail,
   ThreadListItem,
   UpdateAppSettingsInput,
+  UpdateCheckResult,
 } from '../shared/ipc.js';
 
 export type ActiveView = 'inbox' | 'starred' | 'search';
@@ -80,6 +81,8 @@ export interface MailStoreState {
   toast: ToastState | null;
   outboxCount: number;
   hoveredLinkUrl: string;
+  updateInfo: UpdateCheckResult | null;
+  checkingUpdates: boolean;
   health: HealthResponse | null;
   bootError: string | null;
 
@@ -127,6 +130,8 @@ export interface MailStoreState {
   removeAccount: (accountId: string) => Promise<void>;
   setHoveredLinkUrl: (url: string) => void;
   updateSyncStatus: (status: SyncStatus) => void;
+  checkForUpdates: () => Promise<UpdateCheckResult | null>;
+  openUpdateDownload: () => Promise<void>;
 }
 
 function toStatusMap(statuses: SyncStatus[]): Record<string, SyncStatus> {
@@ -174,6 +179,8 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
   toast: null,
   outboxCount: 0,
   hoveredLinkUrl: '',
+  updateInfo: null,
+  checkingUpdates: false,
   health: null,
   bootError: null,
 
@@ -816,5 +823,24 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
         [status.accountId]: status,
       },
     }));
+  },
+
+  checkForUpdates: async () => {
+    set({ checkingUpdates: true });
+    try {
+      const info = await window.mail.checkForUpdates();
+      set({ updateInfo: info, checkingUpdates: false });
+      return info;
+    } catch {
+      set({ checkingUpdates: false });
+      return null;
+    }
+  },
+
+  openUpdateDownload: async () => {
+    const info = get().updateInfo;
+    const url = info?.dmgUrl ?? info?.releaseUrl;
+    if (!url) return;
+    await window.mail.openUpdateUrl(url);
   },
 }));
