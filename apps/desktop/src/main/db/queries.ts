@@ -555,13 +555,32 @@ export function updateAttachmentLocalPath(
   db.prepare('UPDATE attachments SET local_path = ? WHERE id = ?').run(localPath, attachmentId);
 }
 
+function buildCleanSnippet(bodyText: string | null, bodyHtml: string | null): string {
+  const cleanPlain = (raw: string): string =>
+    raw
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      // Strip leaked CSS font/rule fragments if a mail client dumped raw CSS into text/plain
+      .replace(/[a-z0-9.#_-]+\s*\{[^}]{0,400}\}/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const fromText = bodyText ? cleanPlain(bodyText) : '';
+  if (fromText) {
+    return fromText.slice(0, 160);
+  }
+  const fromHtml = bodyHtml ? cleanPlain(bodyHtml) : '';
+  return fromHtml.slice(0, 160);
+}
+
 export function saveMessageBody(
   db: MailDatabase,
   messageId: number,
   parsed: ParsedBody,
   localPathsByPartId: Record<string, string> = {},
 ): void {
-  const snippet = (parsed.bodyText ?? '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  const snippet = buildCleanSnippet(parsed.bodyText, parsed.bodyHtml);
   const storedBodyText = parsed.bodyText ?? (parsed.bodyHtml === null ? '' : null);
 
   const tx = db.transaction(() => {

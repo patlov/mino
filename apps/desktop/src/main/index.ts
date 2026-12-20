@@ -5,6 +5,7 @@ import { IPC_CHANNELS } from '../shared/ipc.js';
 import { runLlmFallbackForAccount } from './classify/llm.js';
 import { ComposeService } from './compose/service.js';
 import { type MailDatabase, openDatabase } from './db/index.js';
+import { classifyAllThreads } from './db/queries.js';
 import { registerIpcHandlers } from './ipc.js';
 import { NotificationService } from './notifications.js';
 import { buildPaperCutContext, submitPaperCut } from './papercut.js';
@@ -97,7 +98,7 @@ function createMainWindow(): BrowserWindow {
     minHeight: 540,
     title: 'Stack Mail',
     ...(process.platform === 'darwin'
-      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 14 } }
+      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 16, y: 11 } }
       : {}),
     show: false,
     webPreferences: {
@@ -259,6 +260,9 @@ app.whenReady().then(() => {
     },
     onThreadsChanged: (accountId) => broadcast(IPC_CHANNELS.threadsChanged, accountId),
   });
+
+  // Ensure existing locally cached threads pick up updated deterministic classifier rules on launch.
+  classifyAllThreads(db);
 
   registerIpcHandlers(ipcMain, {
     db,

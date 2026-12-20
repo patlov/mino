@@ -138,6 +138,10 @@ export function AccountSetupModal() {
       setForm((prev) => ({
         ...prev,
         protonBridge: false,
+        imapHost: prev.imapHost === '127.0.0.1' ? '' : prev.imapHost,
+        imapPort: prev.imapPort === '1143' ? '993' : prev.imapPort,
+        smtpHost: prev.smtpHost === '127.0.0.1' ? '' : prev.smtpHost,
+        smtpPort: prev.smtpPort === '1025' ? '465' : prev.smtpPort,
         tlsMode: prev.tlsMode === 'proton-bridge' ? 'tls' : prev.tlsMode,
       }));
       setDiscoverNote(null);

@@ -1117,6 +1117,78 @@ const FIXTURES: ClassifierFixture[] = [
     expectedSource: 'rule',
     expectedWeakSingleSoftSignal: false,
   },
+  {
+    name: '85: Order confirmation from orders@ without List-Unsubscribe lands in receipts',
+    thread: singleMsgThread({
+      fromAddr: 'orders@boutique-shop.example',
+      fromName: 'Boutique Shop',
+      subject: 'Order Confirmation #98214',
+      snippet: 'Thank you for your order! We are preparing your items.',
+    }),
+    expectedBucket: 'receipts',
+    expectedSource: 'rule',
+    expectedWeakSingleSoftSignal: false,
+  },
+  {
+    name: '86: German Versandbestätigung from shop@ without bulk headers lands in receipts',
+    thread: singleMsgThread({
+      fromAddr: 'shop@kaffee-roesterei.example',
+      fromName: 'Kaffee Rösterei',
+      subject: 'Versandbestätigung zu deiner Bestellung #44120',
+      snippet: 'Dein Paket ist unterwegs. Sendungsverfolgung folgt.',
+    }),
+    expectedBucket: 'receipts',
+    expectedSource: 'rule',
+    expectedWeakSingleSoftSignal: false,
+  },
+  {
+    name: '87: DHL parcel tracking notification lands in receipts',
+    thread: singleMsgThread({
+      fromAddr: 'paket@dhl.de',
+      fromName: 'DHL Paket',
+      subject: 'Ihr Paket kommt voraussichtlich morgen',
+      snippet: 'Sendungsnummer 00340434161094042557',
+    }),
+    expectedBucket: 'receipts',
+    expectedSource: 'rule',
+    expectedWeakSingleSoftSignal: false,
+  },
+  {
+    name: '88: Transactional Bestellbestätigung from custom sender address lands in receipts',
+    thread: singleMsgThread({
+      fromAddr: 'hallo@kleiner-laden.example',
+      fromName: 'Kleiner Laden',
+      subject: 'Bestellbestätigung Nr. 2026-881',
+      snippet: 'Vielen Dank für deine Bestellung.',
+    }),
+    expectedBucket: 'receipts',
+    expectedSource: 'rule',
+    expectedWeakSingleSoftSignal: false,
+  },
+  {
+    name: '89: do-not-reply@ tracking email lands in receipts',
+    thread: singleMsgThread({
+      fromAddr: 'do-not-reply@storefront.example',
+      fromName: 'Storefront',
+      subject: 'Track your shipment',
+      snippet: 'Your package is out for delivery today.',
+    }),
+    expectedBucket: 'receipts',
+    expectedSource: 'rule',
+    expectedWeakSingleSoftSignal: false,
+  },
+  {
+    name: '90: Real human replying about an order stays personal when previously replied to',
+    thread: singleMsgThread({
+      fromAddr: 'lisa@supplier.example',
+      fromName: 'Lisa',
+      subject: 'Order Confirmation #102 — quick question on sizing',
+    }),
+    senderStats: { 'lisa@supplier.example': { userRepliedCount: 1, receivedCount: 2 } },
+    expectedBucket: 'personal',
+    expectedSource: 'rule',
+    expectedWeakSingleSoftSignal: false,
+  },
 ];
 
 describe('extractDomain', () => {

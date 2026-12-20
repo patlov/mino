@@ -171,7 +171,7 @@ export function TopBar() {
   return (
     <header
       className={`app-drag flex h-11 shrink-0 items-center justify-between border-b border-hairline bg-chrome pr-3 select-none ${
-        isMac ? 'pl-[78px]' : 'pl-3'
+        isMac ? 'pl-[86px]' : 'pl-3'
       }`}
     >
       <div className="app-no-drag flex items-center gap-2">
@@ -213,12 +213,13 @@ export function TopBar() {
         <button
           type="button"
           onClick={() => openNewComposer()}
-          title="Compose new message (C)"
-          className="inline-flex h-7 items-center gap-1.5 rounded-[6px] bg-white px-2.5 text-[12.5px] font-medium tracking-[-0.01em] text-neutral-800 shadow-[0_1px_1.5px_rgba(0,0,0,0.05)] ring-1 ring-black/[0.08] transition-all hover:bg-neutral-50 hover:text-neutral-950 dark:bg-white/[0.07] dark:text-[#E4E5E9] dark:shadow-none dark:ring-white/[0.09] dark:hover:bg-white/[0.11] dark:hover:text-white"
+          title="Compose (C)"
+          aria-label="Compose new message"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-neutral-600 transition-colors hover:bg-black/[0.05] hover:text-neutral-950 dark:text-[#9A9CA5] dark:hover:bg-white/[0.07] dark:hover:text-white"
         >
           <svg
             aria-hidden="true"
-            className="h-3.5 w-3.5 text-neutral-500 dark:text-[#9A9CA5]"
+            className="h-4 w-4"
             viewBox="0 0 16 16"
             fill="none"
             stroke="currentColor"
@@ -226,12 +227,9 @@ export function TopBar() {
             strokeLinecap="round"
             strokeLinejoin="round"
           >
-            <path d="M11.5 2.5a1.4 1.4 0 0 1 2 2L6 12l-2.75.75L4 10l7.5-7.5Z" />
+            <path d="M12.25 9.25v3a1.25 1.25 0 0 1-1.25 1.25h-7.25A1.25 1.25 0 0 1 2.5 12.25V5a1.25 1.25 0 0 1 1.25-1.25h3" />
+            <path d="M11.75 2.25a1.4 1.4 0 0 1 2 2L8 10l-2.5.5.5-2.5 5.75-5.75Z" />
           </svg>
-          <span>Compose</span>
-          <kbd className="rounded bg-black/[0.05] px-1 py-0.25 font-mono text-[10px] leading-none text-neutral-500 dark:bg-white/[0.08] dark:text-[#8E9099]">
-            C
-          </kbd>
         </button>
 
         {drafts.length > 0 && (

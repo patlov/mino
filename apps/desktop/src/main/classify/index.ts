@@ -34,8 +34,10 @@ export interface ClassificationResult {
 const PRECEDENCE_BULK_RE = /\b(?:bulk|list|junk)\b/i;
 const AUTO_SUBMITTED_NO_RE = /^no$/i;
 
-const HARD_LOCAL_PART_RE = /^(?:no-?reply|notifications?|mailer-daemon|bounce)(?:[._+-].*)?$/i;
-const SOFT_LOCAL_PART_RE = /^(?:info|hello|team|support|news)(?:[._+-].*)?$/i;
+const HARD_LOCAL_PART_RE =
+  /^(?:no-?reply|do-?not-?reply|notifications?|mailer-daemon|mailer|bounce|automated|auto-?confirm|system|robot|bot|orders?|shipping|tracking|delivery|dispatch|receipts?|invoices?|billing|payments?|bestellung(?:en)?|versand|rechnung(?:en)?|paket|sendung|alerts?|security|verify|verification|confirm(?:ation)?|newsletter|digest|promo(?:tions?)?|marketing|offers?|deals?|updates?)(?:[._+-].*)?$/i;
+const SOFT_LOCAL_PART_RE =
+  /^(?:info|hello|hi|team|support|news|service|kundenservice|customerservice|customercare|care|help|shop|store|kontakt|contact|sales|booking|reservations?|buchung|mail|post|office)(?:[._+-].*)?$/i;
 
 const ESP_PATTERNS: ReadonlyArray<{ name: string; pattern: RegExp; isMarketingEsp: boolean }> = [
   { name: 'SendGrid', pattern: /sendgrid/i, isMarketingEsp: false },
@@ -48,6 +50,8 @@ const ESP_PATTERNS: ReadonlyArray<{ name: string; pattern: RegExp; isMarketingEs
   { name: 'Salesforce MC', pattern: /exacttarget|salesforce|sfmc/i, isMarketingEsp: true },
   { name: 'Klaviyo', pattern: /klaviyo|klaviyomail/i, isMarketingEsp: true },
   { name: 'Braze', pattern: /braze|appboy/i, isMarketingEsp: true },
+  { name: 'Brevo', pattern: /sendinblue|brevo|sibmail/i, isMarketingEsp: true },
+  { name: 'Shopify', pattern: /shopify/i, isMarketingEsp: false },
 ];
 
 const GMAIL_CATEGORY_TO_BUCKET: Record<string, string> = {
@@ -57,8 +61,43 @@ const GMAIL_CATEGORY_TO_BUCKET: Record<string, string> = {
   CATEGORY_FORUMS: 'newsletters',
 };
 
+const RECEIPT_AND_SHIPPING_DOMAINS: readonly string[] = [
+  'dhl.de',
+  'dhl.com',
+  'dpd.de',
+  'dpd.com',
+  'ups.com',
+  'fedex.com',
+  'hermesworld.com',
+  'myhermes.de',
+  'gls-group.eu',
+  'gls-pakete.de',
+  'deutschepost.de',
+  'amazon.de',
+  'amazon.com',
+  'amazon.co.uk',
+  'paypal.de',
+  'paypal.com',
+  'klarna.de',
+  'klarna.com',
+  'ebay.de',
+  'ebay.com',
+  'zalando.de',
+  'zalando.com',
+  'otto.de',
+  'shopify.com',
+];
+
 const RECEIPT_RE =
-  /\b(?:your\s+order|order\s*(?:#|number|no\.?|confirm\w*|summary|receipt|shipped|delivered|status)|invoice|receipt|rechnung|bestellung|buchung|shipped|versand|booking|your\s+payment|payment\s+(?:received|confirm\w*|receipt|processed|succeeded|failed)|zahlungsbestätigung)\b|\b(?:order|invoice|confirmation)\s*#/i;
+  /\b(?:your\s+order|order\s*(?:#|number|no\.?|confirm\w*|summary|receipt|shipped|delivered|status|placed|received|update)|thank\s+you\s+for\s+your\s+order|shipping\s+confirm\w*|shipment|has\s+shipped|is\s+on\s+its\s+way|out\s+for\s+delivery|estimated\s+delivery|track\s+your\s+(?:order|package|shipment|parcel)|tracking\s*(?:number|id|code|link|update)|your\s+(?:package|parcel|shipment)|return\s+label|refund|invoice|receipt|booking|your\s+payment|payment\s+(?:received|confirm\w*|receipt|processed|succeeded|failed)|bestellbestätigung|versandbestätigung|auftragsbestätigung|bestellnummer|deine\s+bestellung|ihre\s+bestellung|bestellung\s*(?:#|nr\.?|nummer|eingegangen|versandt|bestätigt)?|sendungsverfolgung|sendungsnummer|paketankündigung|paket\s+(?:ist\s+unterwegs|wurde\s+zugestellt|wird\s+zugestellt|abholbereit)|sendung\s+(?:ist\s+unterwegs|wurde\s+zugestellt|wird\s+zugestellt)|in\s+zustellung|packstation|lieferschein|lieferung|rechnung|quittung|beleg|buchung|buchungsbestätigung|zahlungsbestätigung|stornierung|retoure|rücksendung|erstattung)\b|\b(?:order|invoice|confirmation|bestellung|rechnung)\s*(?:#|nr\.?\s*\d)/i;
+
+/**
+ * Unambiguous transactional subject patterns that identify automated order/shipping/invoice
+ * mail even when sent from a custom shop address without List-Unsubscribe headers.
+ * Only evaluated for unknown senders the user has never replied to or participated with.
+ */
+const TRANSACTIONAL_SUBJECT_RE =
+  /\b(?:order\s*(?:confirm\w*|summary|receipt|shipped|delivered|status|update|#|number|no\.?)|shipping\s+confirm\w*|tracking\s*(?:number|update|info)|track\s+your\s+(?:order|package|shipment)|out\s+for\s+delivery|your\s+order\s+(?:has|is|#)|your\s+(?:package|parcel|shipment)\s+(?:has|is)|payment\s+(?:confirm\w*|receipt|received)|bestellbestätigung|versandbestätigung|auftragsbestätigung|sendungsverfolgung|sendungsnummer|paketankündigung|dein\s+paket|ihr\s+paket|deine\s+bestellung|ihre\s+bestellung|deine\s+sendung|ihre\s+sendung|deine\s+lieferung|ihre\s+lieferung|deine\s+rechnung|ihre\s+rechnung|buchungsbestätigung|zahlungsbestätigung|retourenschein)\b|\b(?:invoice|receipt|order|rechnung|bestellung)\s*(?:#|nr\.?)\s*[\w-]+\b/i;
 
 const PRODUCT_NOTIFICATION_DOMAINS: readonly string[] = [
   'github.com',
@@ -338,6 +377,29 @@ export function classify(
       gmailCategories.add(cat);
       hardSignals.set(`gmail:${cat}`, `Gmail category: ${cat}`);
     }
+
+    const msgDomain = extractDomain(msg.fromAddr);
+    const isProductDomain =
+      msgDomain && PRODUCT_NOTIFICATION_DOMAINS.some((d) => matchesDomain(msgDomain, d));
+    if (
+      msgDomain &&
+      !isProductDomain &&
+      RECEIPT_AND_SHIPPING_DOMAINS.some((d) => matchesDomain(msgDomain, d))
+    ) {
+      hardSignals.set(
+        `commerce-domain:${msgDomain}`,
+        `Known commerce/shipping domain (${msgDomain})`,
+      );
+    }
+  }
+
+  // Also detect unambiguous transactional subjects (order confirmations, shipping/tracking, invoices)
+  // from unknown senders the user has never replied to.
+  if (hardSignals.size === 0 && softSignals.size === 0) {
+    const subjectsText = [thread.subject, ...thread.messages.map((m) => m.subject)].join('\n');
+    if (TRANSACTIONAL_SUBJECT_RE.test(subjectsText)) {
+      hardSignals.set('subject:transactional', 'Transactional order/shipping/invoice subject');
+    }
   }
 
   // Step 6: No signals at all -> plain mail from unknown sender defaults to personal.
@@ -375,10 +437,15 @@ export function classify(
 
   let bucket = 'other';
 
-  // 5.1 Receipts
-  if (RECEIPT_RE.test(fullText)) {
+  // 5.1 Receipts (keywords or known commerce/shipping carrier domains, excluding product notification subdomains like aws.amazon.com)
+  const matchedCommerceDomain = senderEntries.some(
+    (entry) =>
+      !PRODUCT_NOTIFICATION_DOMAINS.some((d) => matchesDomain(entry.domain, d)) &&
+      RECEIPT_AND_SHIPPING_DOMAINS.some((d) => matchesDomain(entry.domain, d)),
+  );
+  if (RECEIPT_RE.test(fullText) || matchedCommerceDomain) {
     bucket = 'receipts';
-    reasons.push('Matched receipt/order keywords');
+    reasons.push('Matched receipt/order/shipping signal');
   }
 
   // 5.2 Notifications (known product domains or 2FA / security patterns)
