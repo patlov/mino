@@ -74,6 +74,7 @@ export function App() {
   const refreshInbox = useMailStore((s) => s.refreshInbox);
   const updateSyncStatus = useMailStore((s) => s.updateSyncStatus);
   const setClassifierProgress = useMailStore((s) => s.setClassifierProgress);
+  const setUpdateProgress = useMailStore((s) => s.setUpdateProgress);
   const setHoveredLinkUrl = useMailStore((s) => s.setHoveredLinkUrl);
   const bootError = useMailStore((s) => s.bootError);
   const composer = useMailStore((s) => s.composer);
@@ -128,6 +129,9 @@ export function App() {
     const unsubClassifierProgress = window.mail.onClassifierProgress((progress) => {
       setClassifierProgress(progress);
     });
+    const unsubUpdateProgress = window.mail.onUpdateProgress((progress) => {
+      setUpdateProgress(progress);
+    });
     const unsubLinkHover = window.mail.onLinkHoverChanged((url) => {
       setHoveredLinkUrl(url);
     });
@@ -149,16 +153,31 @@ export function App() {
     const updateTimer = window.setTimeout(() => {
       void useMailStore.getState().checkForUpdates();
     }, 4000);
+    const updateInterval = window.setInterval(
+      () => {
+        void useMailStore.getState().checkForUpdates();
+      },
+      4 * 60 * 60 * 1000,
+    );
 
     return () => {
       window.clearTimeout(updateTimer);
+      window.clearInterval(updateInterval);
       unsubThreads();
       unsubSyncStatus();
       unsubClassifierProgress();
+      unsubUpdateProgress();
       unsubLinkHover();
       unsubFocusThread();
     };
-  }, [bootstrap, refreshInbox, updateSyncStatus, setClassifierProgress, setHoveredLinkUrl]);
+  }, [
+    bootstrap,
+    refreshInbox,
+    updateSyncStatus,
+    setClassifierProgress,
+    setUpdateProgress,
+    setHoveredLinkUrl,
+  ]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {

@@ -4,6 +4,7 @@ import {
   IPC_CHANNELS,
   type MailApi,
   type SyncStatus,
+  type UpdateInstallProgress,
 } from '../shared/ipc.js';
 
 function subscribe<T>(channel: string, listener: (payload: T) => void): () => void {
@@ -68,6 +69,7 @@ const mailApi: MailApi = {
   capturePaperCutContext: () => ipcRenderer.invoke(IPC_CHANNELS.capturePaperCutContext),
   submitPaperCutReport: (input) => ipcRenderer.invoke(IPC_CHANNELS.submitPaperCutReport, input),
   checkForUpdates: () => ipcRenderer.invoke(IPC_CHANNELS.checkForUpdates),
+  installUpdate: () => ipcRenderer.invoke(IPC_CHANNELS.installUpdate),
   openUpdateUrl: (url) => ipcRenderer.invoke(IPC_CHANNELS.openUpdateUrl, url),
   getMessageDetail: (messageId) => ipcRenderer.invoke(IPC_CHANNELS.getMessageDetail, messageId),
   openAttachment: (attachmentId) => ipcRenderer.invoke(IPC_CHANNELS.openAttachment, attachmentId),
@@ -77,6 +79,8 @@ const mailApi: MailApi = {
     subscribe<SyncStatus>(IPC_CHANNELS.syncStatusChanged, listener),
   onClassifierProgress: (listener) =>
     subscribe<ClassifierProgress>(IPC_CHANNELS.classifierProgress, listener),
+  onUpdateProgress: (listener) =>
+    subscribe<UpdateInstallProgress>(IPC_CHANNELS.updateProgress, listener),
   onLinkHoverChanged: (listener) => subscribe<string>(IPC_CHANNELS.linkHoverChanged, listener),
   onFocusThreadRequested: (listener) =>
     subscribe<number>(IPC_CHANNELS.focusThreadRequested, listener),

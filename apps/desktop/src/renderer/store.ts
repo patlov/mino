@@ -19,6 +19,7 @@ import type {
   ThreadListItem,
   UpdateAppSettingsInput,
   UpdateCheckResult,
+  UpdateInstallProgress,
 } from '../shared/ipc.js';
 
 export type ActiveView = 'inbox' | 'starred' | 'search';
@@ -85,6 +86,8 @@ export interface MailStoreState {
   outboxCount: number;
   hoveredLinkUrl: string;
   updateInfo: UpdateCheckResult | null;
+  updateProgress: UpdateInstallProgress | null;
+  dismissedUpdateVersion: string | null;
   checkingUpdates: boolean;
   classifierProgress: ClassifierProgress | null;
   health: HealthResponse | null;
@@ -139,7 +142,11 @@ export interface MailStoreState {
   setHoveredLinkUrl: (url: string) => void;
   updateSyncStatus: (status: SyncStatus) => void;
   checkForUpdates: () => Promise<UpdateCheckResult | null>;
+  installUpdate: () => Promise<{ ok: boolean; error?: string }>;
+  setUpdateProgress: (progress: UpdateInstallProgress | null) => void;
+  dismissUpdatePill: (version: string) => void;
   openUpdateDownload: () => Promise<void>;
+  openUpdateReleasePage: () => Promise<void>;
 }
 
 function toStatusMap(statuses: SyncStatus[]): Record<string, SyncStatus> {
@@ -243,6 +250,8 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
   outboxCount: 0,
   hoveredLinkUrl: '',
   updateInfo: null,
+  updateProgress: null,
+  dismissedUpdateVersion: null,
   checkingUpdates: false,
   classifierProgress: null,
   health: null,
@@ -950,9 +959,57 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
     }
   },
 
+  installUpdate: async () => {
+    const info = get().updateInfo;
+    const version = info?.latestVersion ?? 'latest';
+    set({
+      updateProgress: {
+        stage: 'downloading',
+        version,
+        percent: 0,
+        message: `Starting update to v${version}…`,
+      },
+    });
+    try {
+      const res = await window.mail.installUpdate();
+      if (!res.ok) {
+        set({
+          updateProgress: {
+            stage: 'error',
+            version,
+            percent: 0,
+            error: res.error || 'Update failed.',
+          },
+        });
+      }
+      return res;
+    } catch (err) {
+      const error = err instanceof Error ? err.message : 'Update failed.';
+      set({
+        updateProgress: { stage: 'error', version, percent: 0, error },
+      });
+      return { ok: false, error };
+    }
+  },
+
+  setUpdateProgress: (progress) => {
+    set({ updateProgress: progress });
+  },
+
+  dismissUpdatePill: (version) => {
+    set({ dismissedUpdateVersion: version });
+  },
+
   openUpdateDownload: async () => {
     const info = get().updateInfo;
     const url = info?.dmgUrl ?? info?.releaseUrl;
+    if (!url) return;
+    await window.mail.openUpdateUrl(url);
+  },
+
+  openUpdateReleasePage: async () => {
+    const info = get().updateInfo;
+    const url = info?.releaseUrl ?? info?.dmgUrl;
     if (!url) return;
     await window.mail.openUpdateUrl(url);
   },

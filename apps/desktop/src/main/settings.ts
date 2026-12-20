@@ -7,6 +7,8 @@ import type {
 import type { MailDatabase } from './db/index.js';
 import type { SecretStore } from './secrets.js';
 
+export const GITHUB_UPDATE_TOKEN_SECRET = 'updates:github:token';
+
 export function llmApiKeySecretName(provider: LlmProviderKind): string {
   return `llm:classifier:api-key:${provider}`;
 }
@@ -79,6 +81,7 @@ export function getAppSettings(db: MailDatabase, secrets?: SecretStore): AppSett
   const llmEndpoint = (raw.get('llm_endpoint') ?? '').trim() || DEFAULT_LLM_ENDPOINTS[llmProvider];
   const llmModel = (raw.get('llm_model') ?? '').trim() || DEFAULT_LLM_MODELS[llmProvider];
   const llmHasApiKey = Boolean(secrets?.get(llmApiKeySecretName(llmProvider))?.trim());
+  const githubUpdateTokenSet = Boolean(secrets?.get(GITHUB_UPDATE_TOKEN_SECRET)?.trim());
   const rawUnknownPersonal = raw.get('llm_classify_unknown_personal');
   const llmClassifyUnknownPersonal =
     rawUnknownPersonal === undefined ? true : rawUnknownPersonal === 'true';
@@ -86,6 +89,7 @@ export function getAppSettings(db: MailDatabase, secrets?: SecretStore): AppSett
   return {
     syncWindowDays,
     paperCutRepo: (raw.get('papercut_repo') ?? '').trim(),
+    githubUpdateTokenSet,
     llmEnabled: raw.get('llm_enabled') === 'true',
     llmProvider,
     llmEndpoint,
@@ -138,6 +142,14 @@ export function updateAppSettings(
       secrets.delete(secretKey);
     } else {
       secrets.set(secretKey, input.llmApiKey.trim());
+    }
+  }
+
+  if (secrets && input.githubUpdateToken !== undefined) {
+    if (input.githubUpdateToken === null || input.githubUpdateToken.trim() === '') {
+      secrets.delete(GITHUB_UPDATE_TOKEN_SECRET);
+    } else {
+      secrets.set(GITHUB_UPDATE_TOKEN_SECRET, input.githubUpdateToken.trim());
     }
   }
 

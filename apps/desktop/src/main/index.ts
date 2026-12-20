@@ -15,10 +15,10 @@ import { autodiscoverImap } from './providers/imap/autodiscover.js';
 import { ImapProvider, testImapConnection } from './providers/imap/index.js';
 import { createFileSecretStore } from './secrets.js';
 import { buildAppShellCsp, classifyExternalUrl, isAllowedAppNavigation } from './security.js';
-import { getAppSettings } from './settings.js';
+import { GITHUB_UPDATE_TOKEN_SECRET, getAppSettings } from './settings.js';
 import { SyncManager } from './sync/manager.js';
 import { OutboxActionService } from './sync/outbox.js';
-import { checkForUpdates, isAllowedUpdateUrl } from './updates.js';
+import { checkForUpdates, installMacDmgUpdate, isAllowedUpdateUrl } from './updates.js';
 
 interface StoredGmailSecret {
   clientId: string;
@@ -381,8 +381,32 @@ app.whenReady().then(() => {
       checkForUpdates({
         currentVersion: app.getVersion(),
         repo: db ? getAppSettings(db, secrets).paperCutRepo : '',
+        githubToken: secrets.get(GITHUB_UPDATE_TOKEN_SECRET) ?? null,
         arch: process.arch,
       }),
+    installUpdate: async () => {
+      const githubToken = secrets.get(GITHUB_UPDATE_TOKEN_SECRET) ?? null;
+      const latest = await checkForUpdates({
+        currentVersion: app.getVersion(),
+        repo: db ? getAppSettings(db, secrets).paperCutRepo : '',
+        githubToken,
+        arch: process.arch,
+      });
+      if (!latest.updateAvailable || !latest.latestVersion) {
+        return {
+          ok: false,
+          error: latest.error || 'Mino is already up to date.',
+        };
+      }
+      return installMacDmgUpdate({
+        update: latest,
+        githubToken,
+        onProgress: (progress) => broadcast(IPC_CHANNELS.updateProgress, progress),
+        onRelaunchQuit: () => {
+          app.quit();
+        },
+      });
+    },
     openUpdateUrl: async (rawUrl) => {
       if (!isAllowedUpdateUrl(rawUrl)) {
         return { ok: false, error: 'Blocked non-GitHub update URL.' };

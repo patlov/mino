@@ -41,6 +41,7 @@ export const IPC_CHANNELS = {
   capturePaperCutContext: 'mail:capture-papercut-context',
   submitPaperCutReport: 'mail:submit-papercut-report',
   checkForUpdates: 'mail:check-for-updates',
+  installUpdate: 'mail:install-update',
   openUpdateUrl: 'mail:open-update-url',
   getMessageDetail: 'mail:get-message-detail',
   openAttachment: 'mail:open-attachment',
@@ -49,6 +50,7 @@ export const IPC_CHANNELS = {
   threadsChanged: 'mail:threads-changed',
   syncStatusChanged: 'mail:sync-status-changed',
   classifierProgress: 'mail:classifier-progress',
+  updateProgress: 'mail:update-progress',
   linkHoverChanged: 'mail:link-hover-changed',
   focusThreadRequested: 'mail:focus-thread-requested',
 } as const;
@@ -280,6 +282,7 @@ export type LlmProviderKind =
 export interface AppSettings {
   syncWindowDays: number;
   paperCutRepo: string;
+  githubUpdateTokenSet: boolean;
   llmEnabled: boolean;
   llmProvider: LlmProviderKind;
   llmEndpoint: string;
@@ -291,6 +294,7 @@ export interface AppSettings {
 export interface UpdateAppSettingsInput {
   syncWindowDays?: number;
   paperCutRepo?: string;
+  githubUpdateToken?: string | null;
   llmEnabled?: boolean;
   llmProvider?: LlmProviderKind;
   llmEndpoint?: string;
@@ -337,8 +341,29 @@ export interface UpdateCheckResult {
   updateAvailable: boolean;
   releaseUrl: string | null;
   dmgUrl: string | null;
+  dmgAssetApiUrl?: string | null;
+  canInstallInApp?: boolean;
   releaseNotes: string | null;
   checkedAt: number;
+  error?: string;
+}
+
+export type UpdateInstallStage =
+  'idle' | 'downloading' | 'mounting' | 'installing' | 'relaunching' | 'error';
+
+export interface UpdateInstallProgress {
+  stage: UpdateInstallStage;
+  version: string;
+  percent: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  message?: string;
+  error?: string;
+}
+
+export interface InstallUpdateResult {
+  ok: boolean;
+  relaunching?: boolean;
   error?: string;
 }
 
@@ -420,6 +445,7 @@ export interface MailApi {
   capturePaperCutContext(): Promise<PaperCutContext>;
   submitPaperCutReport(input: SubmitPaperCutInput): Promise<SubmitPaperCutResult>;
   checkForUpdates(): Promise<UpdateCheckResult>;
+  installUpdate(): Promise<InstallUpdateResult>;
   openUpdateUrl(url: string): Promise<{ ok: boolean; error?: string }>;
   getMessageDetail(messageId: number): Promise<MessageDetail | null>;
   openAttachment(attachmentId: number): Promise<{ ok: boolean; error?: string }>;
@@ -427,6 +453,7 @@ export interface MailApi {
   onThreadsChanged(listener: (accountId: string) => void): () => void;
   onSyncStatusChanged(listener: (status: SyncStatus) => void): () => void;
   onClassifierProgress(listener: (progress: ClassifierProgress) => void): () => void;
+  onUpdateProgress(listener: (progress: UpdateInstallProgress) => void): () => void;
   onLinkHoverChanged(listener: (url: string) => void): () => void;
   onFocusThreadRequested(listener: (threadId: number) => void): () => void;
 }

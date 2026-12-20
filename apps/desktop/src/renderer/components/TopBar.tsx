@@ -102,13 +102,20 @@ export function TopBar() {
   const openNewComposer = useMailStore((s) => s.openNewComposer);
   const openDraftComposer = useMailStore((s) => s.openDraftComposer);
   const updateInfo = useMailStore((s) => s.updateInfo);
+  const updateProgress = useMailStore((s) => s.updateProgress);
+  const dismissedUpdateVersion = useMailStore((s) => s.dismissedUpdateVersion);
+  const installUpdate = useMailStore((s) => s.installUpdate);
+  const dismissUpdatePill = useMailStore((s) => s.dismissUpdatePill);
   const openUpdateDownload = useMailStore((s) => s.openUpdateDownload);
+  const openUpdateReleasePage = useMailStore((s) => s.openUpdateReleasePage);
   const classifierProgress = useMailStore((s) => s.classifierProgress);
 
   const [showDraftsMenu, setShowDraftsMenu] = useState(false);
   const [showAccountsMenu, setShowAccountsMenu] = useState(false);
+  const [showUpdatePopover, setShowUpdatePopover] = useState(false);
   const draftsMenuRef = useRef<HTMLDivElement>(null);
   const accountsMenuRef = useRef<HTMLDivElement>(null);
+  const updateMenuRef = useRef<HTMLDivElement>(null);
   const accountsTriggerRef = useRef<HTMLButtonElement>(null);
   const accountsPopupRef = useRef<HTMLDivElement>(null);
   const isMac =
@@ -128,7 +135,7 @@ export function TopBar() {
   }, [showAccountsMenu]);
 
   useEffect(() => {
-    if (!showDraftsMenu && !showAccountsMenu) {
+    if (!showDraftsMenu && !showAccountsMenu && !showUpdatePopover) {
       return;
     }
     const handlePointerDown = (event: MouseEvent) => {
@@ -146,6 +153,13 @@ export function TopBar() {
       ) {
         setShowAccountsMenu(false);
       }
+      if (
+        showUpdatePopover &&
+        updateMenuRef.current &&
+        !updateMenuRef.current.contains(event.target as Node)
+      ) {
+        setShowUpdatePopover(false);
+      }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -153,6 +167,7 @@ export function TopBar() {
         const wasAccounts = showAccountsMenu;
         setShowDraftsMenu(false);
         setShowAccountsMenu(false);
+        setShowUpdatePopover(false);
         if (wasAccounts) {
           accountsTriggerRef.current?.focus();
         }
@@ -178,7 +193,7 @@ export function TopBar() {
       document.removeEventListener('mousedown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [showDraftsMenu, showAccountsMenu]);
+  }, [showDraftsMenu, showAccountsMenu, showUpdatePopover]);
 
   useEffect(() => {
     if (drafts.length === 0 && showDraftsMenu) {
@@ -353,17 +368,160 @@ export function TopBar() {
             </span>
           </button>
         )}
-        {updateInfo?.updateAvailable && updateInfo.latestVersion && (
-          <button
-            type="button"
-            onClick={() => void openUpdateDownload()}
-            title={`Download Mino v${updateInfo.latestVersion} (.dmg)`}
-            className="inline-flex h-6 items-center gap-1 rounded-full bg-accent/12 px-2.5 text-[11px] font-medium text-accent ring-1 ring-accent/25 transition-colors hover:bg-accent/18 dark:bg-accent/20 dark:text-[#A9B1FA] dark:ring-accent/35 dark:hover:bg-accent/28"
-          >
-            <span className="h-1.5 w-1.5 rounded-full bg-accent dark:bg-[#8B95F6]" />
-            <span>Update v{updateInfo.latestVersion}</span>
-          </button>
-        )}
+        {updateInfo?.updateAvailable &&
+          updateInfo.latestVersion &&
+          dismissedUpdateVersion !== updateInfo.latestVersion &&
+          (() => {
+            const isInstalling =
+              updateProgress !== null &&
+              (updateProgress.stage === 'downloading' ||
+                updateProgress.stage === 'mounting' ||
+                updateProgress.stage === 'installing' ||
+                updateProgress.stage === 'relaunching');
+            const pillLabel = isInstalling
+              ? updateProgress.stage === 'downloading'
+                ? `${updateProgress.percent}%`
+                : updateProgress.stage === 'relaunching'
+                  ? 'Restarting…'
+                  : 'Installing…'
+              : `Update · v${updateInfo.latestVersion}`;
+            return (
+              <div ref={updateMenuRef} className="relative">
+                <button
+                  type="button"
+                  aria-expanded={showUpdatePopover}
+                  aria-haspopup="dialog"
+                  onClick={() => setShowUpdatePopover((v) => !v)}
+                  title={`Mino v${updateInfo.latestVersion} is available`}
+                  className="inline-flex h-[22px] items-center gap-1.5 rounded-full bg-[#5E6AD2]/10 px-2 text-[11px] font-medium text-[#4752B8] ring-1 ring-[#5E6AD2]/22 transition-colors hover:bg-[#5E6AD2]/16 dark:bg-[#717CE6]/16 dark:text-[#B7BEFC] dark:ring-[#717CE6]/30 dark:hover:bg-[#717CE6]/24"
+                >
+                  {isInstalling ? (
+                    <span className="h-2.5 w-2.5 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
+                  ) : (
+                    <svg
+                      aria-hidden="true"
+                      className="h-3 w-3"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.7"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M8 12.25V3.75" />
+                      <path d="M4.5 7 8 3.5 11.5 7" />
+                    </svg>
+                  )}
+                  <span className="tabular-nums">{pillLabel}</span>
+                </button>
+
+                {showUpdatePopover && (
+                  <div
+                    role="dialog"
+                    aria-label="Mino update available"
+                    className="animate-modal-in absolute top-[calc(100%+8px)] right-0 z-50 w-[276px] rounded-xl bg-white p-3.5 shadow-[0_16px_44px_rgba(0,0,0,0.16)] ring-1 ring-black/[0.08] dark:bg-[#191B21] dark:shadow-[0_20px_50px_rgba(0,0,0,0.65)] dark:ring-white/[0.1]"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12.5px] font-semibold tracking-[-0.01em] text-neutral-900 dark:text-[#EDEDEF]">
+                        Update available
+                      </span>
+                      <span className="rounded bg-black/[0.05] px-1.5 py-0.5 font-mono text-[10.5px] text-neutral-600 dark:bg-white/[0.07] dark:text-[#9A9CA5]">
+                        v{updateInfo.currentVersion} → v{updateInfo.latestVersion}
+                      </span>
+                    </div>
+
+                    {updateInfo.releaseNotes && (
+                      <p className="mt-2 line-clamp-3 whitespace-pre-line text-[11.5px] leading-relaxed text-neutral-600 dark:text-[#9A9CA5]">
+                        {updateInfo.releaseNotes}
+                      </p>
+                    )}
+
+                    {isInstalling && updateProgress && (
+                      <div className="mt-3 space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px] text-neutral-600 dark:text-[#9A9CA5]">
+                          <span className="truncate">{updateProgress.message || 'Updating…'}</span>
+                          <span className="tabular-nums font-mono">{updateProgress.percent}%</span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/[0.07] dark:bg-white/[0.09]">
+                          <div
+                            style={{ width: `${Math.max(4, updateProgress.percent)}%` }}
+                            className="h-full rounded-full bg-[#5E6AD2] transition-all duration-200 dark:bg-[#717CE6]"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {updateProgress?.stage === 'error' && updateProgress.error && (
+                      <p className="mt-2.5 rounded-md bg-red-500/10 px-2.5 py-1.5 text-[11px] text-red-600 dark:text-red-400">
+                        {updateProgress.error}
+                      </p>
+                    )}
+
+                    <div className="mt-3 flex items-center gap-1.5">
+                      {updateInfo.canInstallInApp ? (
+                        <button
+                          type="button"
+                          disabled={isInstalling}
+                          onClick={() => void installUpdate()}
+                          className="flex-1 rounded-[7px] bg-[#5E6AD2] px-2.5 py-1.5 text-[12px] font-medium text-white transition-colors hover:bg-[#525EC4] disabled:opacity-50 dark:bg-[#717CE6] dark:hover:bg-[#808BEB]"
+                        >
+                          {isInstalling ? 'Updating…' : 'Update & Restart'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowUpdatePopover(false);
+                            void openUpdateDownload();
+                          }}
+                          className="flex-1 rounded-[7px] bg-[#5E6AD2] px-2.5 py-1.5 text-[12px] font-medium text-white transition-colors hover:bg-[#525EC4] dark:bg-[#717CE6] dark:hover:bg-[#808BEB]"
+                        >
+                          Download {updateInfo.dmgUrl ? '.dmg' : 'Release'}
+                        </button>
+                      )}
+                      {!isInstalling && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowUpdatePopover(false);
+                            dismissUpdatePill(updateInfo.latestVersion ?? '');
+                          }}
+                          className="rounded-[7px] px-2.5 py-1.5 text-[11.5px] font-medium text-neutral-500 transition-colors hover:bg-black/[0.05] hover:text-neutral-800 dark:text-[#8E9099] dark:hover:bg-white/[0.07] dark:hover:text-[#EDEDEF]"
+                        >
+                          Later
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="mt-2 flex items-center justify-between border-t border-black/[0.06] pt-2 text-[11px] dark:border-white/[0.07]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowUpdatePopover(false);
+                          void openUpdateReleasePage();
+                        }}
+                        className="text-neutral-500 transition-colors hover:text-neutral-900 dark:text-[#8E9099] dark:hover:text-[#EDEDEF]"
+                      >
+                        View release on GitHub ↗
+                      </button>
+                      {updateInfo.canInstallInApp && updateInfo.dmgUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowUpdatePopover(false);
+                            void openUpdateDownload();
+                          }}
+                          className="text-neutral-400 transition-colors hover:text-neutral-700 dark:text-[#70727C] dark:hover:text-[#C5C7D0]"
+                        >
+                          Manual .dmg
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         <button
           type="button"
           onClick={() => openNewComposer()}

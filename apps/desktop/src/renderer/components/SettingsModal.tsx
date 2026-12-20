@@ -67,13 +67,16 @@ export function SettingsModal() {
   const testAiClassifier = useMailStore((s) => s.testAiClassifier);
   const classifierProgress = useMailStore((s) => s.classifierProgress);
   const updateInfo = useMailStore((s) => s.updateInfo);
+  const updateProgress = useMailStore((s) => s.updateProgress);
   const checkingUpdates = useMailStore((s) => s.checkingUpdates);
   const checkForUpdates = useMailStore((s) => s.checkForUpdates);
+  const installUpdate = useMailStore((s) => s.installUpdate);
   const openUpdateDownload = useMailStore((s) => s.openUpdateDownload);
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('accounts');
   const [syncWindowDays, setSyncWindowDays] = useState(90);
   const [paperCutRepo, setPaperCutRepo] = useState('');
+  const [githubTokenInput, setGithubTokenInput] = useState('');
   const [llmEnabled, setLlmEnabled] = useState(false);
   const [llmProvider, setLlmProvider] = useState<LlmProviderKind>('ollama-decision');
   const [llmEndpoint, setLlmEndpoint] = useState(DEFAULT_ENDPOINTS['ollama-decision']);
@@ -97,6 +100,7 @@ export function SettingsModal() {
     initializedForOpenRef.current = true;
     setSyncWindowDays(settings.syncWindowDays);
     setPaperCutRepo(settings.paperCutRepo);
+    setGithubTokenInput('');
     setLlmEnabled(settings.llmEnabled);
     setLlmProvider(settings.llmProvider);
     setLlmEndpoint(settings.llmEndpoint);
@@ -128,6 +132,7 @@ export function SettingsModal() {
   const isClassifying = rerunning || Boolean(classifierProgress?.running);
 
   async function saveCurrentForm() {
+    const tokenChanged = githubTokenInput.trim().length > 0;
     await updateSettings({
       syncWindowDays,
       paperCutRepo,
@@ -137,8 +142,13 @@ export function SettingsModal() {
       llmModel,
       llmClassifyUnknownPersonal,
       ...(llmApiKeyInput.trim() ? { llmApiKey: llmApiKeyInput.trim() } : {}),
+      ...(tokenChanged ? { githubUpdateToken: githubTokenInput.trim() } : {}),
     });
     setLlmApiKeyInput('');
+    setGithubTokenInput('');
+    if (tokenChanged) {
+      void checkForUpdates();
+    }
   }
 
   async function handleSave() {
@@ -783,37 +793,119 @@ export function SettingsModal() {
                     </button>
                   </div>
 
-                  {updateInfo && (
-                    <div className="flex items-center justify-between gap-3 rounded-lg border border-black/[0.07] bg-neutral-50/80 px-4 py-3 text-[12.5px] dark:border-white/[0.08] dark:bg-white/[0.025]">
-                      {updateInfo.updateAvailable && updateInfo.latestVersion ? (
-                        <>
-                          <span className="font-medium text-neutral-900 dark:text-[#EDEDEF]">
-                            Mino v{updateInfo.latestVersion} is available
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => void openUpdateDownload()}
-                            className="shrink-0 rounded-[6px] bg-[#5E6AD2] px-3 py-1 text-[12px] font-medium text-white transition-colors hover:bg-[#525EC4] dark:bg-[#717CE6] dark:hover:bg-[#808BEB]"
-                          >
-                            Download {updateInfo.dmgUrl ? '.dmg' : 'Release'}
-                          </button>
-                        </>
-                      ) : updateInfo.error ? (
-                        <span className="text-neutral-500 dark:text-[#8E9099]">
-                          Couldn’t check GitHub Releases ({updateInfo.error}).
-                        </span>
-                      ) : updateInfo.latestVersion ? (
-                        <span className="text-emerald-700 dark:text-emerald-400">
-                          You’re up to date (v{updateInfo.currentVersion}).
-                        </span>
-                      ) : (
-                        <span className="text-neutral-500 dark:text-[#8E9099]">
-                          No GitHub Releases published yet for{' '}
-                          {paperCutRepo.trim() || 'patlov/mino'}.
-                        </span>
+                  {updateInfo &&
+                    (() => {
+                      const isUpdating =
+                        updateProgress !== null &&
+                        (updateProgress.stage === 'downloading' ||
+                          updateProgress.stage === 'mounting' ||
+                          updateProgress.stage === 'installing' ||
+                          updateProgress.stage === 'relaunching');
+                      return (
+                        <div className="space-y-2.5 rounded-lg border border-black/[0.07] bg-neutral-50/80 px-4 py-3 text-[12.5px] dark:border-white/[0.08] dark:bg-white/[0.025]">
+                          <div className="flex items-center justify-between gap-3">
+                            {updateInfo.updateAvailable && updateInfo.latestVersion ? (
+                              <>
+                                <span className="font-medium text-neutral-900 dark:text-[#EDEDEF]">
+                                  Mino v{updateInfo.latestVersion} is available
+                                </span>
+                                <div className="flex shrink-0 items-center gap-2">
+                                  {updateInfo.canInstallInApp ? (
+                                    <button
+                                      type="button"
+                                      disabled={isUpdating}
+                                      onClick={() => void installUpdate()}
+                                      className="rounded-[6px] bg-[#5E6AD2] px-3 py-1 text-[12px] font-medium text-white transition-colors hover:bg-[#525EC4] disabled:opacity-50 dark:bg-[#717CE6] dark:hover:bg-[#808BEB]"
+                                    >
+                                      {isUpdating ? 'Updating…' : 'Update & Restart'}
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => void openUpdateDownload()}
+                                      className="rounded-[6px] bg-[#5E6AD2] px-3 py-1 text-[12px] font-medium text-white transition-colors hover:bg-[#525EC4] dark:bg-[#717CE6] dark:hover:bg-[#808BEB]"
+                                    >
+                                      Download {updateInfo.dmgUrl ? '.dmg' : 'Release'}
+                                    </button>
+                                  )}
+                                </div>
+                              </>
+                            ) : updateInfo.error ? (
+                              <span className="text-neutral-500 dark:text-[#8E9099]">
+                                Couldn’t check GitHub Releases ({updateInfo.error}).
+                              </span>
+                            ) : updateInfo.latestVersion ? (
+                              <span className="text-emerald-700 dark:text-emerald-400">
+                                You’re up to date (v{updateInfo.currentVersion}).
+                              </span>
+                            ) : (
+                              <span className="text-neutral-500 dark:text-[#8E9099]">
+                                No public GitHub Releases found for{' '}
+                                <code className="font-mono">
+                                  {paperCutRepo.trim() || 'patlov/mino'}
+                                </code>
+                                . If the repository is private, add a read-only GitHub token below
+                                or make the repository public.
+                              </span>
+                            )}
+                          </div>
+
+                          {isUpdating && updateProgress && (
+                            <div className="space-y-1.5 pt-1">
+                              <div className="flex items-center justify-between text-[11.5px] text-neutral-600 dark:text-[#9A9CA5]">
+                                <span>{updateProgress.message || 'Updating…'}</span>
+                                <span className="tabular-nums font-mono">
+                                  {updateProgress.percent}%
+                                </span>
+                              </div>
+                              <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/[0.07] dark:bg-white/[0.09]">
+                                <div
+                                  style={{ width: `${Math.max(4, updateProgress.percent)}%` }}
+                                  className="h-full rounded-full bg-[#5E6AD2] transition-all duration-200 dark:bg-[#717CE6]"
+                                />
+                              </div>
+                            </div>
+                          )}
+
+                          {updateProgress?.stage === 'error' && updateProgress.error && (
+                            <p className="rounded-md bg-red-500/10 px-2.5 py-1.5 text-[11.5px] text-red-600 dark:text-red-400">
+                              {updateProgress.error}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex max-w-md items-center justify-between">
+                      <span className="text-[11.5px] font-medium text-neutral-600 dark:text-neutral-400">
+                        GitHub token (optional, only needed for private repos)
+                      </span>
+                      {settings?.githubUpdateTokenSet && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await updateSettings({ githubUpdateToken: null });
+                            setSavedNotice('GitHub update token removed.');
+                          }}
+                          className="text-[11px] font-medium text-red-600 hover:underline dark:text-red-400"
+                        >
+                          Remove saved token
+                        </button>
                       )}
                     </div>
-                  )}
+                    <input
+                      type="password"
+                      value={githubTokenInput}
+                      onChange={(e) => setGithubTokenInput(e.target.value)}
+                      placeholder={
+                        settings?.githubUpdateTokenSet
+                          ? 'Saved in Keychain — enter new token to replace'
+                          : 'ghp_… or github_pat_… (Contents: Read-only)'
+                      }
+                      className="h-8.5 w-full max-w-md rounded-md border border-neutral-200 bg-white px-2.5 font-mono text-[12px] text-neutral-900 outline-none focus:border-[#5E6AD2] dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                    />
+                  </div>
                 </div>
 
                 <div className="space-y-2.5 border-t border-black/[0.06] pt-5 dark:border-white/[0.07]">

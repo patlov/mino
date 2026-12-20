@@ -9,6 +9,7 @@ import {
   type ComposeDraftInput,
   type ConnectionTestResult,
   type ImapAccountInput,
+  type InstallUpdateResult,
   IPC_CHANNELS,
   type MoveSenderInput,
   type PaperCutContext,
@@ -64,6 +65,7 @@ export interface IpcDependencies {
   capturePaperCutContext?: () => Promise<PaperCutContext>;
   submitPaperCutReport?: (input: SubmitPaperCutInput) => Promise<SubmitPaperCutResult>;
   checkForUpdates?: () => Promise<UpdateCheckResult>;
+  installUpdate?: () => Promise<InstallUpdateResult>;
   openUpdateUrl?: (url: string) => Promise<{ ok: boolean; error?: string }>;
   onThreadsChanged?: (accountId: string) => void;
   onClassifierProgress?: (progress: ClassifierProgress) => void;
@@ -460,6 +462,13 @@ export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDepen
       };
     }
     return deps.checkForUpdates();
+  });
+
+  ipc.handle(IPC_CHANNELS.installUpdate, async () => {
+    if (!deps.installUpdate) {
+      return { ok: false, error: 'In-app update installation is unavailable.' };
+    }
+    return deps.installUpdate();
   });
 
   ipc.handle(IPC_CHANNELS.openUpdateUrl, async (_event, url: string) => {
