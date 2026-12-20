@@ -156,16 +156,34 @@ export function buildInboxDisplayRows({
 function getRowHeight(row: DisplayRow): number {
   switch (row.kind) {
     case 'thread':
-      return 76;
+      return 78;
     case 'divider':
-      return 30;
+      return 34;
     case 'stack-collapsed':
-      return 66;
+      return 72;
     case 'stack-expanded-header':
       return 42;
     case 'stack-thread':
-      return 74;
+      return 78;
   }
+}
+
+function formatStackSenders(stack: StackGroupItem): string {
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const thread of stack.threads) {
+    const label = formatThreadSender(thread).split(',')[0]?.trim();
+    if (!label) continue;
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    names.push(label);
+    if (names.length >= 3) break;
+  }
+  if (names.length > 0) {
+    return names.join(', ');
+  }
+  return stack.latestSender.trim() || stack.latestSubject.trim() || '(No preview)';
 }
 
 function formatShortDate(timestampMs: number): string {
@@ -376,6 +394,8 @@ interface ThreadRowContentProps {
   bucketLabel?: string;
   onSelect: (threadId: number) => void;
   onToggleMultiSelect: (threadId: number) => void;
+  onQuickArchive: (threadId: number) => void;
+  onQuickStar: (threadId: number, starred: boolean) => void;
 }
 
 function ThreadRowButton({
@@ -388,145 +408,204 @@ function ThreadRowButton({
   bucketLabel,
   onSelect,
   onToggleMultiSelect,
+  onQuickArchive,
+  onQuickStar,
 }: ThreadRowContentProps) {
   const isUnread = thread.unreadCount > 0;
   const sender = formatThreadSender(thread);
 
-  const rowBgClass = isSelected
-    ? 'bg-blue-50/90 dark:bg-blue-950/40'
+  // Pino/Linear selection: flat quiet fill (NO card shadow/ring — only Stacks are elevated cards)
+  const cardSurfaceClass = isSelected
+    ? 'bg-black/[0.06] dark:bg-white/[0.08]'
     : isMultiSelected
-      ? 'bg-blue-50/50 dark:bg-blue-950/25'
+      ? 'bg-accent/[0.08] ring-1 ring-accent/25 dark:bg-accent/[0.16] dark:ring-accent/30'
       : isFocused
-        ? 'bg-neutral-100/80 dark:bg-neutral-900/90'
-        : indented
-          ? 'bg-neutral-50/40 hover:bg-neutral-100/70 dark:bg-neutral-900/25 dark:hover:bg-neutral-900/70'
-          : 'hover:bg-neutral-50 dark:hover:bg-neutral-900/70';
-
-  const borderLeftClass = indented
-    ? `pl-5 border-l-2 ${
-        isSelected || isFocused
-          ? 'border-l-blue-500 dark:border-l-blue-400'
-          : 'border-l-neutral-200 dark:border-l-neutral-800'
-      }`
-    : 'pl-2.5';
-
-  const focusRingClass = isFocused
-    ? 'ring-1 ring-inset ring-blue-500/60 dark:ring-blue-400/60'
-    : '';
+        ? 'bg-black/[0.03] ring-1 ring-inset ring-accent/40 dark:bg-white/[0.045] dark:ring-accent/45'
+        : 'hover:bg-black/[0.035] dark:hover:bg-white/[0.04]';
 
   const showCheckboxAlways = isMultiSelected || hasAnyMultiSelect;
 
   return (
-    <div
-      data-focused={isFocused ? 'true' : undefined}
-      className={`group flex h-full w-full items-stretch border-b border-neutral-100 transition-colors dark:border-neutral-800/80 ${borderLeftClass} ${rowBgClass} ${focusRingClass}`}
-    >
-      <div className="flex shrink-0 items-start pt-3 pr-1.5">
-        <label
-          title="Select (X)"
-          className="relative flex h-4 w-4 cursor-pointer items-center justify-center rounded"
-        >
-          <input
-            type="checkbox"
-            checked={isMultiSelected}
-            onChange={() => onToggleMultiSelect(thread.id)}
-            aria-label={`Select conversation: ${thread.subject || '(No subject)'}`}
-            className="peer sr-only"
-          />
-          {!showCheckboxAlways && isUnread && (
-            <span className="h-2 w-2 rounded-full bg-blue-500 group-hover:hidden group-focus-within:hidden" />
-          )}
-          <span
-            className={`flex h-3.5 w-3.5 items-center justify-center rounded-[3px] border transition-colors peer-focus-visible:outline-2 peer-focus-visible:outline-blue-500 ${
-              isMultiSelected
-                ? 'border-blue-600 bg-blue-600 text-white dark:border-blue-500 dark:bg-blue-500'
-                : showCheckboxAlways
-                  ? 'border-neutral-300 bg-white hover:border-neutral-400 dark:border-neutral-600 dark:bg-neutral-900 dark:hover:border-neutral-500'
-                  : 'hidden border-neutral-300 bg-white group-hover:flex group-focus-within:flex hover:border-neutral-400 dark:border-neutral-600 dark:bg-neutral-900 dark:hover:border-neutral-500'
-            }`}
-          >
-            {isMultiSelected && (
-              <svg
-                aria-hidden="true"
-                className="h-2.5 w-2.5"
-                viewBox="0 0 12 12"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M2.5 6.25 4.75 8.5 9.5 3.5" />
-              </svg>
-            )}
-          </span>
-        </label>
-      </div>
-
-      <button
-        type="button"
-        onClick={() => onSelect(thread.id)}
-        aria-current={isSelected ? 'true' : undefined}
-        className="flex min-w-0 flex-1 items-start py-2.5 pr-3.5 text-left outline-none"
+    <div className={`h-full w-full py-0.5 ${indented ? 'pr-2 pl-5' : 'px-2'}`}>
+      <div
+        data-focused={isFocused ? 'true' : undefined}
+        className={`group relative flex h-full w-full items-stretch rounded-[8px] transition-all duration-100 ${cardSurfaceClass}`}
       >
-        <div className="min-w-0 flex-1">
-          <div className="flex items-baseline justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1.5">
-              {showCheckboxAlways && isUnread && (
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500" />
+        {indented && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1 bottom-1 -left-2.5 w-px bg-black/[0.08] dark:bg-white/[0.09]"
+          />
+        )}
+
+        {/* Fixed 28px left gutter keeps every sender name aligned on the exact same vertical axis */}
+        <div className="flex w-7 shrink-0 items-start justify-center pt-[13px]">
+          <label
+            title="Select (X)"
+            className="relative flex h-4 w-4 cursor-pointer items-center justify-center rounded"
+          >
+            <input
+              type="checkbox"
+              checked={isMultiSelected}
+              onChange={() => onToggleMultiSelect(thread.id)}
+              aria-label={`Select conversation: ${thread.subject || '(No subject)'}`}
+              className="peer sr-only"
+            />
+            {!showCheckboxAlways && isUnread && (
+              <span className="h-[6px] w-[6px] rounded-full bg-[#5E6AD2] group-hover:hidden group-focus-within:hidden dark:bg-[#717CE6]" />
+            )}
+            <span
+              className={`flex h-3.5 w-3.5 items-center justify-center rounded-[4px] border transition-colors peer-focus-visible:outline-2 peer-focus-visible:outline-[#5E6AD2] ${
+                isMultiSelected
+                  ? 'border-[#5E6AD2] bg-[#5E6AD2] text-white dark:border-[#717CE6] dark:bg-[#717CE6]'
+                  : showCheckboxAlways
+                    ? 'border-black/20 bg-white hover:border-black/35 dark:border-white/20 dark:bg-[#141518] dark:hover:border-white/35'
+                    : 'hidden border-black/20 bg-white group-hover:flex group-focus-within:flex hover:border-black/35 dark:border-white/20 dark:bg-[#141518] dark:hover:border-white/35'
+              }`}
+            >
+              {isMultiSelected && (
+                <svg
+                  aria-hidden="true"
+                  className="h-2.5 w-2.5"
+                  viewBox="0 0 12 12"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M2.5 6.25 4.75 8.5 9.5 3.5" />
+                </svg>
               )}
-              <span
-                className={`truncate text-[13.5px] leading-5 ${
-                  isUnread
-                    ? 'font-semibold text-neutral-950 dark:text-white'
-                    : 'font-medium text-neutral-800 dark:text-neutral-200'
-                }`}
-              >
-                {sender}
+            </span>
+          </label>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onSelect(thread.id)}
+          aria-current={isSelected ? 'true' : undefined}
+          className="flex min-w-0 flex-1 items-start py-2 pr-3 text-left outline-none"
+        >
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                {showCheckboxAlways && isUnread && (
+                  <span className="h-[5px] w-[5px] shrink-0 rounded-full bg-[#5E6AD2] dark:bg-[#717CE6]" />
+                )}
+                <span
+                  className={`truncate text-[13px] leading-[18px] tracking-[-0.011em] ${
+                    isUnread
+                      ? 'font-semibold text-neutral-950 dark:text-[#F4F5F8]'
+                      : 'font-medium text-neutral-800 dark:text-[#D5D7DE]'
+                  }`}
+                >
+                  {sender}
+                </span>
+                {thread.messageCount > 1 && (
+                  <span className="shrink-0 tabular-nums rounded bg-black/[0.055] px-1 text-[10.5px] font-medium leading-[15px] text-neutral-600 dark:bg-white/[0.08] dark:text-[#9A9CA5]">
+                    {thread.messageCount}
+                  </span>
+                )}
+                {bucketLabel && (
+                  <span className="shrink-0 rounded bg-black/[0.055] px-1.5 text-[10px] font-medium leading-[15px] text-neutral-600 dark:bg-white/[0.08] dark:text-[#9A9CA5]">
+                    {bucketLabel}
+                  </span>
+                )}
+              </div>
+
+              <span className="flex shrink-0 items-center gap-1.5 tabular-nums text-[11px] text-neutral-500 group-hover:hidden group-focus-within:hidden dark:text-[#8E9099]">
+                {thread.hasAttachments && <PaperclipIcon />}
+                {thread.isStarred && (
+                  <span role="img" aria-label="Starred" className="text-amber-500">
+                    ★
+                  </span>
+                )}
+                <span>{formatShortDate(thread.lastDate)}</span>
               </span>
-              {thread.messageCount > 1 && (
-                <span className="shrink-0 rounded bg-neutral-100 px-1.5 py-0 text-[11px] font-medium leading-4 text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
-                  {thread.messageCount}
-                </span>
-              )}
-              {bucketLabel && (
-                <span className="shrink-0 rounded bg-neutral-100 px-1.5 py-0 text-[10.5px] font-medium leading-4 text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
-                  {bucketLabel}
-                </span>
-              )}
             </div>
 
-            <span className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-neutral-400 dark:text-neutral-500">
-              {thread.hasAttachments && <PaperclipIcon />}
-              {thread.isStarred && (
-                <span role="img" aria-label="Starred" className="text-amber-500">
-                  ★
-                </span>
-              )}
-              <span>{formatShortDate(thread.lastDate)}</span>
-            </span>
-          </div>
+            <div
+              className={`mt-0.5 truncate text-[12.5px] leading-[17px] tracking-[-0.008em] ${
+                isUnread
+                  ? 'font-medium text-neutral-900 dark:text-[#EDEDEF]'
+                  : 'text-neutral-700 dark:text-[#C5C7D0]'
+              }`}
+            >
+              {thread.subject || '(No subject)'}
+            </div>
 
-          <div
-            className={`truncate text-[13px] leading-5 ${
-              isUnread
-                ? 'font-medium text-neutral-900 dark:text-neutral-100'
-                : 'text-neutral-700 dark:text-neutral-300'
+            <div className="mt-0.5 truncate text-[12px] leading-[17px] text-neutral-500 dark:text-[#8E9099]">
+              {thread.snippet || '\u00A0'}
+            </div>
+          </div>
+        </button>
+
+        {/* Quiet Linear hover & focus-within quick-actions */}
+        <div className="pointer-events-none absolute top-1.5 right-2 hidden items-center gap-0.5 rounded-[6px] bg-white/95 p-0.5 shadow-xs ring-1 ring-black/[0.07] group-hover:pointer-events-auto group-hover:flex group-focus-within:pointer-events-auto group-focus-within:flex dark:bg-[#23252B]/95 dark:ring-white/[0.1]">
+          <button
+            type="button"
+            title="Archive (E)"
+            aria-label="Archive conversation"
+            onClick={(e) => {
+              e.stopPropagation();
+              onQuickArchive(thread.id);
+            }}
+            className="flex h-6 w-6 items-center justify-center rounded-[4px] text-neutral-500 transition-colors hover:bg-black/[0.06] hover:text-neutral-900 dark:text-[#9A9CA5] dark:hover:bg-white/[0.08] dark:hover:text-white"
+          >
+            <svg
+              aria-hidden="true"
+              className="h-3.5 w-3.5"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.45"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <rect x="2" y="2.75" width="12" height="3" rx="0.75" />
+              <path d="M3.25 5.75v6.5a1 1 0 0 0 1 1h7.5a1 1 0 0 0 1-1v-6.5" />
+              <path d="M6.5 8.75h3" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            title={thread.isStarred ? 'Unstar (S)' : 'Star (S)'}
+            aria-label={thread.isStarred ? 'Unstar conversation' : 'Star conversation'}
+            onClick={(e) => {
+              e.stopPropagation();
+              onQuickStar(thread.id, !thread.isStarred);
+            }}
+            className={`flex h-6 w-6 items-center justify-center rounded-[4px] transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08] ${
+              thread.isStarred
+                ? 'text-amber-500'
+                : 'text-neutral-500 hover:text-neutral-900 dark:text-[#9A9CA5] dark:hover:text-white'
             }`}
           >
-            {thread.subject || '(No subject)'}
-          </div>
-
-          <div className="truncate text-[12.5px] leading-5 text-neutral-500 dark:text-neutral-400">
-            {thread.snippet || '\u00A0'}
-          </div>
+            <svg
+              aria-hidden="true"
+              className="h-3.5 w-3.5"
+              viewBox="0 0 16 16"
+              fill={thread.isStarred ? 'currentColor' : 'none'}
+              stroke="currentColor"
+              strokeWidth="1.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="m8 2.25 1.75 3.55 3.9.57-2.82 2.75.67 3.88L8 11.15 4.5 13l.67-3.88-2.82-2.75 3.9-.57L8 2.25Z" />
+            </svg>
+          </button>
         </div>
-      </button>
+      </div>
     </div>
   );
 }
 
-export function MessageList() {
+export interface MessageListProps {
+  width?: number;
+}
+
+export function MessageList({ width = 390 }: MessageListProps) {
   const accounts = useMailStore((s) => s.accounts);
   const stacksMeta = useMailStore((s) => s.stacksMeta);
   const personalThreads = useMailStore((s) => s.personalThreads);
@@ -643,23 +722,44 @@ export function MessageList() {
     }
   }, [focusedRowKey, displayRows, virtualizer]);
 
+  const getNextFocusKeyAfter = (removedKey: string): string | null => {
+    const navigable = displayRows.filter((r) => r.kind !== 'divider');
+    const idx = navigable.findIndex((r) => r.key === removedKey);
+    if (idx < 0) return focusedRowKey;
+    return navigable[idx + 1]?.key ?? navigable[idx - 1]?.key ?? null;
+  };
+
+  const handleQuickArchiveThread = (rowKey: string, threadId: number) => {
+    if (focusedRowKey === rowKey) {
+      setFocusedRowKey(getNextFocusKeyAfter(rowKey));
+    }
+    void archiveThreads([threadId]);
+  };
+
+  const handleQuickArchiveStack = (rowKey: string, stackKey: string) => {
+    if (focusedRowKey === rowKey) {
+      setFocusedRowKey(getNextFocusKeyAfter(rowKey));
+    }
+    void archiveStack(stackKey);
+  };
+
   return (
-    <aside className="flex w-[420px] shrink-0 flex-col border-r border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-950">
+    <aside style={{ width }} className="flex shrink-0 flex-col border-r border-hairline bg-chrome">
       {selectedThreadIds.length > 0 && (
         <div
           role="toolbar"
           aria-label="Batch actions"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-blue-200/80 bg-blue-50/90 px-3 py-1.5 text-[12px] dark:border-blue-900/60 dark:bg-blue-950/50"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-[#5E6AD2]/20 bg-[#5E6AD2]/[0.08] px-3 py-1.5 text-[12px] dark:border-[#717CE6]/25 dark:bg-[#717CE6]/[0.14]"
         >
-          <span className="shrink-0 font-semibold text-blue-900 dark:text-blue-200">
+          <span className="shrink-0 tabular-nums font-semibold text-[#4752B8] dark:text-[#A9B1FA]">
             {selectedThreadIds.length} selected
           </span>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-0.5">
             <button
               type="button"
               onClick={() => void archiveThreads(selectedThreadIds)}
               title="Archive selected (E)"
-              className="rounded px-2 py-0.5 font-medium text-neutral-700 transition-colors hover:bg-blue-100/80 hover:text-neutral-950 dark:text-neutral-200 dark:hover:bg-blue-900/60 dark:hover:text-white"
+              className="rounded-[5px] px-2 py-0.5 font-medium text-neutral-700 transition-colors hover:bg-black/[0.06] hover:text-neutral-950 dark:text-[#E4E5E9] dark:hover:bg-white/[0.09] dark:hover:text-white"
             >
               Archive
             </button>
@@ -667,7 +767,7 @@ export function MessageList() {
               type="button"
               onClick={() => void starThreads(selectedThreadIds, !batchSelectionMeta.allStarred)}
               title="Star selected (S)"
-              className="rounded px-2 py-0.5 font-medium text-neutral-700 transition-colors hover:bg-blue-100/80 hover:text-neutral-950 dark:text-neutral-200 dark:hover:bg-blue-900/60 dark:hover:text-white"
+              className="rounded-[5px] px-2 py-0.5 font-medium text-neutral-700 transition-colors hover:bg-black/[0.06] hover:text-neutral-950 dark:text-[#E4E5E9] dark:hover:bg-white/[0.09] dark:hover:text-white"
             >
               {batchSelectionMeta.allStarred ? 'Unstar' : 'Star'}
             </button>
@@ -675,7 +775,7 @@ export function MessageList() {
               type="button"
               onClick={() => void markThreadsRead(selectedThreadIds, batchSelectionMeta.hasUnread)}
               title="Toggle read status (U)"
-              className="rounded px-2 py-0.5 font-medium text-neutral-700 transition-colors hover:bg-blue-100/80 hover:text-neutral-950 dark:text-neutral-200 dark:hover:bg-blue-900/60 dark:hover:text-white"
+              className="rounded-[5px] px-2 py-0.5 font-medium text-neutral-700 transition-colors hover:bg-black/[0.06] hover:text-neutral-950 dark:text-[#E4E5E9] dark:hover:bg-white/[0.09] dark:hover:text-white"
             >
               {batchSelectionMeta.hasUnread ? 'Read' : 'Unread'}
             </button>
@@ -683,7 +783,7 @@ export function MessageList() {
               type="button"
               onClick={() => void trashThreads(selectedThreadIds)}
               title="Delete selected (#)"
-              className="rounded px-2 py-0.5 font-medium text-red-600 transition-colors hover:bg-red-100/70 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-950/60 dark:hover:text-red-300"
+              className="rounded-[5px] px-2 py-0.5 font-medium text-red-600 transition-colors hover:bg-red-500/10 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-500/15 dark:hover:text-red-300"
             >
               Delete
             </button>
@@ -691,7 +791,7 @@ export function MessageList() {
               type="button"
               onClick={clearMultiSelect}
               title="Clear selection (Esc)"
-              className="ml-0.5 rounded px-1.5 py-0.5 font-medium text-neutral-500 transition-colors hover:bg-blue-100/80 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-blue-900/60 dark:hover:text-neutral-100"
+              className="ml-0.5 rounded-[5px] px-1.5 py-0.5 font-medium text-neutral-500 transition-colors hover:bg-black/[0.06] hover:text-neutral-900 dark:text-[#8E9099] dark:hover:bg-white/[0.09] dark:hover:text-white"
             >
               Clear
             </button>
@@ -700,17 +800,32 @@ export function MessageList() {
       )}
 
       {activeView === 'search' && (
-        <div className="shrink-0 border-b border-neutral-200 px-3 py-2 dark:border-neutral-800">
-          <input
-            type="search"
-            data-search-input="true"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search all mail… (from:, to:, subject:, has:attachment, in:receipts)"
-            aria-label="Search threads"
-            className="h-8 w-full rounded-md border border-neutral-200 bg-neutral-50 px-2.5 text-[13px] text-neutral-900 placeholder:text-neutral-400 outline-none transition-colors focus:border-blue-500 focus:bg-white dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100 dark:placeholder:text-neutral-500 dark:focus:border-blue-500 dark:focus:bg-neutral-950"
-          />
-          <div className="mt-1.5 flex flex-wrap items-center gap-1">
+        <div className="shrink-0 border-b border-black/[0.065] px-2.5 py-2.5 dark:border-white/[0.07]">
+          <div className="relative flex items-center">
+            <svg
+              aria-hidden="true"
+              className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-neutral-400 dark:text-[#6B6E78]"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <circle cx="7.25" cy="7.25" r="4.5" />
+              <path d="m10.75 10.75 3 3" />
+            </svg>
+            <input
+              type="search"
+              data-search-input="true"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search mail… (from:, subject:, has:attachment, in:receipts)"
+              aria-label="Search threads"
+              className="h-8 w-full rounded-[7px] bg-white pr-2.5 pl-8 text-[12.5px] text-neutral-900 shadow-[0_1px_1.5px_rgba(0,0,0,0.04)] ring-1 ring-black/[0.08] placeholder:text-neutral-400 outline-none transition-all focus:ring-[#5E6AD2]/60 dark:bg-[#17181C] dark:text-[#EDEDEF] dark:shadow-none dark:ring-white/[0.09] dark:placeholder:text-[#63666F] dark:focus:ring-[#717CE6]/70"
+            />
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-1">
             {(
               [
                 'from:',
@@ -733,15 +848,15 @@ export function MessageList() {
                   );
                   input?.focus();
                 }}
-                className="rounded border border-neutral-200 bg-neutral-50 px-1.5 py-0.5 text-[10px] font-medium text-neutral-600 transition-colors hover:border-neutral-300 hover:bg-neutral-100 hover:text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-400 dark:hover:border-neutral-600 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                className="rounded-[5px] bg-white px-1.5 py-0.5 font-mono text-[10px] font-medium text-neutral-500 ring-1 ring-black/[0.06] transition-colors hover:text-neutral-900 hover:ring-black/[0.14] dark:bg-white/[0.04] dark:text-[#8E9099] dark:ring-white/[0.07] dark:hover:bg-white/[0.08] dark:hover:text-[#EDEDEF]"
               >
                 {op}
               </button>
             ))}
           </div>
           {searchQuery.trim() && (
-            <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-neutral-500 dark:text-neutral-400">
-              <span>
+            <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-neutral-500 dark:text-[#8E9099]">
+              <span className="tabular-nums">
                 {searchLoading
                   ? 'Searching…'
                   : `${searchResults.length} local match${searchResults.length === 1 ? '' : 'es'}`}
@@ -750,14 +865,14 @@ export function MessageList() {
                 type="button"
                 disabled={remoteSearchLoading}
                 onClick={() => void runRemoteSearch()}
-                className="font-medium text-blue-600 transition-colors hover:text-blue-700 disabled:opacity-50 dark:text-blue-400 dark:hover:text-blue-300"
+                className="font-medium text-[#5E6AD2] transition-colors hover:text-[#4752B8] disabled:opacity-50 dark:text-[#8B95F6] dark:hover:text-[#A9B1FA]"
               >
                 {remoteSearchLoading ? 'Searching server…' : 'Search older mail on server'}
               </button>
             </div>
           )}
           {remoteSearchStatus && (
-            <p className="mt-1 text-[11px] text-neutral-500 dark:text-neutral-400">
+            <p className="mt-1 text-[11px] text-neutral-500 dark:text-[#8E9099]">
               {remoteSearchStatus}
             </p>
           )}
@@ -834,12 +949,14 @@ export function MessageList() {
                   <div
                     key={row.key}
                     style={rowStyle}
-                    className="flex items-center gap-2.5 border-b border-neutral-100 bg-neutral-50/70 px-3.5 dark:border-neutral-800/80 dark:bg-neutral-900/40"
+                    className="flex items-center justify-between px-4 pt-2"
                   >
-                    <span className="text-[11px] font-medium uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
+                    <span className="text-[11px] font-medium tracking-[0.02em] text-neutral-400 dark:text-[#6B6E78]">
                       {row.label}
                     </span>
-                    <div className="h-px flex-1 bg-neutral-200/80 dark:bg-neutral-800" />
+                    <span className="tabular-nums text-[10.5px] text-neutral-400/80 dark:text-[#575A64]">
+                      {stackGroups.length}
+                    </span>
                   </div>
                 );
               }
@@ -847,67 +964,86 @@ export function MessageList() {
               if (row.kind === 'stack-collapsed') {
                 const { stack } = row;
                 const hasUnread = stack.unreadCount > 0;
-                const previewParts = [stack.latestSender.trim(), stack.latestSubject.trim()].filter(
-                  Boolean,
-                );
-                const previewLine =
-                  previewParts.length > 0 ? previewParts.join(' · ') : '(No preview)';
+                const senderSummary = formatStackSenders(stack);
 
                 return (
-                  <div key={row.key} style={rowStyle}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFocusedRowKey(row.key);
-                        toggleStack(stack.key);
-                      }}
-                      aria-expanded="false"
-                      data-focused={isFocused ? 'true' : undefined}
-                      className={`flex h-full w-full items-center gap-3 border-b border-neutral-100 px-3.5 py-2.5 text-left transition-colors dark:border-neutral-800/80 ${
-                        isFocused
-                          ? 'bg-neutral-100/80 ring-1 ring-inset ring-blue-500/60 dark:bg-neutral-900/90 dark:ring-blue-400/60'
-                          : 'hover:bg-neutral-50 dark:hover:bg-neutral-900/70'
-                      }`}
-                    >
-                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
-                        <StackIcon icon={stack.icon} />
-                      </span>
+                  <div key={row.key} style={rowStyle} className="px-2 py-1">
+                    <div className="group relative h-full w-full pb-1">
+                      {/* Distinct Pino peeking stacked card edge underneath (visible in light & dark) */}
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-x-2.5 bottom-0 h-2.5 rounded-b-[7px] bg-white/70 ring-1 ring-black/[0.07] dark:bg-[#191B20] dark:ring-white/[0.1]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFocusedRowKey(row.key);
+                          toggleStack(stack.key);
+                        }}
+                        aria-expanded="false"
+                        data-focused={isFocused ? 'true' : undefined}
+                        className={`relative z-10 flex h-full w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left transition-all duration-100 ${
+                          isFocused
+                            ? 'bg-white shadow-[0_1px_2px_rgba(0,0,0,0.06)] ring-1 ring-accent/45 dark:bg-[#1E2026] dark:ring-accent/55'
+                            : 'bg-white shadow-[0_1px_2px_rgba(0,0,0,0.045)] ring-1 ring-black/[0.07] hover:ring-black/[0.12] dark:bg-[#18191E] dark:shadow-none dark:ring-white/[0.09] dark:hover:bg-[#1E2026] dark:hover:ring-white/[0.14]'
+                        }`}
+                      >
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] bg-[#F3F4F6] text-neutral-600 dark:bg-white/[0.07] dark:text-[#C5C7D0]">
+                          <StackIcon icon={stack.icon} />
+                        </span>
 
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            <span
-                              className={`truncate text-[13.5px] leading-5 ${
-                                hasUnread
-                                  ? 'font-semibold text-neutral-950 dark:text-white'
-                                  : 'font-medium text-neutral-800 dark:text-neutral-200'
-                              }`}
-                            >
-                              {stack.title}
-                            </span>
-                            {hasUnread && (
-                              <span className="shrink-0 rounded-full bg-blue-500/12 px-1.5 py-0 text-[11px] font-semibold leading-4 text-blue-600 dark:bg-blue-500/20 dark:text-blue-400">
-                                {stack.unreadCount}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span
+                                className={`truncate text-[13px] leading-[18px] tracking-[-0.011em] ${
+                                  hasUnread
+                                    ? 'font-semibold text-neutral-950 dark:text-[#F4F5F8]'
+                                    : 'font-medium text-neutral-800 dark:text-[#D5D7DE]'
+                                }`}
+                              >
+                                {stack.title}
                               </span>
-                            )}
-                            <span className="shrink-0 text-[11.5px] text-neutral-400 dark:text-neutral-500">
-                              {stack.threadCount}
-                            </span>
-                          </div>
+                              {hasUnread ? (
+                                <span
+                                  title={`${stack.unreadCount} unread of ${stack.threadCount}`}
+                                  className="shrink-0 tabular-nums rounded-full bg-accent/12 px-1.5 text-[10.5px] font-semibold leading-[16px] text-accent dark:bg-accent/20 dark:text-[#A5AEFF]"
+                                >
+                                  {stack.unreadCount}
+                                </span>
+                              ) : (
+                                <span className="shrink-0 tabular-nums text-[11px] text-neutral-500 dark:text-[#8E9099]">
+                                  {stack.threadCount}
+                                </span>
+                              )}
+                            </div>
 
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <span className="text-[11.5px] text-neutral-400 dark:text-neutral-500">
+                            <span className="shrink-0 tabular-nums text-[11px] text-neutral-500 group-hover:hidden group-focus-within:hidden dark:text-[#8E9099]">
                               {formatShortDate(stack.lastDate)}
                             </span>
-                            <ChevronIcon expanded={false} />
+                          </div>
+
+                          <div className="mt-0.5 truncate text-[12px] leading-[16px] text-neutral-500 dark:text-[#8E9099]">
+                            {senderSummary}
                           </div>
                         </div>
+                      </button>
 
-                        <div className="mt-0.5 truncate text-[12.5px] leading-4 text-neutral-500 dark:text-neutral-400">
-                          {previewLine}
-                        </div>
+                      {/* Quiet hover/focus Archive pill (no chevron swap trap) */}
+                      <div className="pointer-events-none absolute top-2 right-2 z-20 hidden items-center gap-1 group-hover:pointer-events-auto group-hover:flex group-focus-within:pointer-events-auto group-focus-within:flex">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleQuickArchiveStack(row.key, stack.key);
+                          }}
+                          title={`Archive all ${stack.threadCount} in ${stack.title} (E)`}
+                          className="inline-flex items-center gap-1 rounded-[5px] bg-chrome px-2 py-0.5 text-[11px] font-medium text-neutral-700 ring-1 ring-black/[0.09] transition-colors hover:bg-neutral-200/80 hover:text-neutral-950 dark:bg-[#25272F] dark:text-[#D5D7DE] dark:ring-white/[0.12] dark:hover:bg-white/[0.14] dark:hover:text-white"
+                        >
+                          Archive all
+                        </button>
                       </div>
-                    </button>
+                    </div>
                   </div>
                 );
               }
@@ -917,11 +1053,11 @@ export function MessageList() {
                 const hasUnread = stack.unreadCount > 0;
 
                 return (
-                  <div key={row.key} style={rowStyle}>
+                  <div key={row.key} style={rowStyle} className="px-2 pt-1.5 pb-0.5">
                     <div
                       data-focused={isFocused ? 'true' : undefined}
-                      className={`flex h-full w-full items-center justify-between gap-2 border-b border-neutral-200/80 bg-neutral-50/90 px-3 dark:border-neutral-800 dark:bg-neutral-900/80 ${
-                        isFocused ? 'ring-1 ring-inset ring-blue-500/60 dark:ring-blue-400/60' : ''
+                      className={`flex h-full w-full items-center justify-between gap-2 rounded-[8px] bg-black/[0.04] px-2.5 dark:bg-white/[0.045] ${
+                        isFocused ? 'ring-1 ring-[#5E6AD2]/45 dark:ring-[#717CE6]/55' : ''
                       }`}
                     >
                       <button
@@ -932,39 +1068,39 @@ export function MessageList() {
                         }}
                         aria-expanded="true"
                         title={`Collapse ${stack.title} (Esc)`}
-                        className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left transition-colors hover:opacity-80"
+                        className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left transition-colors hover:opacity-85"
                       >
-                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white text-neutral-700 shadow-2xs ring-1 ring-neutral-200/80 dark:bg-neutral-800 dark:text-neutral-200 dark:ring-neutral-700">
+                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] bg-white text-neutral-700 shadow-2xs ring-1 ring-black/[0.07] dark:bg-[#23252B] dark:text-[#D5D7DE] dark:ring-white/[0.08]">
                           <StackIcon icon={stack.icon} />
                         </span>
-                        <span className="truncate text-[13px] font-semibold text-neutral-900 dark:text-neutral-100">
+                        <span className="truncate text-[12.5px] font-semibold tracking-[-0.01em] text-neutral-900 dark:text-[#EDEDEF]">
                           {stack.title}
                         </span>
-                        <span className="shrink-0 text-[11.5px] text-neutral-400 dark:text-neutral-500">
+                        <span className="shrink-0 tabular-nums text-[11px] text-neutral-400 dark:text-[#6B6E78]">
                           {stack.threadCount}
                         </span>
                         {hasUnread && (
-                          <span className="shrink-0 rounded-full bg-blue-500/12 px-1.5 py-0 text-[11px] font-semibold leading-4 text-blue-600 dark:bg-blue-500/20 dark:text-blue-400">
-                            {stack.unreadCount}
+                          <span className="shrink-0 tabular-nums rounded-full bg-[#5E6AD2]/12 px-1.5 text-[10px] font-semibold leading-[15px] text-[#5E6AD2] dark:bg-[#717CE6]/20 dark:text-[#9CA5FA]">
+                            {stack.unreadCount} unread
                           </span>
                         )}
                       </button>
 
-                      <div className="flex shrink-0 items-center gap-1">
+                      <div className="flex shrink-0 items-center gap-0.5">
                         <button
                           type="button"
                           onClick={() => void markStackRead(stack.key)}
                           disabled={!hasUnread}
                           title={`Mark all in ${stack.title} read`}
-                          className="rounded px-2 py-0.5 text-[11.5px] font-medium text-neutral-600 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 disabled:cursor-default disabled:opacity-40 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                          className="rounded-[5px] px-2 py-0.5 text-[11px] font-medium text-neutral-600 transition-colors hover:bg-black/[0.06] hover:text-neutral-950 disabled:cursor-default disabled:opacity-35 dark:text-[#9A9CA5] dark:hover:bg-white/[0.08] dark:hover:text-white"
                         >
-                          Mark all read
+                          Mark read
                         </button>
                         <button
                           type="button"
                           onClick={() => void archiveStack(stack.key)}
                           title={`Archive all in ${stack.title} (E)`}
-                          className="rounded px-2 py-0.5 text-[11.5px] font-medium text-neutral-600 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                          className="rounded-[5px] px-2 py-0.5 text-[11px] font-medium text-neutral-600 transition-colors hover:bg-black/[0.06] hover:text-neutral-950 dark:text-[#9A9CA5] dark:hover:bg-white/[0.08] dark:hover:text-white"
                         >
                           Archive all
                         </button>
@@ -976,7 +1112,7 @@ export function MessageList() {
                           }}
                           aria-label={`Collapse ${stack.title}`}
                           title={`Collapse ${stack.title} (Esc)`}
-                          className="rounded p-1 text-neutral-500 transition-colors hover:bg-neutral-200/70 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                          className="rounded-[5px] p-1 text-neutral-500 transition-colors hover:bg-black/[0.06] hover:text-neutral-900 dark:text-[#8E9099] dark:hover:bg-white/[0.08] dark:hover:text-white"
                         >
                           <ChevronIcon expanded={true} />
                         </button>
@@ -1004,6 +1140,8 @@ export function MessageList() {
                         setFocusedRowKey(row.key);
                         toggleMultiSelect(id);
                       }}
+                      onQuickArchive={(id) => handleQuickArchiveThread(row.key, id)}
+                      onQuickStar={(id, starred) => void starThreads([id], starred)}
                     />
                   </div>
                 );
@@ -1026,6 +1164,8 @@ export function MessageList() {
                       setFocusedRowKey(row.key);
                       toggleMultiSelect(id);
                     }}
+                    onQuickArchive={(id) => handleQuickArchiveThread(row.key, id)}
+                    onQuickStar={(id, starred) => void starThreads([id], starred)}
                   />
                 </div>
               );

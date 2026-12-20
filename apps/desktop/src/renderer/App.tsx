@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ThreadListItem } from '../shared/ipc.js';
 import { AccountSetupModal } from './components/AccountSetupModal.js';
 import { CommandPalette } from './components/CommandPalette.js';
@@ -51,6 +51,24 @@ function buildThreadMap(state: MailStoreState): Map<number, ThreadListItem> {
   return byId;
 }
 
+const LIST_WIDTH_STORAGE_KEY = 'stack-mail:list-width';
+const DEFAULT_LIST_WIDTH = 390;
+const MIN_LIST_WIDTH = 320;
+const MAX_LIST_WIDTH = 520;
+
+function readSavedListWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(LIST_WIDTH_STORAGE_KEY);
+    const parsed = raw ? Number(raw) : Number.NaN;
+    if (Number.isFinite(parsed) && parsed >= MIN_LIST_WIDTH && parsed <= MAX_LIST_WIDTH) {
+      return Math.round(parsed);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return DEFAULT_LIST_WIDTH;
+}
+
 export function App() {
   const bootstrap = useMailStore((s) => s.bootstrap);
   const refreshInbox = useMailStore((s) => s.refreshInbox);
@@ -60,6 +78,42 @@ export function App() {
   const composer = useMailStore((s) => s.composer);
 
   const gPrefixUntilRef = useRef<number>(0);
+  const [listWidth, setListWidth] = useState<number>(readSavedListWidth);
+  const [isResizing, setIsResizing] = useState(false);
+
+  const handleResizeStart = (e: React.MouseEvent<HTMLHRElement>) => {
+    e.preventDefault();
+    setIsResizing(true);
+    const startX = e.clientX;
+    const startWidth = listWidth;
+
+    const handleMove = (moveEvent: MouseEvent) => {
+      const next = Math.min(
+        MAX_LIST_WIDTH,
+        Math.max(MIN_LIST_WIDTH, startWidth + (moveEvent.clientX - startX)),
+      );
+      setListWidth(next);
+    };
+
+    const handleUp = (upEvent: MouseEvent) => {
+      const finalWidth = Math.min(
+        MAX_LIST_WIDTH,
+        Math.max(MIN_LIST_WIDTH, startWidth + (upEvent.clientX - startX)),
+      );
+      setListWidth(finalWidth);
+      setIsResizing(false);
+      try {
+        window.localStorage.setItem(LIST_WIDTH_STORAGE_KEY, String(Math.round(finalWidth)));
+      } catch {
+        // Ignore storage errors
+      }
+      window.removeEventListener('mousemove', handleMove);
+      window.removeEventListener('mouseup', handleUp);
+    };
+
+    window.addEventListener('mousemove', handleMove);
+    window.addEventListener('mouseup', handleUp);
+  };
 
   useEffect(() => {
     void bootstrap();
@@ -436,7 +490,11 @@ export function App() {
   }, []);
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-white text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
+    <div
+      className={`flex h-screen flex-col overflow-hidden bg-chrome text-neutral-900 dark:text-[#EDEDEF] ${
+        isResizing ? 'select-none cursor-col-resize' : ''
+      }`}
+    >
       <TopBar />
 
       {bootError && (
@@ -448,8 +506,42 @@ export function App() {
         </div>
       )}
 
-      <main className="flex min-h-0 flex-1 overflow-hidden">
-        <MessageList />
+      <main className="relative flex min-h-0 flex-1 overflow-hidden">
+        <MessageList width={listWidth} />
+        {/* Subtle Linear resizable pane divider */}
+        <hr
+          aria-orientation="vertical"
+          aria-label="Resize message list"
+          aria-valuemin={MIN_LIST_WIDTH}
+          aria-valuemax={MAX_LIST_WIDTH}
+          aria-valuenow={listWidth}
+          tabIndex={0}
+          onMouseDown={handleResizeStart}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+              e.preventDefault();
+              const delta = e.key === 'ArrowRight' ? 16 : -16;
+              const next = Math.min(MAX_LIST_WIDTH, Math.max(MIN_LIST_WIDTH, listWidth + delta));
+              setListWidth(next);
+              try {
+                window.localStorage.setItem(LIST_WIDTH_STORAGE_KEY, String(next));
+              } catch {
+                // Ignore
+              }
+            }
+          }}
+          onDoubleClick={() => {
+            setListWidth(DEFAULT_LIST_WIDTH);
+            try {
+              window.localStorage.setItem(LIST_WIDTH_STORAGE_KEY, String(DEFAULT_LIST_WIDTH));
+            } catch {
+              // Ignore
+            }
+          }}
+          className={`relative z-20 -ml-[2px] h-auto w-[5px] shrink-0 cursor-col-resize border-0 bg-transparent outline-none focus-visible:bg-accent/35 ${
+            isResizing ? 'after:bg-accent' : 'hover:after:bg-accent/55 after:bg-transparent'
+          } after:pointer-events-none after:absolute after:inset-y-0 after:left-[2px] after:w-px after:transition-colors`}
+        />
         <ReaderPane />
       </main>
 

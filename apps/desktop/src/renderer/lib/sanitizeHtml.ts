@@ -703,51 +703,56 @@ export function buildReaderSrcDoc(sanitizedHtml: string, allowRemoteImages: bool
     margin: 0;
     padding: 0;
     background: transparent;
-    color: #171717;
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif;
-    font-size: 14px;
-    line-height: 1.6;
+    color: #27272a;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter Variable", "Inter", system-ui, sans-serif;
+    font-size: 13.5px;
+    font-weight: 400;
+    line-height: 1.65;
+    letter-spacing: -0.005em;
     word-wrap: break-word;
     overflow-wrap: break-word;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
   body {
-    padding: 20px 24px 36px;
+    max-width: 680px;
+    padding: 18px 28px 28px;
   }
   @media (prefers-color-scheme: dark) {
     html, body {
-      color: #e5e5e5;
+      color: #e4e5e9;
     }
     a {
-      color: #60a5fa;
+      color: #8b95f6;
     }
     blockquote {
-      border-left-color: #404040;
-      color: #a3a3a3;
+      border-left-color: rgba(255, 255, 255, 0.14);
+      color: #9a9ca5;
     }
     hr {
-      border-color: #262626;
+      border-color: rgba(255, 255, 255, 0.08);
     }
     pre, code {
-      background: #171717;
+      background: rgba(255, 255, 255, 0.06);
     }
   }
   a {
-    color: #2563eb;
+    color: #5e6ad2;
     text-decoration: underline;
     text-underline-offset: 2px;
   }
   img {
     max-width: 100%;
     height: auto;
+    border-radius: 4px;
   }
   img[data-remote-blocked="true"] {
     display: inline-block;
     min-width: 16px;
     min-height: 16px;
-    border: 1px dashed #a3a3a3;
+    border: 1px dashed #a1a1aa;
     border-radius: 4px;
-    opacity: 0.45;
+    opacity: 0.4;
   }
   table {
     max-width: 100%;
@@ -756,31 +761,31 @@ export function buildReaderSrcDoc(sanitizedHtml: string, allowRemoteImages: bool
   blockquote {
     margin: 12px 0;
     padding: 2px 0 2px 14px;
-    border-left: 2px solid #d4d4d4;
-    color: #525252;
+    border-left: 2px solid rgba(15, 16, 18, 0.14);
+    color: #52525b;
   }
   pre, code {
     font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
     font-size: 12.5px;
-    background: #f5f5f5;
-    border-radius: 4px;
+    background: rgba(15, 16, 18, 0.045);
+    border-radius: 5px;
   }
   pre {
     padding: 10px 12px;
     overflow-x: auto;
   }
   code {
-    padding: 1px 4px;
+    padding: 1.5px 5px;
   }
   hr {
     border: 0;
-    border-top: 1px solid #e5e5e5;
-    margin: 16px 0;
+    border-top: 1px solid rgba(15, 16, 18, 0.08);
+    margin: 18px 0;
   }
   .deceptive-link-warning {
     display: inline;
     margin-left: 4px;
-    padding: 1px 5px;
+    padding: 1px 6px;
     border-radius: 4px;
     background: #fef3c7;
     color: #92400e;
