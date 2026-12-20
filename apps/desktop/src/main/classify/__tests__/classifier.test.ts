@@ -1189,6 +1189,133 @@ const FIXTURES: ClassifierFixture[] = [
     expectedSource: 'rule',
     expectedWeakSingleSoftSignal: false,
   },
+  // --- Real German & English mailbox regression fixtures ---
+  {
+    name: '91: Zazzle German Einmal-Code OTP goes to notifications',
+    thread: singleMsgThread({
+      fromAddr: 'zazzle@zazzle.de',
+      fromName: 'Zazzle',
+      subject: 'Einmal-Code zur Überprüfung Deines Kontos',
+      snippet: 'Hier ist dein Code zur Verifizierung.',
+    }),
+    expectedBucket: 'notifications',
+    expectedSource: 'rule',
+    expectedWeakSingleSoftSignal: false,
+  },
+  {
+    name: '92: German shop Hermes parcel update goes to receipts',
+    thread: singleMsgThread({
+      fromAddr: 'shop@der-porzellan-laden.de',
+      fromName: 'Der-Porzellan-Laden',
+      subject: 'Dein Hermes Paket kommt bald an',
+      snippet: 'Hallo Patrick, deine Bestellung ist unterwegs.',
+    }),
+    expectedBucket: 'receipts',
+    expectedSource: 'rule',
+    expectedWeakSingleSoftSignal: false,
+  },
+  {
+    name: '93: German shop invoice email goes to receipts',
+    thread: singleMsgThread({
+      fromAddr: 'shop@der-porzellan-laden.de',
+      fromName: 'Der-Porzellan-Laden',
+      subject: 'Ihre Rechnung über EUR 148,50',
+      snippet: 'Vielen Dank für Ihren Einkauf.',
+    }),
+    expectedBucket: 'receipts',
+    expectedSource: 'rule',
+    expectedWeakSingleSoftSignal: false,
+  },
+  {
+    name: '94: MILES Mobility invoice goes to receipts',
+    thread: singleMsgThread({
+      fromAddr: 'hello@miles-mobility.com',
+      fromName: 'MILES Mobility',
+      subject: 'Your invoice from MILES',
+      snippet: 'Hello Patrick, please find your ride invoice attached.',
+    }),
+    expectedBucket: 'receipts',
+    expectedSource: 'rule',
+    expectedWeakSingleSoftSignal: false,
+  },
+  {
+    name: '95: vertrieb@faz.de F.A.Z.-Rechnung goes to receipts',
+    thread: singleMsgThread({
+      fromAddr: 'vertrieb@faz.de',
+      fromName: 'vertrieb@faz.de',
+      subject: 'Ihre F.A.Z.-Rechnung 202612345',
+      snippet: 'Sehr geehrte Kundin, sehr geehrter Kunde, anbei Ihre Rechnung.',
+    }),
+    expectedBucket: 'receipts',
+    expectedSource: 'rule',
+    expectedWeakSingleSoftSignal: false,
+  },
+  {
+    name: '96: DHL Zustellung with List-Id header goes to receipts, not newsletters',
+    thread: singleMsgThread({
+      fromAddr: 'info@dhl.de',
+      fromName: 'DHL Paket',
+      subject: 'DHL Zustellung: Ihre Sendung wurde im Briefkasten zugestellt',
+      headers: {
+        'list-id': '<parcel-notify.dhl.de>',
+        'list-unsubscribe': '<mailto:unsub@dhl.de>',
+      },
+    }),
+    expectedBucket: 'receipts',
+    expectedSource: 'header',
+    expectedWeakSingleSoftSignal: false,
+  },
+  {
+    name: '97: REFORM review request with List-Id goes to marketing, not newsletters',
+    thread: singleMsgThread({
+      fromAddr: 'hello@reformcph.com',
+      fromName: 'REFORM®',
+      subject: 'We would love for you to share your thoughts about your order',
+      headers: {
+        'list-id': '<reviews.reformcph.com>',
+        'list-unsubscribe': '<https://reformcph.com/unsub>',
+      },
+    }),
+    expectedBucket: 'marketing',
+    expectedSource: 'header',
+    expectedWeakSingleSoftSignal: false,
+  },
+  {
+    name: '98: RIEDEL Vermietung Neue Immobilie alert goes to marketing',
+    thread: singleMsgThread({
+      fromAddr: 'vermietung@riedel-immobilien.de',
+      fromName: 'RIEDEL Vermietung',
+      subject: 'Neue Immobilie für Sie in München: 3-Zimmer-Wohnung',
+      snippet: 'Passend zu Ihrem Suchauftrag.',
+    }),
+    expectedBucket: 'marketing',
+    expectedSource: 'rule',
+    expectedWeakSingleSoftSignal: false,
+  },
+  {
+    name: '99: WordPress automated update email goes to notifications',
+    thread: singleMsgThread({
+      fromAddr: 'wordpress@myblog.de',
+      fromName: 'WordPress',
+      subject: '[MyBlog] Deine Website wurde auf WordPress 6.9 aktualisiert',
+      snippet: 'Hallo! Deine Website wurde automatisch aktualisiert.',
+    }),
+    expectedBucket: 'notifications',
+    expectedSource: 'rule',
+    expectedWeakSingleSoftSignal: false,
+  },
+  {
+    name: '100: Chess.com account activation email goes to notifications',
+    thread: singleMsgThread({
+      fromAddr: 'hello@chess.com',
+      fromName: 'Chess.com',
+      subject: 'Activate Your Chess.com Account!',
+      snippet: 'Click below to confirm your email address.',
+    }),
+    expectedBucket: 'notifications',
+    expectedSource: 'rule',
+    expectedWeakSingleSoftSignal: false,
+  },
 ];
 
 describe('extractDomain', () => {

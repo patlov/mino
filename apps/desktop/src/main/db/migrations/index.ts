@@ -243,4 +243,12 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 5,
+    name: '0005_pino_stack_titles',
+    sql: `
+      UPDATE stacks SET title = 'Orders & Receipts' WHERE key = 'receipts' AND title = 'Receipts';
+      UPDATE stacks SET title = 'Other' WHERE key = 'other' AND title = 'Other automated';
+    `,
+  },
 ];

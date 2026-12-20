@@ -22,23 +22,29 @@ export function getStoredSyncWindowDays(db: MailDatabase): number | null {
 }
 
 const VALID_PROVIDERS: ReadonlySet<LlmProviderKind> = new Set([
+  'ollama-decision',
+  'ollama',
+  'jev',
   'anthropic',
   'openai',
-  'ollama',
   'custom',
 ]);
 
 export const DEFAULT_LLM_ENDPOINTS: Record<LlmProviderKind, string> = {
+  'ollama-decision': 'http://127.0.0.1:11434/v1/systemone',
+  ollama: 'http://127.0.0.1:11434/api/chat',
+  jev: 'https://api.typesafe.ai/v1/systemone',
   anthropic: 'https://api.anthropic.com/v1/messages',
   openai: 'https://api.openai.com/v1/chat/completions',
-  ollama: 'http://127.0.0.1:11434/api/chat',
   custom: 'https://api.openai.com/v1/chat/completions',
 };
 
 export const DEFAULT_LLM_MODELS: Record<LlmProviderKind, string> = {
-  anthropic: 'claude-3-5-haiku-latest',
+  'ollama-decision': 'nimble',
+  ollama: 'qwen3:4b',
+  jev: 'jev-1',
+  anthropic: 'claude-haiku-4-5',
   openai: 'gpt-4o-mini',
-  ollama: 'llama3.2',
   custom: 'gpt-4o-mini',
 };
 
@@ -65,12 +71,17 @@ export function getAppSettings(db: MailDatabase, secrets?: SecretStore): AppSett
       ? Math.round(parsedWindow)
       : 90;
 
-  const rawProvider = (raw.get('llm_provider') ?? 'anthropic') as LlmProviderKind;
-  const llmProvider: LlmProviderKind = VALID_PROVIDERS.has(rawProvider) ? rawProvider : 'anthropic';
+  const rawProvider = (raw.get('llm_provider') ?? 'ollama-decision') as LlmProviderKind;
+  const llmProvider: LlmProviderKind = VALID_PROVIDERS.has(rawProvider)
+    ? rawProvider
+    : 'ollama-decision';
 
   const llmEndpoint = (raw.get('llm_endpoint') ?? '').trim() || DEFAULT_LLM_ENDPOINTS[llmProvider];
   const llmModel = (raw.get('llm_model') ?? '').trim() || DEFAULT_LLM_MODELS[llmProvider];
   const llmHasApiKey = Boolean(secrets?.get(llmApiKeySecretName(llmProvider))?.trim());
+  const rawUnknownPersonal = raw.get('llm_classify_unknown_personal');
+  const llmClassifyUnknownPersonal =
+    rawUnknownPersonal === undefined ? true : rawUnknownPersonal === 'true';
 
   return {
     syncWindowDays,
@@ -80,6 +91,7 @@ export function getAppSettings(db: MailDatabase, secrets?: SecretStore): AppSett
     llmEndpoint,
     llmModel,
     llmHasApiKey,
+    llmClassifyUnknownPersonal,
   };
 }
 
@@ -107,6 +119,13 @@ export function updateAppSettings(
     }
     if (input.llmModel !== undefined) {
       setRawSetting(db, 'llm_model', input.llmModel.trim());
+    }
+    if (input.llmClassifyUnknownPersonal !== undefined) {
+      setRawSetting(
+        db,
+        'llm_classify_unknown_personal',
+        input.llmClassifyUnknownPersonal ? 'true' : 'false',
+      );
     }
   });
   tx();

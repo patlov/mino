@@ -37,7 +37,7 @@ const AUTO_SUBMITTED_NO_RE = /^no$/i;
 const HARD_LOCAL_PART_RE =
   /^(?:no-?reply|do-?not-?reply|notifications?|mailer-daemon|mailer|bounce|automated|auto-?confirm|system|robot|bot|orders?|shipping|tracking|delivery|dispatch|receipts?|invoices?|billing|payments?|bestellung(?:en)?|versand|rechnung(?:en)?|paket|sendung|alerts?|security|verify|verification|confirm(?:ation)?|newsletter|digest|promo(?:tions?)?|marketing|offers?|deals?|updates?)(?:[._+-].*)?$/i;
 const SOFT_LOCAL_PART_RE =
-  /^(?:info|hello|hi|team|support|news|service|kundenservice|customerservice|customercare|care|help|shop|store|kontakt|contact|sales|booking|reservations?|buchung|mail|post|office)(?:[._+-].*)?$/i;
+  /^(?:info|hello|hi|team|support|news|service|kundenservice|customerservice|customercare|care|help|shop|store|kontakt|contact|sales|vertrieb|booking|reservations?|buchung|mail|post|office|wordpress)(?:[._+-].*)?$/i;
 
 const ESP_PATTERNS: ReadonlyArray<{ name: string; pattern: RegExp; isMarketingEsp: boolean }> = [
   { name: 'SendGrid', pattern: /sendgrid/i, isMarketingEsp: false },
@@ -89,7 +89,7 @@ const RECEIPT_AND_SHIPPING_DOMAINS: readonly string[] = [
 ];
 
 const RECEIPT_RE =
-  /\b(?:your\s+order|order\s*(?:#|number|no\.?|confirm\w*|summary|receipt|shipped|delivered|status|placed|received|update)|thank\s+you\s+for\s+your\s+order|shipping\s+confirm\w*|shipment|has\s+shipped|is\s+on\s+its\s+way|out\s+for\s+delivery|estimated\s+delivery|track\s+your\s+(?:order|package|shipment|parcel)|tracking\s*(?:number|id|code|link|update)|your\s+(?:package|parcel|shipment)|return\s+label|refund|invoice|receipt|booking|your\s+payment|payment\s+(?:received|confirm\w*|receipt|processed|succeeded|failed)|bestellbestätigung|versandbestätigung|auftragsbestätigung|bestellnummer|deine\s+bestellung|ihre\s+bestellung|bestellung\s*(?:#|nr\.?|nummer|eingegangen|versandt|bestätigt)?|sendungsverfolgung|sendungsnummer|paketankündigung|paket\s+(?:ist\s+unterwegs|wurde\s+zugestellt|wird\s+zugestellt|abholbereit)|sendung\s+(?:ist\s+unterwegs|wurde\s+zugestellt|wird\s+zugestellt)|in\s+zustellung|packstation|lieferschein|lieferung|rechnung|quittung|beleg|buchung|buchungsbestätigung|zahlungsbestätigung|stornierung|retoure|rücksendung|erstattung)\b|\b(?:order|invoice|confirmation|bestellung|rechnung)\s*(?:#|nr\.?\s*\d)/i;
+  /\b(?:your\s+order|order\s*(?:#|number|no\.?|confirm\w*|summary|receipt|shipped|delivered|status|placed|received|update)|thank\s+you\s+for\s+your\s+order|shipping\s+confirm\w*|shipment|has\s+shipped|is\s+on\s+its\s+way|out\s+for\s+delivery|estimated\s+delivery|track\s+your\s+(?:order|package|shipment|parcel)|tracking\s*(?:number|id|code|link|update)|your\s+(?:package|parcel|shipment|invoice|receipt)|return\s+label|refund|invoice|receipt|booking|your\s+payment|payment\s+(?:received|confirm\w*|receipt|processed|succeeded|failed)|bestellbestätigung|versandbestätigung|auftragsbestätigung|bestellnummer|deine\s+bestellung|ihre\s+bestellung|bestellung\s*(?:#|nr\.?|nummer|eingegangen|versandt|bestätigt|[a-z0-9-]{4,})?|sendungsverfolgung|sendungsnummer|paketankündigung|dhl\s+zustellung|im\s+briefkasten\s+zugestellt|(?:dein|ihr)e?\s+(?:[a-zäöüß-]+\s+)?(?:paket|sendung|lieferung)|(?:paket|sendung)\s+(?:ist\s+unterwegs|liegt\s+bei|wurde\b.*\bzugestellt|wird\b.*\bzugestellt|abholbereit)|in\s+zustellung|packstation|lieferschein|lieferung|rechnung|quittung|beleg|buchung|buchungsbestätigung|zahlungsbestätigung|stornierung|retoure|rücksendung|erstattung)\b|\b(?:order|invoice|confirmation|bestellung|rechnung)\s*(?:#|nr\.?\s*\d|über\b|\d{4,})/i;
 
 /**
  * Unambiguous transactional subject patterns that identify automated order/shipping/invoice
@@ -97,7 +97,22 @@ const RECEIPT_RE =
  * Only evaluated for unknown senders the user has never replied to or participated with.
  */
 const TRANSACTIONAL_SUBJECT_RE =
-  /\b(?:order\s*(?:confirm\w*|summary|receipt|shipped|delivered|status|update|#|number|no\.?)|shipping\s+confirm\w*|tracking\s*(?:number|update|info)|track\s+your\s+(?:order|package|shipment)|out\s+for\s+delivery|your\s+order\s+(?:has|is|#)|your\s+(?:package|parcel|shipment)\s+(?:has|is)|payment\s+(?:confirm\w*|receipt|received)|bestellbestätigung|versandbestätigung|auftragsbestätigung|sendungsverfolgung|sendungsnummer|paketankündigung|dein\s+paket|ihr\s+paket|deine\s+bestellung|ihre\s+bestellung|deine\s+sendung|ihre\s+sendung|deine\s+lieferung|ihre\s+lieferung|deine\s+rechnung|ihre\s+rechnung|buchungsbestätigung|zahlungsbestätigung|retourenschein)\b|\b(?:invoice|receipt|order|rechnung|bestellung)\s*(?:#|nr\.?)\s*[\w-]+\b/i;
+  /\b(?:order\s*(?:confirm\w*|summary|receipt|shipped|delivered|status|update|#|number|no\.?)|shipping\s+confirm\w*|tracking\s*(?:number|update|info)|track\s+your\s+(?:order|package|shipment)|out\s+for\s+delivery|your\s+order\s+(?:has|is|#)|your\s+(?:package|parcel|shipment)\s+(?:has|is)|your\s+(?:invoice|receipt)\b|payment\s+(?:confirm\w*|receipt|received)|bestellbestätigung|versandbestätigung|auftragsbestätigung|sendungsverfolgung|sendungsnummer|paketankündigung|im\s+briefkasten\s+zugestellt|(?:dein|ihr)e?\s+(?:[a-zäöüß-]+\s+)?(?:paket|sendung|lieferung|bestellung|rechnung)|bestellung\s+[a-z0-9-]{4,}|rechnung\s+(?:über|nr\.?|#|\d{4,})|buchungsbestätigung|zahlungsbestätigung|retourenschein)\b|\b(?:invoice|receipt|order|rechnung|bestellung)\s*(?:#|nr\.?)\s*[\w-]+\b/i;
+
+/**
+ * Unambiguous automated security/OTP/account/CMS notification subjects from unknown un-replied senders.
+ */
+const AUTOMATED_NOTIFICATION_SUBJECT_RE =
+  /\b(?:verification\s+code|security\s+code|one-time(?:\s+(?:code|password|passcode|pin))?|einmal-?code|bestätigungscode|sicherheitscode|verifizierungscode|anmeldecode|2fa|otp|login\s+alert|new\s+sign-?in|password\s+reset|reset\s+your\s+password|passwort\s+zurücksetzen|activate\s+your\b.*\baccount|confirm\s+your\s+(?:email|account)|verify\s+your\s+(?:email|account)|konto\s+aktivieren|deine\s+website\s+wurde\s+auf\s+wordpress)\b/i;
+
+/**
+ * Unambiguous automated listing/review/promotional alert subjects from unknown un-replied senders.
+ */
+const AUTOMATED_MARKETING_SUBJECT_RE =
+  /\b(?:neue\s+immobilie|suchauftrag|preisalarm|share\s+your\s+thoughts\s+about|rate\s+your\s+(?:order|experience)|how\s+was\s+your\s+order|bewerte\s+(?:deine|ihre)\s+(?:bestellung|erfahrung))\b/i;
+
+const REVIEW_REQUEST_RE =
+  /\b(?:share\s+your\s+thoughts\s+about|rate\s+your\s+(?:order|experience)|how\s+was\s+your\s+order|leave\s+a\s+review|bewerte\s+(?:deine|ihre)\s+(?:bestellung|erfahrung))\b/i;
 
 const PRODUCT_NOTIFICATION_DOMAINS: readonly string[] = [
   'github.com',
@@ -117,7 +132,7 @@ const PRODUCT_NOTIFICATION_DOMAINS: readonly string[] = [
 ];
 
 const NOTIFICATION_CONTENT_RE =
-  /\b(?:verification code|security code|2fa|one-time(?:\s+(?:code|password|passcode|pin))?|otp|login alert|new sign-?in|password reset|reset your password|confirm your email)\b/i;
+  /\b(?:verification\s+code|security\s+code|2fa|one-time(?:\s+(?:code|password|passcode|pin))?|einmal-?code|bestätigungscode|sicherheitscode|verifizierungscode|anmeldecode|otp|login\s+alert|new\s+sign-?in|password\s+reset|reset\s+your\s+password|passwort\s+zurücksetzen|confirm\s+your\s+(?:email|account)|verify\s+your\s+(?:email|account)|activate\s+your\b.*\baccount|konto\s+aktivieren|deine\s+website\s+wurde\s+auf\s+wordpress)\b/i;
 
 const SOCIAL_DOMAINS: readonly string[] = [
   'linkedin.com',
@@ -146,7 +161,7 @@ const NEWSLETTER_DOMAINS: readonly string[] = [
 const NEWSLETTER_CONTENT_RE = /\b(?:digest|newsletter|weekly roundup)\b/i;
 
 const MARKETING_CONTENT_RE =
-  /(?:\d+\s*)?%\s*off\b|\b(?:sale|discount|limited time|promo(?:tion|tional)?|offer|black friday|cyber monday|coupon|save\s+\$?\d+|new arrival|product launch|webinar|free trial)\b/i;
+  /(?:\d+\s*)?%\s*off\b|\b(?:sale|discount|limited\s+time|promo(?:tion|tional)?|offer|black\s+friday|cyber\s+monday|coupon|save\s+\$?\d+|new\s+arrival|product\s+launch|webinar|free\s+trial|neue\s+immobilie|suchauftrag|preisalarm|share\s+your\s+thoughts\s+about|bewerte\s+(?:deine|ihre)|rabatt|angebot|gutschein)\b/i;
 
 function normalizeAddress(email: string): string {
   const trimmed = email.trim();
@@ -393,12 +408,19 @@ export function classify(
     }
   }
 
-  // Also detect unambiguous transactional subjects (order confirmations, shipping/tracking, invoices)
+  // Also detect unambiguous automated subjects (orders/invoices/tracking, OTP/account alerts, listing alerts)
   // from unknown senders the user has never replied to.
   if (hardSignals.size === 0 && softSignals.size === 0) {
     const subjectsText = [thread.subject, ...thread.messages.map((m) => m.subject)].join('\n');
     if (TRANSACTIONAL_SUBJECT_RE.test(subjectsText)) {
       hardSignals.set('subject:transactional', 'Transactional order/shipping/invoice subject');
+    } else if (AUTOMATED_NOTIFICATION_SUBJECT_RE.test(subjectsText)) {
+      hardSignals.set(
+        'subject:notification',
+        'Automated security/OTP/account notification subject',
+      );
+    } else if (AUTOMATED_MARKETING_SUBJECT_RE.test(subjectsText)) {
+      hardSignals.set('subject:marketing', 'Automated listing/review/promotional alert subject');
     }
   }
 
@@ -437,13 +459,16 @@ export function classify(
 
   let bucket = 'other';
 
-  // 5.1 Receipts (keywords or known commerce/shipping carrier domains, excluding product notification subdomains like aws.amazon.com)
+  // 5.1 Receipts (keywords or known commerce/shipping carrier domains, excluding review solicitations & product notification subdomains like aws.amazon.com)
   const matchedCommerceDomain = senderEntries.some(
     (entry) =>
       !PRODUCT_NOTIFICATION_DOMAINS.some((d) => matchesDomain(entry.domain, d)) &&
       RECEIPT_AND_SHIPPING_DOMAINS.some((d) => matchesDomain(entry.domain, d)),
   );
-  if (RECEIPT_RE.test(fullText) || matchedCommerceDomain) {
+  if (
+    !REVIEW_REQUEST_RE.test(subjectAndSnippet) &&
+    (RECEIPT_RE.test(fullText) || matchedCommerceDomain)
+  ) {
     bucket = 'receipts';
     reasons.push('Matched receipt/order/shipping signal');
   }
@@ -475,7 +500,7 @@ export function classify(
     }
   }
 
-  // 5.4 Newsletters (platform domains, digest/newsletter keywords, or List-Id header)
+  // 5.4 Newsletters (platform domains, explicit newsletter/digest keywords, or non-promotional List-Id)
   if (bucket === 'other') {
     const matchedNewsletterDomain = senderEntries.find((entry) =>
       NEWSLETTER_DOMAINS.some((d) => matchesDomain(entry.domain, d)),
@@ -486,7 +511,7 @@ export function classify(
     } else if (NEWSLETTER_CONTENT_RE.test(senderAndSubject)) {
       bucket = 'newsletters';
       reasons.push('Matched newsletter/digest keywords');
-    } else if (hasListId) {
+    } else if (hasListId && !MARKETING_CONTENT_RE.test(subjectAndSnippet)) {
       bucket = 'newsletters';
       reasons.push('List-Id header indicates mailing list or newsletter');
     }

@@ -269,7 +269,8 @@ export interface ReplyContext {
   quotedHtml: string;
 }
 
-export type LlmProviderKind = 'anthropic' | 'openai' | 'ollama' | 'custom';
+export type LlmProviderKind =
+  'ollama-decision' | 'ollama' | 'jev' | 'anthropic' | 'openai' | 'custom';
 
 export interface AppSettings {
   syncWindowDays: number;
@@ -279,6 +280,7 @@ export interface AppSettings {
   llmEndpoint: string;
   llmModel: string;
   llmHasApiKey: boolean;
+  llmClassifyUnknownPersonal: boolean;
 }
 
 export interface UpdateAppSettingsInput {
@@ -289,6 +291,7 @@ export interface UpdateAppSettingsInput {
   llmEndpoint?: string;
   llmModel?: string;
   llmApiKey?: string | null;
+  llmClassifyUnknownPersonal?: boolean;
 }
 
 export interface AllowedImageSender {
@@ -339,7 +342,7 @@ export interface MailApi {
   listStarredThreads(accountId?: string | null): Promise<ThreadListItem[]>;
   getThreadDetail(threadId: number): Promise<ThreadDetail | null>;
   moveSenderToBucket(input: MoveSenderInput): Promise<{ updatedThreads: number }>;
-  rerunClassifier(): Promise<{ updatedThreads: number }>;
+  rerunClassifier(): Promise<{ updatedThreads: number; networkCalls?: number }>;
   archiveThreads(threadIds: number[]): Promise<ActionResult>;
   starThreads(threadIds: number[], starred: boolean): Promise<ActionResult>;
   markThreadsRead(threadIds: number[], read: boolean): Promise<ActionResult>;

@@ -204,14 +204,18 @@ export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDepen
 
   ipc.handle(IPC_CHANNELS.rerunClassifier, async () => {
     let updatedThreads = classifyAllThreads(db);
+    let networkCalls = 0;
     if (getAppSettings(db, deps.secrets).llmEnabled) {
       for (const account of listAccounts(db)) {
-        const llmRes = await runLlmFallbackForAccount(db, deps.secrets, account.id);
+        const llmRes = await runLlmFallbackForAccount(db, deps.secrets, account.id, {
+          maxNetworkCalls: 100,
+        });
         updatedThreads += llmRes.updatedThreads;
+        networkCalls += llmRes.networkCalls;
       }
     }
     deps.onThreadsChanged?.('*');
-    return { updatedThreads };
+    return { updatedThreads, networkCalls };
   });
 
   ipc.handle(IPC_CHANNELS.archiveThreads, (_event, threadIds: number[]) => {

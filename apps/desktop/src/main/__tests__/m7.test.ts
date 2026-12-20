@@ -6,6 +6,7 @@ import {
   buildLlmPayload,
   LLM_MAX_TEXT_CHARS,
   parseLlmDecisionJson,
+  parseSystemOneResponse,
   runLlmFallbackForAccount,
 } from '../classify/llm.js';
 import { type MailDatabase, openDatabase } from '../db/index.js';
@@ -313,6 +314,127 @@ describe('Optional LLM Classifier Fallback', () => {
         fetchImpl: mockFetch,
       });
       expect(secondRes.networkCalls).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('supports local Ollama Decision Models (Jev /v1/systemone) and classifies unknown un-replied personal senders while preserving replied threads', async () => {
+    expect(
+      parseSystemOneResponse({
+        answers: { bucket: { value: 'receipts', probability: 0.94 } },
+      }),
+    ).toEqual({ bucket: 'receipts', confidence: 0.94 });
+
+    expect(
+      parseSystemOneResponse({
+        results: [{ name: 'bucket', choice: 'marketing', probabilities: { marketing: 0.87 } }],
+      }),
+    ).toEqual({ bucket: 'marketing', confidence: 0.87 });
+
+    const { db } = createTempDb();
+    const secrets = createMemorySecretStore();
+
+    try {
+      const accountId = 'acc-jev-1';
+      insertAccount(db, {
+        id: accountId,
+        kind: 'imap',
+        email: 'me@example.com',
+        displayName: 'Me',
+      });
+
+      const folderMap = upsertFolders(db, accountId, [
+        { remoteId: 'INBOX', name: 'Inbox', role: 'inbox' },
+      ]);
+      const now = Date.now();
+      upsertMessagesBatch(
+        db,
+        accountId,
+        [
+          // Unknown sender that slipped into personal (no automation headers or regex hit)
+          makeRaw({
+            remoteId: 'INBOX:1',
+            rfcMessageId: '<unknown@boutique.de>',
+            from: { name: 'Anna Boutique', address: 'anna@boutique.de' },
+            subject: 'Frühjahrskollektion ist da',
+            snippet: 'Entdecke unsere handgefertigten Keramik-Stücke ab heute im Shop.',
+            date: now - 1000,
+          }),
+          // Known friend we previously replied to — MUST NEVER be sent to AI
+          makeRaw({
+            remoteId: 'INBOX:2',
+            rfcMessageId: '<friend@personal.de>',
+            from: { name: 'Max', address: 'max@personal.de' },
+            subject: 'Kaffee morgen?',
+            snippet: 'Hast du morgen Nachmittag kurz Zeit?',
+            date: now - 2000,
+          }),
+        ],
+        folderMap,
+      );
+      db.prepare(
+        `INSERT INTO senders (address, domain, display_name, received_count, user_replied_count, last_seen)
+         VALUES ('max@personal.de', 'personal.de', 'Max', 3, 2, ?)`,
+      ).run(now);
+
+      rebuildImapThreads(db, accountId);
+      classifyAccountThreads(db, accountId);
+
+      // Enable local Ollama Decision Model (no API key required!)
+      updateAppSettings(db, secrets, {
+        llmEnabled: true,
+        llmProvider: 'ollama-decision',
+        llmModel: 'nimble',
+        llmEndpoint: 'http://127.0.0.1:11434/v1/systemone',
+        llmClassifyUnknownPersonal: true,
+      });
+
+      const seenSenders: string[] = [];
+      const mockFetch = vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          model?: string;
+          state?: { senderAddress?: string };
+          questions?: Array<{ name: string; type: string }>;
+        };
+        expect(body.model).toBe('nimble');
+        expect(body.questions?.[0]).toMatchObject({ name: 'bucket', type: 'choice' });
+        const sender = body.state?.senderAddress ?? '';
+        seenSenders.push(sender);
+
+        return new Response(
+          JSON.stringify({
+            answers: {
+              bucket: {
+                value: sender === 'anna@boutique.de' ? 'marketing' : 'personal',
+                probability: 0.93,
+              },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as unknown as typeof fetch;
+
+      const res = await runLlmFallbackForAccount(db, secrets, accountId, {
+        fetchImpl: mockFetch,
+      });
+
+      // Only unknown sender was sent to AI; replied friend was skipped!
+      expect(seenSenders).toEqual(['anna@boutique.de']);
+      expect(res).toEqual({ updatedThreads: 1, networkCalls: 1 });
+
+      const rows = db
+        .prepare('SELECT subject, bucket, bucket_source AS source FROM threads')
+        .all() as Array<{ subject: string; bucket: string; source: string }>;
+      const bySubject = new Map(rows.map((r) => [r.subject, r]));
+      expect(bySubject.get('Frühjahrskollektion ist da')).toMatchObject({
+        bucket: 'marketing',
+        source: 'llm',
+      });
+      expect(bySubject.get('Kaffee morgen?')).toMatchObject({
+        bucket: 'personal',
+        source: 'rule',
+      });
     } finally {
       db.close();
     }

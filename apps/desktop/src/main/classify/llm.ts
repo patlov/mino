@@ -115,6 +115,103 @@ export function parseLlmDecisionJson(rawText: string): LlmClassificationDecision
   };
 }
 
+const SYSTEM_ONE_OPTIONS: ReadonlyArray<{ value: BucketKey; description: string }> = [
+  {
+    value: 'personal',
+    description:
+      'A real human writing directly, or an important personal appointment, housing, or government message',
+  },
+  {
+    value: 'receipts',
+    description:
+      'Order confirmations, invoices, receipts, payments, shipping updates, and parcel delivery tracking (DHL, Hermes, UPS, DPD, etc.)',
+  },
+  {
+    value: 'notifications',
+    description:
+      'One-time verification codes (OTP/2FA), security alerts, account activation reminders, software/CI/CMS notifications',
+  },
+  {
+    value: 'newsletters',
+    description: 'Editorial newsletters, digests, blogs, essays, and journalism subscriptions',
+  },
+  {
+    value: 'marketing',
+    description:
+      'Promotions, sales, discounts, real-estate/job listing alerts, product review requests, and marketing campaigns',
+  },
+  {
+    value: 'social',
+    description: 'Social network updates, likes, comments, mentions, and invitations',
+  },
+];
+
+/**
+ * Parse a Jev / Ollama `/v1/systemone` response into `{ bucket, confidence }`.
+ * Handles both `{ answers: { bucket: { value, probability } } }` and `{ results: [{ name, value, probability }] }`.
+ */
+export function parseSystemOneResponse(data: unknown): LlmClassificationDecision | null {
+  if (!data || typeof data !== 'object') return null;
+  const obj = data as Record<string, unknown>;
+
+  let entry: Record<string, unknown> | null = null;
+  if (obj.answers && typeof obj.answers === 'object' && !Array.isArray(obj.answers)) {
+    const bucketAnswer = (obj.answers as Record<string, unknown>).bucket;
+    if (bucketAnswer && typeof bucketAnswer === 'object') {
+      entry = bucketAnswer as Record<string, unknown>;
+    }
+  } else if (Array.isArray(obj.results)) {
+    const found = obj.results.find(
+      (r) => r && typeof r === 'object' && (r as Record<string, unknown>).name === 'bucket',
+    );
+    if (found && typeof found === 'object') {
+      entry = found as Record<string, unknown>;
+    }
+  } else if (obj.decisions && typeof obj.decisions === 'object' && !Array.isArray(obj.decisions)) {
+    const bucketAnswer = (obj.decisions as Record<string, unknown>).bucket;
+    if (bucketAnswer && typeof bucketAnswer === 'object') {
+      entry = bucketAnswer as Record<string, unknown>;
+    }
+  }
+
+  if (!entry) return null;
+  const rawVal =
+    typeof entry.value === 'string'
+      ? entry.value
+      : typeof entry.choice === 'string'
+        ? entry.choice
+        : typeof entry.answer === 'string'
+          ? entry.answer
+          : '';
+  const bucket = rawVal.trim().toLowerCase();
+  if (!VALID_BUCKETS.has(bucket as BucketKey)) return null;
+
+  let confidence =
+    typeof entry.probability === 'number'
+      ? entry.probability
+      : typeof entry.confidence === 'number'
+        ? entry.confidence
+        : Number.NaN;
+
+  if (
+    !Number.isFinite(confidence) &&
+    entry.probabilities &&
+    typeof entry.probabilities === 'object'
+  ) {
+    const probMap = entry.probabilities as Record<string, unknown>;
+    const p = probMap[bucket];
+    if (typeof p === 'number') {
+      confidence = p;
+    }
+  }
+  if (!Number.isFinite(confidence)) {
+    confidence = 0.85;
+  }
+  if (confidence < 0 || confidence > 1) return null;
+
+  return { bucket: bucket as BucketKey, confidence };
+}
+
 export async function callLlmClassifier(
   settings: AppSettings,
   apiKey: string | null,
@@ -125,8 +222,42 @@ export async function callLlmClassifier(
   if (!endpoint) return null;
 
   const userContent = JSON.stringify(payload);
+  const timeoutSignal = AbortSignal.timeout(15_000);
 
-  const timeoutSignal = AbortSignal.timeout(10_000);
+  // Jev-style decision models: local Ollama 0.35+ (`/v1/systemone`) or TypeSafe Jev API
+  if (settings.llmProvider === 'ollama-decision' || settings.llmProvider === 'jev') {
+    if (settings.llmProvider === 'jev' && !apiKey) return null;
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    if (apiKey) {
+      headers.authorization = `Bearer ${apiKey}`;
+    }
+    const res = await fetchImpl(endpoint, {
+      method: 'POST',
+      signal: timeoutSignal,
+      headers,
+      body: JSON.stringify({
+        model: settings.llmModel,
+        state: {
+          senderName: payload.senderName,
+          senderAddress: payload.senderAddress,
+          subject: payload.subject,
+          preview: payload.textPreview,
+          signals: payload.signals,
+        },
+        questions: [
+          {
+            name: 'bucket',
+            type: 'choice',
+            question: 'Which inbox stack best fits this email?',
+            options: SYSTEM_ONE_OPTIONS,
+          },
+        ],
+      }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as unknown;
+    return parseSystemOneResponse(data);
+  }
 
   if (settings.llmProvider === 'anthropic') {
     if (!apiKey) return null;
@@ -155,6 +286,7 @@ export async function callLlmClassifier(
   }
 
   if (settings.llmProvider === 'ollama') {
+    const isQwen3 = /qwen3/i.test(settings.llmModel);
     const res = await fetchImpl(endpoint, {
       method: 'POST',
       signal: timeoutSignal,
@@ -162,11 +294,29 @@ export async function callLlmClassifier(
       body: JSON.stringify({
         model: settings.llmModel,
         stream: false,
-        format: 'json',
+        format: {
+          type: 'object',
+          properties: {
+            bucket: {
+              type: 'string',
+              enum: [
+                'personal',
+                'newsletters',
+                'notifications',
+                'receipts',
+                'marketing',
+                'social',
+                'other',
+              ],
+            },
+            confidence: { type: 'number' },
+          },
+          required: ['bucket', 'confidence'],
+        },
         options: { temperature: 0 },
         messages: [
           { role: 'system', content: SYSTEM_PROMPT },
-          { role: 'user', content: userContent },
+          { role: 'user', content: isQwen3 ? `${userContent}\n/no_think` : userContent },
         ],
       }),
     });
@@ -227,7 +377,11 @@ export async function runLlmFallbackForAccount(
   }
 
   const apiKey = secrets?.get(llmApiKeySecretName(settings.llmProvider))?.trim() || null;
-  if (settings.llmProvider !== 'ollama' && !apiKey && settings.llmProvider !== 'custom') {
+  const requiresApiKey =
+    settings.llmProvider !== 'ollama' &&
+    settings.llmProvider !== 'ollama-decision' &&
+    settings.llmProvider !== 'custom';
+  if (requiresApiKey && !apiKey) {
     return { updatedThreads: 0, networkCalls: 0 };
   }
 
@@ -236,11 +390,14 @@ export async function runLlmFallbackForAccount(
   const senderStats = loadSenderStatsMap(db);
   const overrides = loadStackOverrides(db);
 
-  // Inspect threads placed in `other` by rules or soft header fingerprints (ESP-only threads store source='header').
-  // Strong headers & user overrides are still excluded by the weakSingleSoftSignal check below.
+  // Inspect ambiguous `other` threads and (when enabled) unknown un-replied `personal` threads.
+  // Strong headers, replied-to humans, participated threads, and user overrides are always excluded below.
+  const candidateBuckets = settings.llmClassifyUnknownPersonal
+    ? `bucket IN ('other', 'personal')`
+    : `bucket = 'other'`;
   const candidateThreads = db
     .prepare(
-      `SELECT id, subject FROM threads WHERE account_id = ? AND bucket = 'other' AND bucket_source IN ('rule', 'header')`,
+      `SELECT id, subject FROM threads WHERE account_id = ? AND ${candidateBuckets} AND bucket_source IN ('rule', 'header')`,
     )
     .all(accountId) as Array<{ id: number; subject: string }>;
 
@@ -310,8 +467,14 @@ export async function runLlmFallbackForAccount(
       overrides,
     );
 
-    // Strictly gate LLM calls to weakSingleSoftSignal ambiguous tail only!
-    if (!deterministic.weakSingleSoftSignal) {
+    // Gate LLM calls strictly to ambiguous `other` tail OR unknown un-replied `personal` senders.
+    // Never classify threads the user participated in, replied to, or manually overrode.
+    const isUnknownUnrepliedPersonal =
+      settings.llmClassifyUnknownPersonal &&
+      deterministic.bucket === 'personal' &&
+      deterministic.source === 'rule' &&
+      deterministic.reasons.includes('No automation signals detected');
+    if (!deterministic.weakSingleSoftSignal && !isUnknownUnrepliedPersonal) {
       continue;
     }
 

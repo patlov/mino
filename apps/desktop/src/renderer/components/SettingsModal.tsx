@@ -5,18 +5,50 @@ import { useMailStore } from '../store.js';
 const SYNC_WINDOW_OPTIONS = [30, 60, 90, 180, 365];
 
 const DEFAULT_ENDPOINTS: Record<LlmProviderKind, string> = {
+  'ollama-decision': 'http://127.0.0.1:11434/v1/systemone',
+  ollama: 'http://127.0.0.1:11434/api/chat',
+  jev: 'https://api.typesafe.ai/v1/systemone',
   anthropic: 'https://api.anthropic.com/v1/messages',
   openai: 'https://api.openai.com/v1/chat/completions',
-  ollama: 'http://127.0.0.1:11434/api/chat',
   custom: 'https://api.openai.com/v1/chat/completions',
 };
 
 const DEFAULT_MODELS: Record<LlmProviderKind, string> = {
-  anthropic: 'claude-3-5-haiku-latest',
+  'ollama-decision': 'nimble',
+  ollama: 'qwen3:4b',
+  jev: 'jev-1',
+  anthropic: 'claude-haiku-4-5',
   openai: 'gpt-4o-mini',
-  ollama: 'llama3.2',
   custom: 'gpt-4o-mini',
 };
+
+const MODEL_PRESETS: Record<LlmProviderKind, ReadonlyArray<{ id: string; note: string }>> = {
+  'ollama-decision': [
+    { id: 'nimble', note: '9B · Best accuracy' },
+    { id: 'clef-flash', note: '9B · Fast' },
+    { id: 'tev1', note: '4B · Lightweight' },
+    { id: 'd3:4b', note: '4B · Compact' },
+  ],
+  ollama: [
+    { id: 'qwen3:4b', note: '2.5 GB · Great DE/EN' },
+    { id: 'qwen3:8b', note: '5 GB · Strongest' },
+    { id: 'llama3.2', note: '2 GB · Fast' },
+  ],
+  jev: [{ id: 'jev-1', note: 'System One decision API' }],
+  anthropic: [
+    { id: 'claude-haiku-4-5', note: 'Fast & cheap' },
+    { id: 'claude-sonnet-4-5', note: 'Highest accuracy' },
+  ],
+  openai: [
+    { id: 'gpt-4o-mini', note: 'Fast & cheap' },
+    { id: 'gpt-4.1-mini', note: 'Strong JSON' },
+  ],
+  custom: [],
+};
+
+function isLocalProvider(provider: LlmProviderKind): boolean {
+  return provider === 'ollama-decision' || provider === 'ollama';
+}
 
 export function SettingsModal() {
   const showSettingsModal = useMailStore((s) => s.showSettingsModal);
@@ -33,11 +65,13 @@ export function SettingsModal() {
   const [syncWindowDays, setSyncWindowDays] = useState(90);
   const [paperCutRepo, setPaperCutRepo] = useState('');
   const [llmEnabled, setLlmEnabled] = useState(false);
-  const [llmProvider, setLlmProvider] = useState<LlmProviderKind>('anthropic');
-  const [llmEndpoint, setLlmEndpoint] = useState(DEFAULT_ENDPOINTS.anthropic);
-  const [llmModel, setLlmModel] = useState(DEFAULT_MODELS.anthropic);
+  const [llmProvider, setLlmProvider] = useState<LlmProviderKind>('ollama-decision');
+  const [llmEndpoint, setLlmEndpoint] = useState(DEFAULT_ENDPOINTS['ollama-decision']);
+  const [llmModel, setLlmModel] = useState(DEFAULT_MODELS['ollama-decision']);
+  const [llmClassifyUnknownPersonal, setLlmClassifyUnknownPersonal] = useState(true);
   const [llmApiKeyInput, setLlmApiKeyInput] = useState('');
   const [saving, setSaving] = useState(false);
+  const [rerunning, setRerunning] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const initializedForOpenRef = useRef(false);
 
@@ -54,6 +88,7 @@ export function SettingsModal() {
     setLlmProvider(settings.llmProvider);
     setLlmEndpoint(settings.llmEndpoint);
     setLlmModel(settings.llmModel);
+    setLlmClassifyUnknownPersonal(settings.llmClassifyUnknownPersonal);
     setLlmApiKeyInput('');
     setSavedNotice(null);
   }, [showSettingsModal, settings]);
@@ -85,6 +120,7 @@ export function SettingsModal() {
         llmProvider,
         llmEndpoint,
         llmModel,
+        llmClassifyUnknownPersonal,
         ...(llmApiKeyInput.trim() ? { llmApiKey: llmApiKeyInput.trim() } : {}),
       });
       setLlmApiKeyInput('');
@@ -92,6 +128,43 @@ export function SettingsModal() {
     } finally {
       setSaving(false);
     }
+  }
+
+  async function handleRerunClassifier() {
+    setRerunning(true);
+    setSavedNotice(null);
+    try {
+      await updateSettings({
+        syncWindowDays,
+        paperCutRepo,
+        llmEnabled,
+        llmProvider,
+        llmEndpoint,
+        llmModel,
+        llmClassifyUnknownPersonal,
+        ...(llmApiKeyInput.trim() ? { llmApiKey: llmApiKeyInput.trim() } : {}),
+      });
+      setLlmApiKeyInput('');
+      const res = await rerunClassifier();
+      if (res) {
+        const calls = res.networkCalls ?? 0;
+        setSavedNotice(
+          `Re-classified ${res.updatedThreads} thread${res.updatedThreads === 1 ? '' : 's'}${
+            calls > 0 ? ` (${calls} AI call${calls === 1 ? '' : 's'})` : ''
+          }.`,
+        );
+      } else {
+        setSavedNotice('Classifier re-run finished.');
+      }
+    } finally {
+      setRerunning(false);
+    }
+  }
+
+  function switchProvider(next: LlmProviderKind) {
+    setLlmProvider(next);
+    setLlmEndpoint(DEFAULT_ENDPOINTS[next]);
+    setLlmModel(DEFAULT_MODELS[next]);
   }
 
   async function handleClearApiKey() {
@@ -238,29 +311,79 @@ export function SettingsModal() {
             )}
           </section>
 
-          {/* Optional AI Classifier Fallback */}
+          {/* AI Classification */}
           <section className="space-y-3 border-t border-neutral-200 pt-4 dark:border-neutral-800">
-            <div className="flex items-center justify-between">
+            <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 className="text-[12px] font-semibold tracking-wide text-neutral-500 uppercase dark:text-neutral-400">
-                  Optional AI Classifier Fallback
+                  AI Classification
                 </h3>
                 <p className="mt-0.5 text-[11.5px] text-neutral-500 dark:text-neutral-400">
-                  Off by default. Only runs on ambiguous threads; sends sender, subject, and first
-                  500 chars (never attachments). Cached per sender.
+                  Off by default. Run locally on your Mac via Ollama (Jev-style decision model or
+                  LLM) or send snippets to a cloud provider. Cached per sender; never sends
+                  attachments.
                 </p>
               </div>
               <input
                 type="checkbox"
-                aria-label="Enable optional AI classifier fallback"
+                aria-label="Enable AI classification"
                 checked={llmEnabled}
                 onChange={(e) => setLlmEnabled(e.target.checked)}
-                className="h-4 w-4 accent-blue-600"
+                className="mt-0.5 h-4 w-4 shrink-0 accent-[#5E6AD2]"
               />
             </div>
 
             {llmEnabled && (
-              <div className="space-y-2.5 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 dark:border-neutral-800 dark:bg-neutral-900/50">
+              <div className="space-y-3 rounded-lg border border-black/[0.08] bg-neutral-50/80 p-3 dark:border-white/[0.08] dark:bg-white/[0.025]">
+                {/* Local vs Cloud segmented switch */}
+                <div className="flex items-center justify-between gap-2">
+                  <div
+                    role="tablist"
+                    aria-label="AI execution mode"
+                    className="inline-flex rounded-[7px] bg-black/[0.05] p-0.5 dark:bg-white/[0.06]"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={isLocalProvider(llmProvider)}
+                      onClick={() => {
+                        if (!isLocalProvider(llmProvider)) {
+                          switchProvider('ollama-decision');
+                        }
+                      }}
+                      className={`rounded-[5px] px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                        isLocalProvider(llmProvider)
+                          ? 'bg-white text-neutral-950 shadow-2xs dark:bg-[#25272F] dark:text-[#F4F5F8]'
+                          : 'text-neutral-600 hover:text-neutral-900 dark:text-[#9A9CA5] dark:hover:text-[#EDEDEF]'
+                      }`}
+                    >
+                      Local (On Mac)
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={!isLocalProvider(llmProvider)}
+                      onClick={() => {
+                        if (isLocalProvider(llmProvider)) {
+                          switchProvider('anthropic');
+                        }
+                      }}
+                      className={`rounded-[5px] px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                        !isLocalProvider(llmProvider)
+                          ? 'bg-white text-neutral-950 shadow-2xs dark:bg-[#25272F] dark:text-[#F4F5F8]'
+                          : 'text-neutral-600 hover:text-neutral-900 dark:text-[#9A9CA5] dark:hover:text-[#EDEDEF]'
+                      }`}
+                    >
+                      Cloud API
+                    </button>
+                  </div>
+                  <span className="text-[11px] text-neutral-500 dark:text-[#8E9099]">
+                    {isLocalProvider(llmProvider)
+                      ? 'Private — mail stays on your Mac'
+                      : 'Sends sender, subject & 500 chars'}
+                  </span>
+                </div>
+
                 <div className="grid grid-cols-2 gap-2.5">
                   <label className="flex flex-col gap-1">
                     <span className="text-[11.5px] font-medium text-neutral-600 dark:text-neutral-400">
@@ -268,18 +391,22 @@ export function SettingsModal() {
                     </span>
                     <select
                       value={llmProvider}
-                      onChange={(e) => {
-                        const next = e.target.value as LlmProviderKind;
-                        setLlmProvider(next);
-                        setLlmEndpoint(DEFAULT_ENDPOINTS[next]);
-                        setLlmModel(DEFAULT_MODELS[next]);
-                      }}
-                      className="h-8 rounded-md border border-neutral-200 bg-white px-2 text-[12.5px] text-neutral-900 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                      onChange={(e) => switchProvider(e.target.value as LlmProviderKind)}
+                      className="h-8 rounded-md border border-neutral-200 bg-white px-2 text-[12.5px] text-neutral-900 outline-none focus:border-[#5E6AD2] dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                     >
-                      <option value="anthropic">Anthropic</option>
-                      <option value="openai">OpenAI</option>
-                      <option value="ollama">Ollama (local)</option>
-                      <option value="custom">Custom OpenAI-compatible</option>
+                      {isLocalProvider(llmProvider) ? (
+                        <>
+                          <option value="ollama-decision">Ollama Decision (Jev)</option>
+                          <option value="ollama">Ollama LLM</option>
+                        </>
+                      ) : (
+                        <>
+                          <option value="anthropic">Anthropic (Claude)</option>
+                          <option value="openai">OpenAI</option>
+                          <option value="jev">Jev API (TypeSafe)</option>
+                          <option value="custom">Custom OpenAI-compatible</option>
+                        </>
+                      )}
                     </select>
                   </label>
                   <label className="flex flex-col gap-1">
@@ -290,10 +417,56 @@ export function SettingsModal() {
                       type="text"
                       value={llmModel}
                       onChange={(e) => setLlmModel(e.target.value)}
-                      className="h-8 rounded-md border border-neutral-200 bg-white px-2.5 text-[12.5px] text-neutral-900 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                      className="h-8 rounded-md border border-neutral-200 bg-white px-2.5 font-mono text-[12px] text-neutral-900 outline-none focus:border-[#5E6AD2] dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                     />
                   </label>
                 </div>
+
+                {/* Clickable model preset chips */}
+                {MODEL_PRESETS[llmProvider].length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {MODEL_PRESETS[llmProvider].map((preset) => {
+                      const active = llmModel.trim() === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => setLlmModel(preset.id)}
+                          className={`inline-flex items-center gap-1.5 rounded-[6px] px-2 py-1 text-[11px] transition-colors ${
+                            active
+                              ? 'bg-[#5E6AD2]/14 font-semibold text-[#4752B8] ring-1 ring-[#5E6AD2]/35 dark:bg-[#717CE6]/22 dark:text-[#A9B1FA] dark:ring-[#717CE6]/45'
+                              : 'bg-white text-neutral-700 ring-1 ring-black/[0.08] hover:bg-neutral-100 dark:bg-neutral-950 dark:text-[#C5C7D0] dark:ring-white/[0.08] dark:hover:bg-white/[0.06]'
+                          }`}
+                        >
+                          <span className="font-mono">{preset.id}</span>
+                          <span className="text-[10px] text-neutral-400 dark:text-[#8E9099]">
+                            {preset.note}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {llmProvider === 'ollama-decision' && (
+                  <p className="rounded-md bg-black/[0.03] px-2.5 py-1.5 text-[11px] text-neutral-600 dark:bg-white/[0.04] dark:text-[#9A9CA5]">
+                    Requires Ollama 0.35+. Run{' '}
+                    <code className="font-mono text-neutral-900 dark:text-[#EDEDEF]">
+                      ollama pull {llmModel || 'nimble'}
+                    </code>{' '}
+                    once in Terminal for fast, calibrated stack classification without JSON parsing.
+                  </p>
+                )}
+
+                {llmProvider === 'ollama' && (
+                  <p className="rounded-md bg-black/[0.03] px-2.5 py-1.5 text-[11px] text-neutral-600 dark:bg-white/[0.04] dark:text-[#9A9CA5]">
+                    Run{' '}
+                    <code className="font-mono text-neutral-900 dark:text-[#EDEDEF]">
+                      ollama pull {llmModel || 'qwen3:4b'}
+                    </code>{' '}
+                    once in Terminal. Uses strict JSON schema output.
+                  </p>
+                )}
 
                 <label className="flex flex-col gap-1">
                   <span className="text-[11.5px] font-medium text-neutral-600 dark:text-neutral-400">
@@ -303,11 +476,11 @@ export function SettingsModal() {
                     type="url"
                     value={llmEndpoint}
                     onChange={(e) => setLlmEndpoint(e.target.value)}
-                    className="h-8 rounded-md border border-neutral-200 bg-white px-2.5 font-mono text-[12px] text-neutral-900 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                    className="h-8 rounded-md border border-neutral-200 bg-white px-2.5 font-mono text-[12px] text-neutral-900 outline-none focus:border-[#5E6AD2] dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                   />
                 </label>
 
-                {llmProvider !== 'ollama' && (
+                {!isLocalProvider(llmProvider) && (
                   <div className="flex flex-col gap-1">
                     <div className="flex items-center justify-between">
                       <span className="text-[11.5px] font-medium text-neutral-600 dark:text-neutral-400">
@@ -332,18 +505,35 @@ export function SettingsModal() {
                           ? 'Saved in Keychain — enter new key to replace'
                           : 'Paste API key…'
                       }
-                      className="h-8 rounded-md border border-neutral-200 bg-white px-2.5 text-[12.5px] text-neutral-900 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                      className="h-8 rounded-md border border-neutral-200 bg-white px-2.5 text-[12.5px] text-neutral-900 outline-none focus:border-[#5E6AD2] dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                     />
                   </div>
                 )}
 
-                <div className="flex justify-end pt-1">
+                <label className="flex items-start gap-2 pt-0.5">
+                  <input
+                    type="checkbox"
+                    checked={llmClassifyUnknownPersonal}
+                    onChange={(e) => setLlmClassifyUnknownPersonal(e.target.checked)}
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[#5E6AD2]"
+                  />
+                  <span className="text-[11.5px] leading-snug text-neutral-600 dark:text-[#9A9CA5]">
+                    <strong className="font-medium text-neutral-800 dark:text-[#EDEDEF]">
+                      Also check unknown senders in Personal
+                    </strong>{' '}
+                    — catches invoices, orders, and alerts from companies you haven’t replied to.
+                    Threads you replied to always stay Personal and are never sent.
+                  </span>
+                </label>
+
+                <div className="flex justify-end pt-0.5">
                   <button
                     type="button"
-                    onClick={() => void rerunClassifier()}
-                    className="rounded-md border border-neutral-200 bg-white px-2.5 py-1 text-[12px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                    disabled={rerunning}
+                    onClick={() => void handleRerunClassifier()}
+                    className="rounded-md border border-neutral-200 bg-white px-2.5 py-1 text-[12px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200 dark:hover:bg-neutral-800"
                   >
-                    Re-run classifier now
+                    {rerunning ? 'Re-classifying…' : 'Save & re-run classifier now'}
                   </button>
                 </div>
               </div>

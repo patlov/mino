@@ -115,7 +115,7 @@ export interface MailStoreState {
   markStackRead: (stackKey: string) => Promise<void>;
   undoLastAction: () => Promise<void>;
   moveSenderToBucket: (input: MoveSenderInput) => Promise<void>;
-  rerunClassifier: () => Promise<void>;
+  rerunClassifier: () => Promise<{ updatedThreads: number; networkCalls?: number }>;
   triggerSync: (accountId?: string) => Promise<void>;
   setShowAccountModal: (open: boolean) => void;
   setShowSettingsModal: (open: boolean) => void;
@@ -745,13 +745,14 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
   },
 
   rerunClassifier: async () => {
-    await window.mail.rerunClassifier();
+    const res = await window.mail.rerunClassifier();
     const currentSelectedId = get().selectedThreadId;
     set({
       threadDetails: {},
       loadingThreadId: currentSelectedId,
     });
     await get().refreshInbox();
+    return res;
   },
 
   triggerSync: async (accountId) => {

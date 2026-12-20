@@ -14,6 +14,7 @@ export type DisplayRow =
       key: string;
       kind: 'divider';
       label: string;
+      count?: number;
     }
   | {
       key: string;
@@ -59,6 +60,26 @@ export function getRowStack(row: DisplayRow): StackGroupItem | null {
     return row.stack;
   }
   return null;
+}
+
+type DateSectionKey = 'today' | 'yesterday' | 'this-week' | 'earlier';
+
+const DATE_SECTION_LABELS: Record<DateSectionKey, string> = {
+  today: 'Today',
+  yesterday: 'Yesterday',
+  'this-week': 'This week',
+  earlier: 'Earlier',
+};
+
+function getDateSectionKey(timestampMs: number, now: Date): DateSectionKey {
+  if (!timestampMs) return 'earlier';
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (timestampMs >= startOfToday) return 'today';
+  const startOfYesterday = startOfToday - 24 * 60 * 60 * 1000;
+  if (timestampMs >= startOfYesterday) return 'yesterday';
+  const startOfWeek = startOfToday - 7 * 24 * 60 * 60 * 1000;
+  if (timestampMs >= startOfWeek) return 'this-week';
+  return 'earlier';
 }
 
 export function buildInboxDisplayRows({
@@ -109,19 +130,40 @@ export function buildInboxDisplayRows({
   // Stacked Inbox view (also used when Search has an empty query)
   const rows: DisplayRow[] = [];
 
-  for (const thread of personalThreads) {
-    rows.push({
-      key: `personal:${thread.id}`,
-      kind: 'thread',
-      thread,
+  if (personalThreads.length > 0) {
+    const now = new Date();
+    const sectionCounts = new Map<DateSectionKey, number>();
+    const threadSections = personalThreads.map((thread) => {
+      const section = getDateSectionKey(thread.lastDate, now);
+      sectionCounts.set(section, (sectionCounts.get(section) ?? 0) + 1);
+      return { thread, section };
     });
+
+    let lastSection: DateSectionKey | null = null;
+    for (const { thread, section } of threadSections) {
+      if (section !== lastSection) {
+        rows.push({
+          key: `date-divider:${section}`,
+          kind: 'divider',
+          label: DATE_SECTION_LABELS[section],
+          count: sectionCounts.get(section),
+        });
+        lastSection = section;
+      }
+      rows.push({
+        key: `personal:${thread.id}`,
+        kind: 'thread',
+        thread,
+      });
+    }
   }
 
-  if (personalThreads.length > 0 && stackGroups.length > 0) {
+  if (stackGroups.length > 0) {
     rows.push({
       key: 'stacks-divider',
       kind: 'divider',
       label: 'Stacks',
+      count: stackGroups.length,
     });
   }
 
@@ -954,9 +996,11 @@ export function MessageList({ width = 390 }: MessageListProps) {
                     <span className="text-[11px] font-medium tracking-[0.02em] text-neutral-400 dark:text-[#6B6E78]">
                       {row.label}
                     </span>
-                    <span className="tabular-nums text-[10.5px] text-neutral-400/80 dark:text-[#575A64]">
-                      {stackGroups.length}
-                    </span>
+                    {typeof row.count === 'number' && (
+                      <span className="tabular-nums text-[10.5px] text-neutral-400/80 dark:text-[#575A64]">
+                        {row.count}
+                      </span>
+                    )}
                   </div>
                 );
               }
@@ -1173,6 +1217,60 @@ export function MessageList({ width = 390 }: MessageListProps) {
           </div>
         </div>
       )}
+
+      {/* Pino-style sticky Stacks overview bar — always reachable without scrolling past Personal */}
+      {accounts.length > 0 &&
+        (activeView === 'inbox' || (activeView === 'search' && !searchQuery.trim())) &&
+        stackGroups.length > 0 && (
+          <nav
+            aria-label="Stacks overview"
+            className="shrink-0 border-t border-hairline bg-chrome/95 px-2 py-1.5 backdrop-blur-xs"
+          >
+            <div className="flex items-center gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              {stackGroups.map((stack) => {
+                const isExpanded = expandedStackKey === stack.key;
+                const hasUnread = stack.unreadCount > 0;
+                return (
+                  <button
+                    key={stack.key}
+                    type="button"
+                    onClick={() => {
+                      const rowKey = `stack:${stack.key}`;
+                      setFocusedRowKey(rowKey);
+                      toggleStack(stack.key);
+                      const targetIndex = displayRows.findIndex((r) => r.key === rowKey);
+                      if (targetIndex >= 0) {
+                        requestAnimationFrame(() => {
+                          virtualizer.scrollToIndex(targetIndex, { align: 'start' });
+                        });
+                      }
+                    }}
+                    title={`${stack.title} — ${stack.threadCount} conversations${
+                      hasUnread ? ` (${stack.unreadCount} unread)` : ''
+                    }`}
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-[6px] px-2 py-1 text-[11px] font-medium transition-colors ${
+                      isExpanded
+                        ? 'bg-accent/14 text-accent ring-1 ring-accent/35 dark:bg-accent/22 dark:text-[#A9B1FA] dark:ring-accent/45'
+                        : 'bg-white text-neutral-700 ring-1 ring-black/[0.07] hover:bg-neutral-50 hover:text-neutral-950 dark:bg-[#191B20] dark:text-[#C5C7D0] dark:ring-white/[0.09] dark:hover:bg-[#22242C] dark:hover:text-[#F4F5F8]'
+                    }`}
+                  >
+                    <StackIcon icon={stack.icon} />
+                    <span>{stack.title}</span>
+                    <span
+                      className={`tabular-nums text-[10px] ${
+                        hasUnread
+                          ? 'font-semibold text-accent dark:text-[#A5AEFF]'
+                          : 'text-neutral-400 dark:text-[#7E818B]'
+                      }`}
+                    >
+                      {hasUnread ? stack.unreadCount : stack.threadCount}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+        )}
     </aside>
   );
 }
