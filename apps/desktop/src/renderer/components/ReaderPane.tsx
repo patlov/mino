@@ -5,6 +5,7 @@ import type {
   MoveSenderInput,
   StackRow,
   ThreadDetail,
+  ThreadExtraction,
   ThreadListItem,
 } from '../../shared/ipc.js';
 import { buildReaderSrcDoc, sanitizeEmailHtml } from '../lib/sanitizeHtml.js';
@@ -506,6 +507,271 @@ function ConversationMessageCard({
     </article>
   );
 }
+function formatInvoiceAmount(value: number, currency?: string | null): string {
+  const formatted = value.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  switch (currency?.toUpperCase()) {
+    case 'EUR':
+      return `€${formatted}`;
+    case 'USD':
+      return `$${formatted}`;
+    case 'GBP':
+      return `£${formatted}`;
+    case 'CHF':
+      return `CHF ${formatted}`;
+    default:
+      return currency ? `${currency} ${formatted}` : formatted;
+  }
+}
+
+interface IntelligenceStripProps {
+  extraction: ThreadExtraction;
+  threadId: number;
+  latestMessageId: number | null;
+  isDraftingReply: boolean;
+  onCopy: (value: string, toastLabel: string) => void;
+  onDraftFollowup: (messageId: number, threadId: number, instruction?: string) => void;
+}
+
+function IntelligenceStrip({
+  extraction,
+  threadId,
+  latestMessageId,
+  isDraftingReply,
+  onCopy,
+  onDraftFollowup,
+}: IntelligenceStripProps) {
+  const actionBtnClass =
+    'inline-flex h-6 shrink-0 items-center rounded-[5px] bg-white px-2 text-[11.5px] font-medium text-neutral-700 shadow-2xs ring-1 ring-black/[0.08] transition-colors hover:bg-neutral-50 hover:text-neutral-950 disabled:cursor-default disabled:opacity-50 dark:bg-white/[0.06] dark:text-[#D5D7DE] dark:shadow-none dark:ring-white/[0.1] dark:hover:bg-white/[0.1] dark:hover:text-white';
+
+  let kindTag: string;
+  let tagClass: string;
+
+  switch (extraction.kind) {
+    case 'otp':
+      kindTag = 'Verification code';
+      tagClass =
+        'bg-[#5E6AD2]/10 text-[#4752B8] ring-[#5E6AD2]/20 dark:bg-[#717CE6]/16 dark:text-[#A9B1FA] dark:ring-[#717CE6]/30';
+      break;
+    case 'invoice':
+      kindTag = 'Invoice';
+      tagClass =
+        'bg-black/[0.045] text-neutral-700 ring-black/[0.08] dark:bg-white/[0.07] dark:text-[#C5C7D0] dark:ring-white/[0.1]';
+      break;
+    case 'delivery': {
+      const isDelivered = extraction.status?.toLowerCase() === 'delivered';
+      kindTag = 'Delivery';
+      tagClass = isDelivered
+        ? 'bg-emerald-500/[0.09] text-emerald-700 ring-emerald-500/20 dark:bg-emerald-400/[0.12] dark:text-emerald-300 dark:ring-emerald-400/20'
+        : 'bg-sky-500/[0.09] text-sky-700 ring-sky-500/20 dark:bg-sky-400/[0.12] dark:text-sky-300 dark:ring-sky-400/20';
+      break;
+    }
+    case 'followup':
+      kindTag = 'Follow-up';
+      tagClass =
+        'bg-amber-500/[0.1] text-amber-800 ring-amber-500/22 dark:bg-amber-400/[0.12] dark:text-amber-300 dark:ring-amber-400/22';
+      break;
+  }
+
+  const code = extraction.code?.trim() || null;
+  const vendor = extraction.vendor?.trim() || null;
+  const formattedAmount =
+    extraction.amountValue != null
+      ? formatInvoiceAmount(extraction.amountValue, extraction.amountCurrency)
+      : null;
+  const dueDate = extraction.dueDate?.trim() || null;
+  const carrier = extraction.carrier?.trim() || null;
+  const status = extraction.status?.trim() || null;
+  const trackingNumber = extraction.trackingNumber?.trim() || null;
+  const trackingUrl = extraction.trackingUrl?.trim() || null;
+  const safeTrackingUrl = trackingUrl?.startsWith('https://') ? trackingUrl : null;
+  const followupSummary =
+    extraction.followupDirection === 'awaiting_reply'
+      ? extraction.waitingDays != null
+        ? `Waiting ${extraction.waitingDays}d`
+        : extraction.label || 'Awaiting reply'
+      : extraction.followupDirection === 'needs_your_reply'
+        ? 'Needs your reply'
+        : extraction.label;
+
+  return (
+    <div
+      data-testid="intelligence-strip"
+      className="flex shrink-0 items-center justify-between gap-3 border-b border-black/[0.06] bg-[#FAFAFB] px-7 py-2 text-[12px] dark:border-white/[0.07] dark:bg-[#18191D]"
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+        <span
+          className={`inline-flex shrink-0 items-center rounded-[4px] px-1.5 py-[3px] text-[10.5px] font-medium leading-none ring-1 ring-inset ${tagClass}`}
+        >
+          {kindTag}
+        </span>
+
+        {extraction.kind === 'otp' &&
+          (code ? (
+            <>
+              <span className="shrink-0 font-mono text-[13px] font-semibold tracking-[0.06em] text-neutral-950 dark:text-[#F4F5F8]">
+                {code}
+              </span>
+              {vendor && (
+                <>
+                  <span aria-hidden="true" className="text-neutral-300 dark:text-[#454852]">
+                    ·
+                  </span>
+                  <span className="truncate text-neutral-500 dark:text-[#8E9099]">{vendor}</span>
+                </>
+              )}
+            </>
+          ) : (
+            <span className="truncate text-neutral-700 dark:text-[#D5D7DE]">
+              {extraction.label}
+            </span>
+          ))}
+
+        {extraction.kind === 'invoice' &&
+          (vendor || formattedAmount || dueDate ? (
+            <>
+              {vendor && (
+                <span className="truncate font-medium text-neutral-800 dark:text-[#E4E5E9]">
+                  {vendor}
+                </span>
+              )}
+              {formattedAmount && (
+                <>
+                  {vendor && (
+                    <span aria-hidden="true" className="text-neutral-300 dark:text-[#454852]">
+                      ·
+                    </span>
+                  )}
+                  <span className="shrink-0 tabular-nums font-semibold text-neutral-950 dark:text-[#F4F5F8]">
+                    {formattedAmount}
+                  </span>
+                </>
+              )}
+              {dueDate && (
+                <>
+                  {(vendor || formattedAmount) && (
+                    <span aria-hidden="true" className="text-neutral-300 dark:text-[#454852]">
+                      ·
+                    </span>
+                  )}
+                  <span className="shrink-0 tabular-nums text-neutral-500 dark:text-[#8E9099]">
+                    Due {dueDate}
+                  </span>
+                </>
+              )}
+            </>
+          ) : (
+            <span className="truncate text-neutral-700 dark:text-[#D5D7DE]">
+              {extraction.label}
+            </span>
+          ))}
+
+        {extraction.kind === 'delivery' &&
+          (carrier || status || trackingNumber ? (
+            <>
+              {carrier && (
+                <span className="shrink-0 font-medium text-neutral-900 dark:text-[#EDEDEF]">
+                  {carrier}
+                </span>
+              )}
+              {status && (
+                <>
+                  {carrier && (
+                    <span aria-hidden="true" className="text-neutral-300 dark:text-[#454852]">
+                      ·
+                    </span>
+                  )}
+                  <span className="shrink-0 text-neutral-700 dark:text-[#C5C7D0]">{status}</span>
+                </>
+              )}
+              {trackingNumber && (
+                <>
+                  {(carrier || status) && (
+                    <span aria-hidden="true" className="text-neutral-300 dark:text-[#454852]">
+                      ·
+                    </span>
+                  )}
+                  <span className="truncate font-mono text-[11.5px] text-neutral-500 dark:text-[#8E9099]">
+                    {trackingNumber}
+                  </span>
+                </>
+              )}
+            </>
+          ) : (
+            <span className="truncate text-neutral-700 dark:text-[#D5D7DE]">
+              {extraction.label}
+            </span>
+          ))}
+
+        {extraction.kind === 'followup' && (
+          <>
+            <span className="shrink-0 font-medium text-neutral-800 dark:text-[#E4E5E9]">
+              {followupSummary}
+            </span>
+            {vendor && (
+              <>
+                <span aria-hidden="true" className="text-neutral-300 dark:text-[#454852]">
+                  ·
+                </span>
+                <span className="truncate text-neutral-500 dark:text-[#8E9099]">{vendor}</span>
+              </>
+            )}
+          </>
+        )}
+      </div>
+
+      <div className="flex shrink-0 items-center gap-1.5">
+        {extraction.kind === 'otp' && code && (
+          <button
+            type="button"
+            onClick={() => onCopy(code, `Copied code ${code}`)}
+            className={actionBtnClass}
+          >
+            Copy code
+          </button>
+        )}
+
+        {extraction.kind === 'delivery' && trackingNumber && (
+          <button
+            type="button"
+            onClick={() => onCopy(trackingNumber, `Copied tracking ${trackingNumber}`)}
+            className={actionBtnClass}
+          >
+            Copy tracking
+          </button>
+        )}
+
+        {extraction.kind === 'delivery' && safeTrackingUrl && (
+          <a href={safeTrackingUrl} target="_blank" rel="noreferrer" className={actionBtnClass}>
+            Track ↗
+          </a>
+        )}
+
+        {extraction.kind === 'followup' && latestMessageId !== null && (
+          <button
+            type="button"
+            disabled={isDraftingReply}
+            onClick={() =>
+              onDraftFollowup(
+                latestMessageId,
+                threadId,
+                extraction.followupDirection === 'awaiting_reply'
+                  ? 'Write a brief polite follow-up checking in on my previous message.'
+                  : undefined,
+              )
+            }
+            className={actionBtnClass}
+          >
+            {isDraftingReply ? 'Drafting…' : 'Draft follow-up'}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 interface ThreadViewProps {
   threadId: number;
   summary: ThreadListItem | null;
@@ -538,6 +804,9 @@ function ThreadView({
   const trashThreads = useMailStore((s) => s.trashThreads);
   const composer = useMailStore((s) => s.composer);
   const openReplyComposer = useMailStore((s) => s.openReplyComposer);
+  const openSmartDraftReply = useMailStore((s) => s.openSmartDraftReply);
+  const draftingReplyThreadId = useMailStore((s) => s.draftingReplyThreadId);
+  const showToast = useMailStore((s) => s.showToast);
 
   const controlsRef = useRef<HTMLDivElement>(null);
 
@@ -630,6 +899,12 @@ function ThreadView({
   const expandedCount = expandedStates.filter(Boolean).length;
   const latestMessage = messages.length > 0 ? messages[messages.length - 1] : null;
   const showInlineComposer = Boolean(composer && composer.inlineThreadId === threadId);
+  const isDraftingReply = detail !== null && draftingReplyThreadId === detail.id;
+
+  function handleCopyText(value: string, toastLabel: string) {
+    void navigator.clipboard?.writeText(value).catch(() => {});
+    showToast(toastLabel, undefined, false);
+  }
 
   async function handleSelectBucket(targetBucket: string) {
     if (!primarySenderAddr || isMoving) {
@@ -952,6 +1227,19 @@ function ThreadView({
         </div>
       </header>
 
+      {detail?.extraction && (
+        <IntelligenceStrip
+          extraction={detail.extraction}
+          threadId={detail.id}
+          latestMessageId={latestMessage?.id ?? null}
+          isDraftingReply={isDraftingReply}
+          onCopy={handleCopyText}
+          onDraftFollowup={(msgId, tId, instruction) =>
+            void openSmartDraftReply(msgId, tId, instruction)
+          }
+        />
+      )}
+
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
         {isLoading ? (
           <div className="flex flex-1 items-center justify-center text-[13px] text-neutral-400 dark:text-neutral-500">
@@ -1046,6 +1334,29 @@ function ThreadView({
                   <kbd className="rounded bg-black/[0.05] px-1 py-0.25 font-mono text-[10px] leading-none text-neutral-500 dark:bg-white/[0.08] dark:text-[#8E9099]">
                     F
                   </kbd>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isDraftingReply}
+                  onClick={() => void openSmartDraftReply(latestMessage.id, detail.id)}
+                  title="Draft a reply to review before sending"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-[7px] bg-[#5E6AD2]/[0.08] px-3 text-[12.5px] font-medium text-[#4752B8] ring-1 ring-[#5E6AD2]/20 transition-all hover:bg-[#5E6AD2]/[0.14] hover:text-[#3A44A0] disabled:cursor-default disabled:opacity-55 dark:bg-[#717CE6]/[0.14] dark:text-[#A9B1FA] dark:ring-[#717CE6]/28 dark:hover:bg-[#717CE6]/[0.22] dark:hover:text-white"
+                >
+                  <svg
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M8 2.25 9.25 6l3.75 1.25-3.75 1.25L8 12.25 6.75 8.5 3 7.25 6.75 6 8 2.25Z" />
+                    <path d="M12.5 11.25v2.25M11.375 12.375h2.25" />
+                  </svg>
+                  <span>{isDraftingReply ? 'Drafting…' : 'Draft reply'}</span>
                 </button>
               </div>
             )}

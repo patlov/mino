@@ -251,4 +251,51 @@ export const MIGRATIONS: readonly Migration[] = [
       UPDATE stacks SET title = 'Other' WHERE key = 'other' AND title = 'Other automated';
     `,
   },
+  {
+    version: 6,
+    name: '0006_agentic_intelligence',
+    sql: `
+      CREATE TABLE thread_extractions (
+        thread_id INTEGER PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        label TEXT NOT NULL,
+        code TEXT,
+        amount_value REAL,
+        amount_currency TEXT,
+        due_date TEXT,
+        vendor TEXT,
+        carrier TEXT,
+        tracking_number TEXT,
+        tracking_url TEXT,
+        status TEXT,
+        followup_direction TEXT,
+        waiting_days INTEGER,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX idx_thread_extractions_kind ON thread_extractions(kind);
+
+      CREATE TABLE agent_rules (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        conditions_json TEXT NOT NULL,
+        action_type TEXT NOT NULL,
+        target_bucket TEXT,
+        last_run_at INTEGER,
+        total_affected INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE agent_rule_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        rule_id INTEGER NOT NULL REFERENCES agent_rules(id) ON DELETE CASCADE,
+        matched_count INTEGER NOT NULL,
+        affected_count INTEGER NOT NULL,
+        summary TEXT NOT NULL,
+        ran_at INTEGER NOT NULL
+      );
+    `,
+  },
 ];

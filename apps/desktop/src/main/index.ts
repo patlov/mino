@@ -2,6 +2,8 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'nod
 import { basename, join } from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, safeStorage, session, shell } from 'electron';
 import { IPC_CHANNELS } from '../shared/ipc.js';
+import { extractAllThreadsIntelligence } from './agent/extractor.js';
+import { runAllEnabledAgentRules } from './agent/rules.js';
 import { runLlmFallbackForAccount } from './classify/llm.js';
 import { ComposeService } from './compose/service.js';
 import { type MailDatabase, openDatabase } from './db/index.js';
@@ -262,9 +264,15 @@ app.whenReady().then(() => {
       onAfterClassify: (accountId) => {
         if (!db) return;
         const currentDb = db;
+        extractAllThreadsIntelligence(currentDb, accountId);
+        runAllEnabledAgentRules(currentDb, {
+          outbox: outboxService ?? undefined,
+          onThreadsChanged: (acc) => broadcast(IPC_CHANNELS.threadsChanged, acc),
+        });
         void runLlmFallbackForAccount(currentDb, secrets, accountId)
           .then((res) => {
             if (res.updatedThreads > 0) {
+              extractAllThreadsIntelligence(currentDb, accountId);
               broadcast(IPC_CHANNELS.threadsChanged, accountId);
             }
           })

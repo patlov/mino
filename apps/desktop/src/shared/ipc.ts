@@ -46,6 +46,16 @@ export const IPC_CHANNELS = {
   getMessageDetail: 'mail:get-message-detail',
   openAttachment: 'mail:open-attachment',
   saveAttachment: 'mail:save-attachment',
+  // Agentic intelligence, rules, inbox Q&A, smart reply
+  extractAllThreads: 'mail:agent-extract-all',
+  listAgentRules: 'mail:agent-list-rules',
+  previewAgentRule: 'mail:agent-preview-rule',
+  createAgentRule: 'mail:agent-create-rule',
+  toggleAgentRule: 'mail:agent-toggle-rule',
+  deleteAgentRule: 'mail:agent-delete-rule',
+  runAgentRule: 'mail:agent-run-rule',
+  askInbox: 'mail:agent-ask-inbox',
+  draftReply: 'mail:agent-draft-reply',
   // Main -> Renderer push events
   threadsChanged: 'mail:threads-changed',
   syncStatusChanged: 'mail:sync-status-changed',
@@ -159,6 +169,26 @@ export interface ThreadParticipant {
   address: string;
 }
 
+export type ExtractionKind = 'otp' | 'invoice' | 'delivery' | 'followup';
+
+export interface ThreadExtraction {
+  threadId: number;
+  kind: ExtractionKind;
+  label: string;
+  code?: string | null;
+  amountValue?: number | null;
+  amountCurrency?: string | null;
+  dueDate?: string | null;
+  vendor?: string | null;
+  carrier?: string | null;
+  trackingNumber?: string | null;
+  trackingUrl?: string | null;
+  status?: string | null;
+  followupDirection?: 'awaiting_reply' | 'needs_your_reply' | null;
+  waitingDays?: number | null;
+  updatedAt: number;
+}
+
 export interface ThreadListItem {
   id: number;
   accountId: string;
@@ -176,6 +206,7 @@ export interface ThreadListItem {
   bucketSource: BucketSource;
   bucketReasons: string[];
   latestMessageId: number;
+  extraction?: ThreadExtraction | null;
 }
 
 export interface StackGroupItem {
@@ -204,6 +235,81 @@ export interface ThreadDetail {
   bucketSource: BucketSource;
   bucketReasons: string[];
   messages: MessageDetail[];
+  extraction?: ThreadExtraction | null;
+}
+
+export type AgentRuleActionType = 'archive' | 'mark_read' | 'star' | 'move_bucket';
+
+export interface AgentRuleConditions {
+  bucket?: string | null;
+  senderContains?: string | null;
+  subjectContains?: string | null;
+  olderThanDays?: number | null;
+  minAmount?: number | null;
+  extractionKind?: ExtractionKind | null;
+  unreadOnly?: boolean;
+}
+
+export interface AgentRule {
+  id: number;
+  name: string;
+  prompt: string;
+  enabled: boolean;
+  conditions: AgentRuleConditions;
+  actionType: AgentRuleActionType;
+  targetBucket?: string | null;
+  lastRunAt: number | null;
+  totalAffected: number;
+  createdAt: number;
+}
+
+export interface AgentRulePreview {
+  name: string;
+  conditions: AgentRuleConditions;
+  actionType: AgentRuleActionType;
+  targetBucket?: string | null;
+  explanation: string;
+  matchedCount: number;
+  sampleThreads: Array<{
+    id: number;
+    subject: string;
+    fromName: string;
+    fromAddr: string;
+    bucket: string;
+    lastDate: number;
+  }>;
+  error?: string;
+}
+
+export interface AgentRuleRunResult {
+  ruleId: number;
+  matchedCount: number;
+  affectedCount: number;
+  summary: string;
+}
+
+export interface AskInboxCitation {
+  threadId: number;
+  subject: string;
+  fromName: string;
+  fromAddr: string;
+  date: number;
+  snippet: string;
+  bucket: string;
+}
+
+export interface AskInboxResult {
+  answer: string;
+  citations: AskInboxCitation[];
+  usedLlm: boolean;
+  model?: string;
+}
+
+export interface DraftReplyResult {
+  bodyText: string;
+  usedLlm: boolean;
+  model?: string;
+  error?: string;
 }
 
 export interface MoveSenderInput {
@@ -450,6 +556,15 @@ export interface MailApi {
   getMessageDetail(messageId: number): Promise<MessageDetail | null>;
   openAttachment(attachmentId: number): Promise<{ ok: boolean; error?: string }>;
   saveAttachment(attachmentId: number): Promise<{ ok: boolean; path?: string; error?: string }>;
+  extractAllThreads(): Promise<{ extracted: number }>;
+  listAgentRules(): Promise<AgentRule[]>;
+  previewAgentRule(prompt: string): Promise<AgentRulePreview>;
+  createAgentRule(prompt: string): Promise<{ rule?: AgentRule; error?: string }>;
+  toggleAgentRule(ruleId: number, enabled: boolean): Promise<AgentRule | null>;
+  deleteAgentRule(ruleId: number): Promise<void>;
+  runAgentRule(ruleId: number): Promise<AgentRuleRunResult>;
+  askInbox(question: string, accountId?: string | null): Promise<AskInboxResult>;
+  draftReply(threadId: number, instruction?: string): Promise<DraftReplyResult>;
   onThreadsChanged(listener: (accountId: string) => void): () => void;
   onSyncStatusChanged(listener: (status: SyncStatus) => void): () => void;
   onClassifierProgress(listener: (progress: ClassifierProgress) => void): () => void;

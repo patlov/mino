@@ -97,6 +97,7 @@ export function TopBar() {
   const triggerSync = useMailStore((s) => s.triggerSync);
   const setShowAccountModal = useMailStore((s) => s.setShowAccountModal);
   const setShowSettingsModal = useMailStore((s) => s.setShowSettingsModal);
+  const setShowAgentModal = useMailStore((s) => s.setShowAgentModal);
   const setShowCommandPalette = useMailStore((s) => s.setShowCommandPalette);
   const openPaperCutModal = useMailStore((s) => s.openPaperCutModal);
   const openNewComposer = useMailStore((s) => s.openNewComposer);
@@ -542,6 +543,30 @@ export function TopBar() {
             <path d="M12.25 9.25v3a1.25 1.25 0 0 1-1.25 1.25h-7.25A1.25 1.25 0 0 1 2.5 12.25V5a1.25 1.25 0 0 1 1.25-1.25h3" />
             <path d="M11.75 2.25a1.4 1.4 0 0 1 2 2L8 10l-2.5.5.5-2.5 5.75-5.75Z" />
           </svg>
+        </button>
+        <button
+          type="button"
+          onClick={() => setShowAgentModal(true, 'ask')}
+          title="Ask Mino & Agent Rules (⌘J)"
+          aria-label="Open Mino Agent"
+          className="inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2 text-[12px] font-medium text-neutral-600 transition-colors hover:bg-black/[0.045] hover:text-neutral-900 dark:text-[#9A9CA5] dark:hover:bg-white/[0.06] dark:hover:text-[#EDEDEF]"
+        >
+          <svg
+            aria-hidden="true"
+            className="h-3.5 w-3.5 text-[#5E6AD2] dark:text-[#8B95F6]"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M8 1.75 9.55 6.45 14.25 8 9.55 9.55 8 14.25 6.45 9.55 1.75 8 6.45 6.45 8 1.75Z" />
+          </svg>
+          <span>Ask</span>
+          <kbd className="rounded bg-black/[0.05] px-1 py-0.5 font-mono text-[10px] leading-none text-neutral-500 dark:bg-white/[0.07] dark:text-[#8E9099]">
+            ⌘J
+          </kbd>
         </button>
         <button
           type="button"

@@ -1,6 +1,12 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ComposeMode, StackGroupItem, StackRow, ThreadListItem } from '../../shared/ipc.js';
+import type {
+  ComposeMode,
+  StackGroupItem,
+  StackRow,
+  ThreadExtraction,
+  ThreadListItem,
+} from '../../shared/ipc.js';
 import { type ActiveView, useMailStore } from '../store.js';
 
 export type DisplayRow =
@@ -426,6 +432,59 @@ function StackIcon({ icon }: { icon: string }) {
   }
 }
 
+function InlineExtractionChip({ extraction }: { extraction: ThreadExtraction }) {
+  if (extraction.kind === 'otp') {
+    const code = extraction.code?.trim();
+    if (!code) {
+      return null;
+    }
+    return (
+      <span
+        aria-hidden="true"
+        className="pointer-events-none invisible inline-flex max-w-[175px] shrink-0 items-center truncate rounded-[4px] px-1.5 py-[3px] font-mono text-[10.5px] font-medium leading-none"
+      >
+        {code} · Copy
+      </span>
+    );
+  }
+
+  if (extraction.kind === 'invoice') {
+    return (
+      <span
+        title={extraction.label}
+        className="inline-flex max-w-[175px] shrink-0 items-center truncate rounded-[4px] bg-black/[0.045] px-1.5 py-[3px] tabular-nums text-[10.5px] font-medium leading-none text-neutral-700 ring-1 ring-inset ring-black/[0.07] dark:bg-white/[0.06] dark:text-[#C5C7D0] dark:ring-white/[0.09]"
+      >
+        {extraction.label}
+      </span>
+    );
+  }
+
+  if (extraction.kind === 'delivery') {
+    const isDelivered = extraction.status?.toLowerCase() === 'delivered';
+    return (
+      <span
+        title={extraction.label}
+        className={`inline-flex max-w-[175px] shrink-0 items-center truncate rounded-[4px] px-1.5 py-[3px] text-[10.5px] font-medium leading-none ring-1 ring-inset ${
+          isDelivered
+            ? 'bg-emerald-500/[0.09] text-emerald-700 ring-emerald-500/20 dark:bg-emerald-400/[0.12] dark:text-emerald-300 dark:ring-emerald-400/20'
+            : 'bg-sky-500/[0.09] text-sky-700 ring-sky-500/20 dark:bg-sky-400/[0.12] dark:text-sky-300 dark:ring-sky-400/20'
+        }`}
+      >
+        {extraction.label}
+      </span>
+    );
+  }
+
+  return (
+    <span
+      title={extraction.label}
+      className="inline-flex max-w-[175px] shrink-0 items-center truncate rounded-[4px] bg-amber-500/[0.1] px-1.5 py-[3px] text-[10.5px] font-medium leading-none text-amber-800 ring-1 ring-inset ring-amber-500/22 dark:bg-amber-400/[0.12] dark:text-amber-300 dark:ring-amber-400/22"
+    >
+      {extraction.label}
+    </span>
+  );
+}
+
 interface ThreadRowContentProps {
   thread: ThreadListItem;
   isSelected: boolean;
@@ -439,6 +498,7 @@ interface ThreadRowContentProps {
   onContextMenu: (thread: ThreadListItem, event: React.MouseEvent) => void;
   onQuickArchive: (threadId: number) => void;
   onQuickStar: (threadId: number, starred: boolean) => void;
+  onCopyCode: (code: string) => void;
 }
 
 function ThreadRowButton({
@@ -454,9 +514,12 @@ function ThreadRowButton({
   onContextMenu,
   onQuickArchive,
   onQuickStar,
+  onCopyCode,
 }: ThreadRowContentProps) {
   const isUnread = thread.unreadCount > 0;
   const sender = formatThreadSender(thread);
+  const otpCode =
+    thread.extraction?.kind === 'otp' ? (thread.extraction.code?.trim() ?? null) : null;
 
   // Pino/Linear selection: flat quiet fill (NO card shadow/ring — only Stacks are elevated cards)
   const cardSurfaceClass = isMultiSelected
@@ -587,11 +650,28 @@ function ThreadRowButton({
               {thread.subject || '(No subject)'}
             </div>
 
-            <div className="mt-0.5 truncate text-[12px] leading-[17px] text-neutral-500 dark:text-[#8E9099]">
-              {thread.snippet || '\u00A0'}
+            <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
+              <span className="min-w-0 flex-1 truncate text-[12px] leading-[17px] text-neutral-500 dark:text-[#8E9099]">
+                {thread.snippet || '\u00A0'}
+              </span>
+              {thread.extraction && <InlineExtractionChip extraction={thread.extraction} />}
             </div>
           </div>
         </button>
+
+        {otpCode && (
+          <button
+            type="button"
+            title={`Copy code ${otpCode}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onCopyCode(otpCode);
+            }}
+            className="absolute top-[47px] right-3 z-10 inline-flex max-w-[175px] shrink-0 cursor-pointer items-center truncate rounded-[4px] bg-[#5E6AD2]/10 px-1.5 py-[3px] font-mono text-[10.5px] font-medium leading-none text-[#4752B8] ring-1 ring-inset ring-[#5E6AD2]/20 transition-colors hover:bg-[#5E6AD2]/18 dark:bg-[#717CE6]/16 dark:text-[#A9B1FA] dark:ring-[#717CE6]/30 dark:hover:bg-[#717CE6]/25"
+          >
+            {otpCode} · Copy
+          </button>
+        )}
 
         {/* Quiet Linear hover & focus-within quick-actions */}
         <div className="pointer-events-none absolute top-1.5 right-2 hidden items-center gap-0.5 rounded-[6px] bg-white/95 p-0.5 shadow-xs ring-1 ring-black/[0.07] group-hover:pointer-events-auto group-hover:flex group-focus-within:pointer-events-auto group-focus-within:flex dark:bg-[#23252B]/95 dark:ring-white/[0.1]">
@@ -691,6 +771,12 @@ export function MessageList({ width = 390 }: MessageListProps) {
   const setSearchQuery = useMailStore((s) => s.setSearchQuery);
   const runRemoteSearch = useMailStore((s) => s.runRemoteSearch);
   const setShowAccountModal = useMailStore((s) => s.setShowAccountModal);
+  const showToast = useMailStore((s) => s.showToast);
+
+  const handleCopyCode = (code: string) => {
+    void navigator.clipboard?.writeText(code).catch(() => {});
+    showToast(`Copied code ${code}`, undefined, false);
+  };
 
   const parentRef = useRef<HTMLDivElement>(null);
   const selectionAnchorIdRef = useRef<number | null>(null);
@@ -1420,6 +1506,7 @@ export function MessageList({ width = 390 }: MessageListProps) {
                       onContextMenu={(thread, ev) => handleThreadContextMenu(row.key, thread, ev)}
                       onQuickArchive={(id) => handleQuickArchiveThread(row.key, id)}
                       onQuickStar={(id, starred) => void starThreads([id], starred)}
+                      onCopyCode={handleCopyCode}
                     />
                   </div>
                 );
@@ -1441,6 +1528,7 @@ export function MessageList({ width = 390 }: MessageListProps) {
                     onContextMenu={(thread, ev) => handleThreadContextMenu(row.key, thread, ev)}
                     onQuickArchive={(id) => handleQuickArchiveThread(row.key, id)}
                     onQuickStar={(id, starred) => void starThreads([id], starred)}
+                    onCopyCode={handleCopyCode}
                   />
                 </div>
               );

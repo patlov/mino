@@ -74,6 +74,17 @@ const mailApi: MailApi = {
   getMessageDetail: (messageId) => ipcRenderer.invoke(IPC_CHANNELS.getMessageDetail, messageId),
   openAttachment: (attachmentId) => ipcRenderer.invoke(IPC_CHANNELS.openAttachment, attachmentId),
   saveAttachment: (attachmentId) => ipcRenderer.invoke(IPC_CHANNELS.saveAttachment, attachmentId),
+  extractAllThreads: () => ipcRenderer.invoke(IPC_CHANNELS.extractAllThreads),
+  listAgentRules: () => ipcRenderer.invoke(IPC_CHANNELS.listAgentRules),
+  previewAgentRule: (prompt) => ipcRenderer.invoke(IPC_CHANNELS.previewAgentRule, prompt),
+  createAgentRule: (prompt) => ipcRenderer.invoke(IPC_CHANNELS.createAgentRule, prompt),
+  toggleAgentRule: (ruleId, enabled) =>
+    ipcRenderer.invoke(IPC_CHANNELS.toggleAgentRule, ruleId, enabled),
+  deleteAgentRule: (ruleId) => ipcRenderer.invoke(IPC_CHANNELS.deleteAgentRule, ruleId),
+  runAgentRule: (ruleId) => ipcRenderer.invoke(IPC_CHANNELS.runAgentRule, ruleId),
+  askInbox: (question, accountId) => ipcRenderer.invoke(IPC_CHANNELS.askInbox, question, accountId),
+  draftReply: (threadId, instruction) =>
+    ipcRenderer.invoke(IPC_CHANNELS.draftReply, threadId, instruction),
   onThreadsChanged: (listener) => subscribe<string>(IPC_CHANNELS.threadsChanged, listener),
   onSyncStatusChanged: (listener) =>
     subscribe<SyncStatus>(IPC_CHANNELS.syncStatusChanged, listener),

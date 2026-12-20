@@ -16,6 +16,7 @@ import type {
   ThreadParticipant,
   TlsMode,
 } from '../../shared/ipc.js';
+import { extractAllThreadsIntelligence, getExtractionsByThreadIds } from '../agent/extractor.js';
 import {
   type ClassifierMessage,
   classify,
@@ -1024,6 +1025,7 @@ export function classifyAllThreads(db: MailDatabase): number {
   for (const account of listAccounts(db)) {
     total += classifyAccountThreads(db, account.id);
   }
+  extractAllThreadsIntelligence(db);
   return total;
 }
 
@@ -1102,6 +1104,10 @@ export function listInboxThreads(db: MailDatabase, accountId?: string | null): S
 
   const stacksMeta = listStacks(db);
   const stackMetaMap = new Map(stacksMeta.map((s) => [s.key, s]));
+  const extractionsMap = getExtractionsByThreadIds(
+    db,
+    rows.map((r) => r.id),
+  );
 
   const personal: ThreadListItem[] = [];
   const grouped = new Map<string, ThreadListItem[]>();
@@ -1137,6 +1143,7 @@ export function listInboxThreads(db: MailDatabase, accountId?: string | null): S
       bucketSource: row.bucketSource,
       bucketReasons,
       latestMessageId: row.latestMessageId ?? 0,
+      extraction: extractionsMap.get(row.id) ?? null,
     };
 
     if (item.bucket === 'personal' || !stackMetaMap.has(item.bucket)) {
@@ -1220,6 +1227,11 @@ export function listStarredThreads(db: MailDatabase, accountId?: string | null):
     snippet: string | null;
   }>;
 
+  const extractionsMap = getExtractionsByThreadIds(
+    db,
+    rows.map((r) => r.id),
+  );
+
   return rows.map((row) => {
     let participants: ThreadParticipant[] = [];
     try {
@@ -1250,6 +1262,7 @@ export function listStarredThreads(db: MailDatabase, accountId?: string | null):
       bucketSource: row.bucketSource,
       bucketReasons,
       latestMessageId: row.latestMessageId ?? 0,
+      extraction: extractionsMap.get(row.id) ?? null,
     };
   });
 }

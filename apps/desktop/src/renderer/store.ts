@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type {
   AccountSummary,
+  AgentRule,
   AllowedImageSender,
   AppSettings,
   ClassifierProgress,
@@ -78,6 +79,10 @@ export interface MailStoreState {
   allowedImageSenders: AllowedImageSender[];
   showAccountModal: boolean;
   showSettingsModal: boolean;
+  showAgentModal: boolean;
+  agentModalTab: 'ask' | 'rules';
+  agentRules: AgentRule[];
+  draftingReplyThreadId: number | null;
   showPaperCutModal: boolean;
   paperCutContext: PaperCutContext | null;
   showCommandPalette: boolean;
@@ -115,6 +120,7 @@ export interface MailStoreState {
   dismissToast: () => void;
   openNewComposer: () => void;
   openReplyComposer: (messageId: number, mode: 'reply' | 'reply-all' | 'forward') => Promise<void>;
+  openSmartDraftReply: (messageId: number, threadId: number, instruction?: string) => Promise<void>;
   openDraftComposer: (draft: DraftRecord) => Promise<void>;
   closeComposer: () => void;
   setComposerDraftId: (draftId: number) => void;
@@ -133,6 +139,8 @@ export interface MailStoreState {
   triggerSync: (accountId?: string) => Promise<void>;
   setShowAccountModal: (open: boolean) => void;
   setShowSettingsModal: (open: boolean) => void;
+  setShowAgentModal: (open: boolean, tab?: 'ask' | 'rules') => void;
+  refreshAgentRules: () => Promise<void>;
   openPaperCutModal: () => Promise<void>;
   closePaperCutModal: () => void;
   updateSettings: (input: UpdateAppSettingsInput) => Promise<void>;
@@ -242,6 +250,10 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
   allowedImageSenders: [],
   showAccountModal: false,
   showSettingsModal: false,
+  showAgentModal: false,
+  agentModalTab: 'ask',
+  agentRules: [],
+  draftingReplyThreadId: null,
   showPaperCutModal: false,
   paperCutContext: null,
   showCommandPalette: false,
@@ -689,6 +701,64 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
     }));
   },
 
+  openSmartDraftReply: async (messageId, threadId, instruction) => {
+    const { accounts } = get();
+    if (accounts.length === 0) {
+      get().showToast('Connect an account before composing', undefined, false);
+      return;
+    }
+    set({ draftingReplyThreadId: threadId });
+    try {
+      const [ctx, draft] = await Promise.all([
+        window.mail.getReplyContext(messageId, 'reply'),
+        window.mail.draftReply(threadId, instruction),
+      ]);
+      if (!ctx) return;
+
+      const inlineThreadId = ctx.threadId ?? threadId;
+      if (get().selectedThreadId !== inlineThreadId) {
+        await get().selectThread(inlineThreadId);
+      }
+
+      const escapeHtml = (str: string) =>
+        str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const bodyHtml = draft.bodyText
+        .split(/\n{2,}/)
+        .map((para) => `<p>${escapeHtml(para).replace(/\n/g, '<br>')}</p>`)
+        .join('');
+
+      const fallbackAccountId = get().selectedAccountId ?? get().accounts[0]?.id ?? '';
+      set((state) => ({
+        composerSessionId: state.composerSessionId + 1,
+        composer: {
+          mode: 'reply',
+          inlineThreadId,
+          accountId: ctx.accountId || fallbackAccountId,
+          to: ctx.to,
+          cc: ctx.cc,
+          subject: ctx.subject,
+          bodyHtml,
+          bodyText: draft.bodyText,
+          inReplyTo: ctx.inReplyTo,
+          references: ctx.references,
+          quotedText: ctx.quotedText,
+          quotedHtml: ctx.quotedHtml,
+        },
+      }));
+      get().showToast(
+        draft.usedLlm && draft.model
+          ? `Drafted reply with ${draft.model}`
+          : 'Starter reply drafted — review before sending',
+        undefined,
+        false,
+      );
+    } finally {
+      set((state) =>
+        state.draftingReplyThreadId === threadId ? { draftingReplyThreadId: null } : state,
+      );
+    }
+  },
+
   openDraftComposer: async (draft) => {
     let inlineThreadId: number | null = null;
     if (draft.threadId !== null) {
@@ -891,6 +961,25 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
 
   setShowAccountModal: (open) => {
     set({ showAccountModal: open });
+  },
+
+  setShowAgentModal: (open, tab) => {
+    set((state) => ({
+      showAgentModal: open,
+      agentModalTab: tab ?? state.agentModalTab,
+    }));
+    if (open) {
+      void get().refreshAgentRules();
+    }
+  },
+
+  refreshAgentRules: async () => {
+    try {
+      const agentRules = await window.mail.listAgentRules();
+      set({ agentRules });
+    } catch {
+      // ignore
+    }
   },
 
   setShowSettingsModal: (open) => {

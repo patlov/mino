@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import type { MessageDetail, SyncStatus, ThreadDetail, ThreadListItem } from '../../shared/ipc.js';
+import { getThreadExtraction } from '../agent/extractor.js';
 import { writeAttachmentToCache } from '../attachments.js';
 import type { MailDatabase } from '../db/index.js';
 import {
@@ -317,6 +318,7 @@ export class SyncManager {
       bucketSource: thread.bucket_source,
       bucketReasons,
       messages,
+      extraction: getThreadExtraction(this.db, thread.id),
     };
   }
 

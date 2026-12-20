@@ -18,6 +18,16 @@ import {
   type UpdateAppSettingsInput,
   type UpdateCheckResult,
 } from '../shared/ipc.js';
+import { askInbox, draftReply } from './agent/assistant.js';
+import { extractAllThreadsIntelligence } from './agent/extractor.js';
+import {
+  createAgentRule,
+  deleteAgentRule,
+  listAgentRules,
+  previewAgentRule,
+  runAgentRule,
+  toggleAgentRule,
+} from './agent/rules.js';
 import { isExecutableAttachment } from './attachments.js';
 import { runLlmFallbackForAccount, testLlmClassifierConnection } from './classify/llm.js';
 import type { ComposeService } from './compose/service.js';
@@ -520,4 +530,41 @@ export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDepen
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
   });
+
+  ipc.handle(IPC_CHANNELS.extractAllThreads, () => {
+    const extracted = extractAllThreadsIntelligence(db);
+    deps.onThreadsChanged?.('*');
+    return { extracted };
+  });
+
+  ipc.handle(IPC_CHANNELS.listAgentRules, () => listAgentRules(db));
+
+  ipc.handle(IPC_CHANNELS.previewAgentRule, (_event, prompt: string) =>
+    previewAgentRule(db, prompt),
+  );
+
+  ipc.handle(IPC_CHANNELS.createAgentRule, (_event, prompt: string) => createAgentRule(db, prompt));
+
+  ipc.handle(IPC_CHANNELS.toggleAgentRule, (_event, ruleId: number, enabled: boolean) =>
+    toggleAgentRule(db, ruleId, enabled),
+  );
+
+  ipc.handle(IPC_CHANNELS.deleteAgentRule, (_event, ruleId: number) => {
+    deleteAgentRule(db, ruleId);
+  });
+
+  ipc.handle(IPC_CHANNELS.runAgentRule, (_event, ruleId: number) =>
+    runAgentRule(db, ruleId, {
+      outbox: deps.outbox,
+      onThreadsChanged: deps.onThreadsChanged,
+    }),
+  );
+
+  ipc.handle(IPC_CHANNELS.askInbox, (_event, question: string, accountId?: string | null) =>
+    askInbox(db, deps.secrets, question, { accountId }),
+  );
+
+  ipc.handle(IPC_CHANNELS.draftReply, (_event, threadId: number, instruction?: string) =>
+    draftReply(db, deps.secrets, threadId, { instruction }),
+  );
 }

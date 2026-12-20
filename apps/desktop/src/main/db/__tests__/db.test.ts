@@ -6,11 +6,11 @@ describe('SQLite database and migrations', () => {
   it('applies initial schema idempotently and seeds default stacks', () => {
     const db = openDatabase(':memory:');
     try {
-      expect(runMigrations(db)).toBe(5);
+      expect(runMigrations(db)).toBe(6);
 
       const health = getHealth(db);
       expect(health.ok).toBe(true);
-      expect(health.schemaVersion).toBe(5);
+      expect(health.schemaVersion).toBe(6);
       expect(health.stackCount).toBe(6);
 
       const stacks = listStacks(db);

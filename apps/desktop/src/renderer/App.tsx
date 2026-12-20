@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ThreadListItem } from '../shared/ipc.js';
 import { AccountSetupModal } from './components/AccountSetupModal.js';
+import { AgentModal } from './components/AgentModal.js';
 import { CommandPalette } from './components/CommandPalette.js';
 import { Composer } from './components/Composer.js';
 import {
@@ -191,6 +192,14 @@ export function App() {
         return;
       }
 
+      // Cmd+J / Ctrl+J toggles Mino Agent (Ask Inbox & Agent Rules).
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'j') {
+        event.preventDefault();
+        gPrefixUntilRef.current = 0;
+        state.setShowAgentModal(!state.showAgentModal);
+        return;
+      }
+
       // Cmd+, / Ctrl+, opens Settings.
       if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key === ',') {
         event.preventDefault();
@@ -243,6 +252,7 @@ export function App() {
         state.showCommandPalette ||
         state.showAccountModal ||
         state.showSettingsModal ||
+        state.showAgentModal ||
         state.showPaperCutModal ||
         isModalComposerOpen ||
         isEditableTarget(event.target)
@@ -576,6 +586,7 @@ export function App() {
 
       <AccountSetupModal />
       <SettingsModal />
+      <AgentModal />
       <PaperCutModal />
       {composer && composer.inlineThreadId === null && <Composer variant="modal" />}
       <CommandPalette />
