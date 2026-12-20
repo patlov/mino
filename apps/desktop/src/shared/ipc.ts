@@ -15,6 +15,7 @@ export const IPC_CHANNELS = {
   getThreadDetail: 'mail:get-thread-detail',
   moveSenderToBucket: 'mail:move-sender-to-bucket',
   rerunClassifier: 'mail:rerun-classifier',
+  testAiClassifier: 'mail:test-ai-classifier',
   archiveThreads: 'mail:archive-threads',
   starThreads: 'mail:star-threads',
   markThreadsRead: 'mail:mark-threads-read',
@@ -339,6 +340,21 @@ export interface UpdateCheckResult {
   error?: string;
 }
 
+export interface TestAiClassifierResult {
+  ok: boolean;
+  bucket?: string;
+  confidence?: number;
+  latencyMs: number;
+  error?: string;
+}
+
+export interface RerunClassifierResult {
+  updatedThreads: number;
+  networkCalls?: number;
+  failedCalls?: number;
+  lastError?: string;
+}
+
 export interface MailApi {
   getHealth(): Promise<HealthResponse>;
   listStacks(): Promise<StackRow[]>;
@@ -355,7 +371,8 @@ export interface MailApi {
   listStarredThreads(accountId?: string | null): Promise<ThreadListItem[]>;
   getThreadDetail(threadId: number): Promise<ThreadDetail | null>;
   moveSenderToBucket(input: MoveSenderInput): Promise<{ updatedThreads: number }>;
-  rerunClassifier(): Promise<{ updatedThreads: number; networkCalls?: number }>;
+  rerunClassifier(): Promise<RerunClassifierResult>;
+  testAiClassifier(): Promise<TestAiClassifierResult>;
   archiveThreads(threadIds: number[]): Promise<ActionResult>;
   starThreads(threadIds: number[], starred: boolean): Promise<ActionResult>;
   markThreadsRead(threadIds: number[], read: boolean): Promise<ActionResult>;

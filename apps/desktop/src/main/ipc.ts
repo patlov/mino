@@ -17,7 +17,7 @@ import {
   type UpdateCheckResult,
 } from '../shared/ipc.js';
 import { isExecutableAttachment } from './attachments.js';
-import { runLlmFallbackForAccount } from './classify/llm.js';
+import { runLlmFallbackForAccount, testLlmClassifierConnection } from './classify/llm.js';
 import type { ComposeService } from './compose/service.js';
 import type { MailDatabase } from './db/index.js';
 import {
@@ -208,6 +208,8 @@ export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDepen
   ipc.handle(IPC_CHANNELS.rerunClassifier, async () => {
     let updatedThreads = classifyAllThreads(db);
     let networkCalls = 0;
+    let failedCalls = 0;
+    let lastError: string | undefined;
     if (getAppSettings(db, deps.secrets).llmEnabled) {
       for (const account of listAccounts(db)) {
         const llmRes = await runLlmFallbackForAccount(db, deps.secrets, account.id, {
@@ -215,10 +217,22 @@ export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDepen
         });
         updatedThreads += llmRes.updatedThreads;
         networkCalls += llmRes.networkCalls;
+        if (llmRes.failedCalls) {
+          failedCalls += llmRes.failedCalls;
+          lastError = llmRes.lastError ?? lastError;
+        }
       }
     }
     deps.onThreadsChanged?.('*');
-    return { updatedThreads, networkCalls };
+    return {
+      updatedThreads,
+      networkCalls,
+      ...(failedCalls > 0 ? { failedCalls, lastError } : {}),
+    };
+  });
+
+  ipc.handle(IPC_CHANNELS.testAiClassifier, async () => {
+    return testLlmClassifierConnection(db, deps.secrets);
   });
 
   ipc.handle(IPC_CHANNELS.archiveThreads, (_event, threadIds: number[]) => {

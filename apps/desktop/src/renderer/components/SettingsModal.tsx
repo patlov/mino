@@ -61,6 +61,7 @@ export function SettingsModal() {
   const allowedImageSenders = useMailStore((s) => s.allowedImageSenders);
   const revokeImageSender = useMailStore((s) => s.revokeImageSender);
   const rerunClassifier = useMailStore((s) => s.rerunClassifier);
+  const testAiClassifier = useMailStore((s) => s.testAiClassifier);
   const updateInfo = useMailStore((s) => s.updateInfo);
   const checkingUpdates = useMailStore((s) => s.checkingUpdates);
   const checkForUpdates = useMailStore((s) => s.checkForUpdates);
@@ -76,6 +77,8 @@ export function SettingsModal() {
   const [llmApiKeyInput, setLlmApiKeyInput] = useState('');
   const [saving, setSaving] = useState(false);
   const [rerunning, setRerunning] = useState(false);
+  const [testingAi, setTestingAi] = useState(false);
+  const [aiTestResult, setAiTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const initializedForOpenRef = useRef(false);
 
@@ -134,9 +137,45 @@ export function SettingsModal() {
     }
   }
 
+  async function handleTestAiConnection() {
+    setTestingAi(true);
+    setAiTestResult(null);
+    setSavedNotice(null);
+    try {
+      await updateSettings({
+        syncWindowDays,
+        paperCutRepo,
+        llmEnabled,
+        llmProvider,
+        llmEndpoint,
+        llmModel,
+        llmClassifyUnknownPersonal,
+        ...(llmApiKeyInput.trim() ? { llmApiKey: llmApiKeyInput.trim() } : {}),
+      });
+      setLlmApiKeyInput('');
+      const res = await testAiClassifier();
+      if (res.ok) {
+        const pct =
+          typeof res.confidence === 'number' ? ` (${Math.round(res.confidence * 100)}%)` : '';
+        setAiTestResult({
+          ok: true,
+          message: `Connected in ${res.latencyMs}ms — test invoice classified as "${res.bucket}"${pct}.`,
+        });
+      } else {
+        setAiTestResult({
+          ok: false,
+          message: res.error || 'Could not reach AI endpoint.',
+        });
+      }
+    } finally {
+      setTestingAi(false);
+    }
+  }
+
   async function handleRerunClassifier() {
     setRerunning(true);
     setSavedNotice(null);
+    setAiTestResult(null);
     try {
       await updateSettings({
         syncWindowDays,
@@ -152,6 +191,13 @@ export function SettingsModal() {
       const res = await rerunClassifier();
       if (res) {
         const calls = res.networkCalls ?? 0;
+        const failed = res.failedCalls ?? 0;
+        if (failed > 0 && res.lastError) {
+          setAiTestResult({
+            ok: false,
+            message: `${failed} AI call${failed === 1 ? '' : 's'} failed: ${res.lastError}`,
+          });
+        }
         setSavedNotice(
           `Re-classified ${res.updatedThreads} thread${res.updatedThreads === 1 ? '' : 's'}${
             calls > 0 ? ` (${calls} AI call${calls === 1 ? '' : 's'})` : ''
@@ -530,10 +576,30 @@ export function SettingsModal() {
                   </span>
                 </label>
 
-                <div className="flex justify-end pt-0.5">
+                {aiTestResult && (
+                  <p
+                    className={`rounded-md px-2.5 py-1.5 text-[11.5px] ${
+                      aiTestResult.ok
+                        ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-red-500/10 text-red-700 dark:text-red-300'
+                    }`}
+                  >
+                    {aiTestResult.message}
+                  </p>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-0.5">
                   <button
                     type="button"
-                    disabled={rerunning}
+                    disabled={testingAi || rerunning}
+                    onClick={() => void handleTestAiConnection()}
+                    className="rounded-md border border-neutral-200 bg-white px-2.5 py-1 text-[12px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                  >
+                    {testingAi ? 'Testing…' : 'Test connection'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={rerunning || testingAi}
                     onClick={() => void handleRerunClassifier()}
                     className="rounded-md border border-neutral-200 bg-white px-2.5 py-1 text-[12px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200 dark:hover:bg-neutral-800"
                   >

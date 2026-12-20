@@ -1316,6 +1316,42 @@ const FIXTURES: ClassifierFixture[] = [
     expectedSource: 'rule',
     expectedWeakSingleSoftSignal: false,
   },
+  {
+    name: '101: ImmoScout24 alphanumeric Rechnung goes to receipts',
+    thread: singleMsgThread({
+      fromAddr: 'service@immobilienscout24.de',
+      fromName: 'ImmoScout24',
+      subject: 'Rechnung 143R2612254904 vom 08.12.2026 zur Kundennummer 999',
+      snippet: 'Guten Tag, anbei erhalten Sie Ihre Rechnung 143R2612254904 in Höhe von 34,99 Euro.',
+    }),
+    expectedBucket: 'receipts',
+    expectedSource: 'rule',
+    expectedWeakSingleSoftSignal: false,
+  },
+  {
+    name: '102: BMW Museum Shop Bestellung wurde ausgeliefert goes to receipts',
+    thread: singleMsgThread({
+      fromAddr: 'kundendienst@bmw-museum-shop.de',
+      fromName: 'BMW Museum Shop',
+      subject: 'Bestellung bei BMW Museum Shop wurde ausgeliefert',
+      snippet: 'Sehr geehrter Herr Patrick Lovric, der Lieferstatus für Ihre Bestellung...',
+    }),
+    expectedBucket: 'receipts',
+    expectedSource: 'rule',
+    expectedWeakSingleSoftSignal: false,
+  },
+  {
+    name: '103: Mit Google reservieren German reservation goes to receipts',
+    thread: singleMsgThread({
+      fromAddr: 'reserve-noreply@google.com',
+      fromName: 'Mit Google reservieren',
+      subject: 'Deine Reservierung bei Crumbs & Kisses wurde geändert',
+      snippet: 'Your class is booked Crumbs & Kisses Reservierung',
+    }),
+    expectedBucket: 'receipts',
+    expectedSource: 'rule',
+    expectedWeakSingleSoftSignal: false,
+  },
 ];
 
 describe('extractDomain', () => {

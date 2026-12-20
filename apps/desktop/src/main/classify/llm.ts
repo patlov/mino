@@ -115,40 +115,22 @@ export function parseLlmDecisionJson(rawText: string): LlmClassificationDecision
   };
 }
 
-const SYSTEM_ONE_OPTIONS: ReadonlyArray<{ value: BucketKey; description: string }> = [
-  {
-    value: 'personal',
-    description:
-      'A real human writing directly, or an important personal appointment, housing, or government message',
-  },
-  {
-    value: 'receipts',
-    description:
-      'Order confirmations, invoices, receipts, payments, shipping updates, and parcel delivery tracking (DHL, Hermes, UPS, DPD, etc.)',
-  },
-  {
-    value: 'notifications',
-    description:
-      'One-time verification codes (OTP/2FA), security alerts, account activation reminders, software/CI/CMS notifications',
-  },
-  {
-    value: 'newsletters',
-    description: 'Editorial newsletters, digests, blogs, essays, and journalism subscriptions',
-  },
-  {
-    value: 'marketing',
-    description:
-      'Promotions, sales, discounts, real-estate/job listing alerts, product review requests, and marketing campaigns',
-  },
-  {
-    value: 'social',
-    description: 'Social network updates, likes, comments, mentions, and invitations',
-  },
-];
+const SYSTEM_ONE_CRITERIA: Record<Exclude<BucketKey, 'other'>, string> = {
+  personal:
+    'A real human writing directly, or an important personal appointment, housing, or government message',
+  receipts:
+    'Order confirmations, invoices, receipts, payments, shipping updates, parcel delivery tracking (DHL, Hermes, UPS, DPD), and booking or reservation confirmations',
+  notifications:
+    'One-time verification codes (OTP/2FA), security alerts, account activation reminders, software/CI/CMS notifications',
+  newsletters: 'Editorial newsletters, digests, blogs, essays, and journalism subscriptions',
+  marketing:
+    'Promotions, sales, discounts, real-estate/job listing alerts, product review requests, and marketing campaigns',
+  social: 'Social network updates, likes, comments, mentions, and invitations',
+};
 
 /**
- * Parse a Jev / Ollama `/v1/systemone` response into `{ bucket, confidence }`.
- * Handles both `{ answers: { bucket: { value, probability } } }` and `{ results: [{ name, value, probability }] }`.
+ * Parse an Ollama 0.35+ / TypeSafe Jev `/v1/systemone` response into `{ bucket, confidence }`.
+ * Prefers the calibrated choice probability from `answers.bucket.probabilities[choice]` when present.
  */
 export function parseSystemOneResponse(data: unknown): LlmClassificationDecision | null {
   if (!data || typeof data !== 'object') return null;
@@ -176,34 +158,36 @@ export function parseSystemOneResponse(data: unknown): LlmClassificationDecision
 
   if (!entry) return null;
   const rawVal =
-    typeof entry.value === 'string'
-      ? entry.value
-      : typeof entry.choice === 'string'
-        ? entry.choice
+    typeof entry.choice === 'string'
+      ? entry.choice
+      : typeof entry.value === 'string'
+        ? entry.value
         : typeof entry.answer === 'string'
           ? entry.answer
           : '';
   const bucket = rawVal.trim().toLowerCase();
   if (!VALID_BUCKETS.has(bucket as BucketKey)) return null;
 
-  let confidence =
+  const probFromMap =
+    entry.probabilities &&
+    typeof entry.probabilities === 'object' &&
+    typeof (entry.probabilities as Record<string, unknown>)[bucket] === 'number'
+      ? ((entry.probabilities as Record<string, unknown>)[bucket] as number)
+      : Number.NaN;
+
+  const directProb =
     typeof entry.probability === 'number'
       ? entry.probability
       : typeof entry.confidence === 'number'
         ? entry.confidence
         : Number.NaN;
 
-  if (
-    !Number.isFinite(confidence) &&
-    entry.probabilities &&
-    typeof entry.probabilities === 'object'
-  ) {
-    const probMap = entry.probabilities as Record<string, unknown>;
-    const p = probMap[bucket];
-    if (typeof p === 'number') {
-      confidence = p;
-    }
-  }
+  let confidence = Number.isFinite(probFromMap)
+    ? Number.isFinite(directProb)
+      ? Math.max(probFromMap, directProb)
+      : probFromMap
+    : directProb;
+
   if (!Number.isFinite(confidence)) {
     confidence = 0.85;
   }
@@ -212,21 +196,41 @@ export function parseSystemOneResponse(data: unknown): LlmClassificationDecision
   return { bucket: bucket as BucketKey, confidence };
 }
 
-export async function callLlmClassifier(
+export interface LlmCallOutcome {
+  decision: LlmClassificationDecision | null;
+  error?: string;
+}
+
+async function readHttpErrorSnippet(res: Response): Promise<string> {
+  try {
+    const text = (await res.text()).trim();
+    if (text) {
+      return `HTTP ${res.status}: ${text.slice(0, 180)}`;
+    }
+  } catch {
+    // ignore
+  }
+  return `HTTP ${res.status}`;
+}
+
+export async function callLlmClassifierDetailed(
   settings: AppSettings,
   apiKey: string | null,
   payload: LlmClassificationPayload,
   fetchImpl: typeof fetch = fetch,
-): Promise<LlmClassificationDecision | null> {
+): Promise<LlmCallOutcome> {
   const endpoint = settings.llmEndpoint.trim();
-  if (!endpoint) return null;
+  if (!endpoint) return { decision: null, error: 'Missing endpoint URL' };
 
   const userContent = JSON.stringify(payload);
-  const timeoutSignal = AbortSignal.timeout(15_000);
+  const isLocal = settings.llmProvider === 'ollama' || settings.llmProvider === 'ollama-decision';
+  const timeoutSignal = AbortSignal.timeout(isLocal ? 45_000 : 15_000);
 
   // Jev-style decision models: local Ollama 0.35+ (`/v1/systemone`) or TypeSafe Jev API
   if (settings.llmProvider === 'ollama-decision' || settings.llmProvider === 'jev') {
-    if (settings.llmProvider === 'jev' && !apiKey) return null;
+    if (settings.llmProvider === 'jev' && !apiKey) {
+      return { decision: null, error: 'API key required for Jev API' };
+    }
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (apiKey) {
       headers.authorization = `Bearer ${apiKey}`;
@@ -244,23 +248,25 @@ export async function callLlmClassifier(
           preview: payload.textPreview,
           signals: payload.signals,
         },
-        questions: [
-          {
-            name: 'bucket',
+        questions: {
+          bucket: {
             type: 'choice',
-            question: 'Which inbox stack best fits this email?',
-            options: SYSTEM_ONE_OPTIONS,
+            instructions: 'Which inbox stack best fits this email?',
+            criteria: SYSTEM_ONE_CRITERIA,
           },
-        ],
+        },
       }),
     });
-    if (!res.ok) return null;
+    if (!res.ok) return { decision: null, error: await readHttpErrorSnippet(res) };
     const data = (await res.json()) as unknown;
-    return parseSystemOneResponse(data);
+    const decision = parseSystemOneResponse(data);
+    return decision
+      ? { decision }
+      : { decision: null, error: 'Unexpected /v1/systemone response shape' };
   }
 
   if (settings.llmProvider === 'anthropic') {
-    if (!apiKey) return null;
+    if (!apiKey) return { decision: null, error: 'API key required for Anthropic' };
     const res = await fetchImpl(endpoint, {
       method: 'POST',
       signal: timeoutSignal,
@@ -277,12 +283,13 @@ export async function callLlmClassifier(
         messages: [{ role: 'user', content: userContent }],
       }),
     });
-    if (!res.ok) return null;
+    if (!res.ok) return { decision: null, error: await readHttpErrorSnippet(res) };
     const data = (await res.json()) as {
       content?: Array<{ type?: string; text?: string }>;
     };
     const text = data.content?.find((c) => c.type === 'text')?.text ?? '';
-    return parseLlmDecisionJson(text);
+    const decision = parseLlmDecisionJson(text);
+    return decision ? { decision } : { decision: null, error: 'Could not parse JSON decision' };
   }
 
   if (settings.llmProvider === 'ollama') {
@@ -320,9 +327,10 @@ export async function callLlmClassifier(
         ],
       }),
     });
-    if (!res.ok) return null;
+    if (!res.ok) return { decision: null, error: await readHttpErrorSnippet(res) };
     const data = (await res.json()) as { message?: { content?: string } };
-    return parseLlmDecisionJson(data.message?.content ?? '');
+    const decision = parseLlmDecisionJson(data.message?.content ?? '');
+    return decision ? { decision } : { decision: null, error: 'Could not parse JSON decision' };
   }
 
   // OpenAI or OpenAI-compatible custom endpoint
@@ -345,11 +353,75 @@ export async function callLlmClassifier(
       ],
     }),
   });
-  if (!res.ok) return null;
+  if (!res.ok) return { decision: null, error: await readHttpErrorSnippet(res) };
   const data = (await res.json()) as {
     choices?: Array<{ message?: { content?: string } }>;
   };
-  return parseLlmDecisionJson(data.choices?.[0]?.message?.content ?? '');
+  const decision = parseLlmDecisionJson(data.choices?.[0]?.message?.content ?? '');
+  return decision ? { decision } : { decision: null, error: 'Could not parse JSON decision' };
+}
+
+export async function callLlmClassifier(
+  settings: AppSettings,
+  apiKey: string | null,
+  payload: LlmClassificationPayload,
+  fetchImpl: typeof fetch = fetch,
+): Promise<LlmClassificationDecision | null> {
+  const outcome = await callLlmClassifierDetailed(settings, apiKey, payload, fetchImpl);
+  return outcome.decision;
+}
+
+export interface TestAiClassifierResult {
+  ok: boolean;
+  bucket?: string;
+  confidence?: number;
+  latencyMs: number;
+  error?: string;
+}
+
+export async function testLlmClassifierConnection(
+  db: MailDatabase,
+  secrets: SecretStore | undefined,
+  fetchImpl: typeof fetch = fetch,
+): Promise<TestAiClassifierResult> {
+  const start = Date.now();
+  const settings = getAppSettings(db, secrets);
+  const apiKey = secrets?.get(llmApiKeySecretName(settings.llmProvider))?.trim() || null;
+
+  try {
+    const outcome = await callLlmClassifierDetailed(
+      settings,
+      apiKey,
+      {
+        senderAddress: 'service@immobilienscout24.de',
+        senderName: 'ImmoScout24',
+        subject: 'Rechnung 143R2612254904 vom 08.12.2026',
+        textPreview: 'Guten Tag, anbei erhalten Sie Ihre Rechnung in Höhe von 34,99 Euro.',
+        signals: ['Connection test'],
+      },
+      fetchImpl,
+    );
+    const latencyMs = Date.now() - start;
+    if (outcome.decision) {
+      return {
+        ok: true,
+        bucket: outcome.decision.bucket,
+        confidence: outcome.decision.confidence,
+        latencyMs,
+      };
+    }
+    return {
+      ok: false,
+      latencyMs,
+      error: outcome.error ?? 'Model returned no decision',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - start,
+      error: err instanceof Error ? err.message : 'Network error',
+    };
+  }
 }
 
 /**
@@ -365,7 +437,12 @@ export async function runLlmFallbackForAccount(
   secrets: SecretStore | undefined,
   accountId: string,
   opts: { fetchImpl?: typeof fetch; maxNetworkCalls?: number } = {},
-): Promise<{ updatedThreads: number; networkCalls: number }> {
+): Promise<{
+  updatedThreads: number;
+  networkCalls: number;
+  failedCalls?: number;
+  lastError?: string;
+}> {
   const settings = getAppSettings(db, secrets);
   if (!settings.llmEnabled) {
     return { updatedThreads: 0, networkCalls: 0 };
@@ -417,6 +494,8 @@ export async function runLlmFallbackForAccount(
   const maxNetworkCalls = opts.maxNetworkCalls ?? 20;
   let networkCalls = 0;
   let updatedThreads = 0;
+  let failedCalls = 0;
+  let lastError: string | undefined;
 
   for (const thread of candidateThreads) {
     const msgRows = msgStmt.all(thread.id) as Array<{
@@ -503,13 +582,19 @@ export async function runLlmFallbackForAccount(
           snippet: latestIncoming.snippet,
           signals: deterministic.reasons,
         });
-        decision = await callLlmClassifier(settings, apiKey, payload, fetchImpl);
+        const outcome = await callLlmClassifierDetailed(settings, apiKey, payload, fetchImpl);
+        decision = outcome.decision;
         if (decision) {
           setCachedLlmDecision(db, senderAddr, decision.bucket, decision.confidence);
+        } else if (outcome.error) {
+          failedCalls += 1;
+          lastError = outcome.error;
         }
-      } catch {
+      } catch (err) {
         // LLM failure must never break local mail or deterministic fallback.
         decision = null;
+        failedCalls += 1;
+        lastError = err instanceof Error ? err.message : 'Network error';
       }
     }
 
@@ -524,5 +609,9 @@ export async function runLlmFallbackForAccount(
     }
   }
 
-  return { updatedThreads, networkCalls };
+  return {
+    updatedThreads,
+    networkCalls,
+    ...(failedCalls > 0 ? { failedCalls, lastError } : {}),
+  };
 }

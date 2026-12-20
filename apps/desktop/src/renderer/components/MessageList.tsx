@@ -1,6 +1,6 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useEffect, useMemo, useRef } from 'react';
-import type { StackGroupItem, StackRow, ThreadListItem } from '../../shared/ipc.js';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ComposeMode, StackGroupItem, StackRow, ThreadListItem } from '../../shared/ipc.js';
 import { type ActiveView, useMailStore } from '../store.js';
 
 export type DisplayRow =
@@ -434,8 +434,9 @@ interface ThreadRowContentProps {
   hasAnyMultiSelect: boolean;
   indented?: boolean;
   bucketLabel?: string;
-  onSelect: (threadId: number) => void;
-  onToggleMultiSelect: (threadId: number) => void;
+  onSelect: (threadId: number, event: React.MouseEvent) => void;
+  onToggleMultiSelect: (threadId: number, shiftKey: boolean) => void;
+  onContextMenu: (thread: ThreadListItem, event: React.MouseEvent) => void;
   onQuickArchive: (threadId: number) => void;
   onQuickStar: (threadId: number, starred: boolean) => void;
 }
@@ -450,6 +451,7 @@ function ThreadRowButton({
   bucketLabel,
   onSelect,
   onToggleMultiSelect,
+  onContextMenu,
   onQuickArchive,
   onQuickStar,
 }: ThreadRowContentProps) {
@@ -457,10 +459,10 @@ function ThreadRowButton({
   const sender = formatThreadSender(thread);
 
   // Pino/Linear selection: flat quiet fill (NO card shadow/ring — only Stacks are elevated cards)
-  const cardSurfaceClass = isSelected
-    ? 'bg-black/[0.06] dark:bg-white/[0.08]'
-    : isMultiSelected
-      ? 'bg-accent/[0.08] ring-1 ring-accent/25 dark:bg-accent/[0.16] dark:ring-accent/30'
+  const cardSurfaceClass = isMultiSelected
+    ? 'bg-accent/[0.09] ring-1 ring-accent/30 dark:bg-accent/[0.17] dark:ring-accent/35'
+    : isSelected
+      ? 'bg-black/[0.06] dark:bg-white/[0.08]'
       : isFocused
         ? 'bg-black/[0.03] ring-1 ring-inset ring-accent/40 dark:bg-white/[0.045] dark:ring-accent/45'
         : 'hover:bg-black/[0.035] dark:hover:bg-white/[0.04]';
@@ -483,13 +485,20 @@ function ThreadRowButton({
         {/* Fixed 28px left gutter keeps every sender name aligned on the exact same vertical axis */}
         <div className="flex w-7 shrink-0 items-start justify-center pt-[13px]">
           <label
-            title="Select (X)"
+            title="Select (X · Shift/⌘-click)"
             className="relative flex h-4 w-4 cursor-pointer items-center justify-center rounded"
           >
             <input
               type="checkbox"
               checked={isMultiSelected}
-              onChange={() => onToggleMultiSelect(thread.id)}
+              onClick={(e) => {
+                if (e.shiftKey) {
+                  e.preventDefault();
+                  onToggleMultiSelect(thread.id, true);
+                }
+              }}
+              onChange={() => onToggleMultiSelect(thread.id, false)}
+              onContextMenu={(e) => onContextMenu(thread, e)}
               aria-label={`Select conversation: ${thread.subject || '(No subject)'}`}
               className="peer sr-only"
             />
@@ -525,7 +534,8 @@ function ThreadRowButton({
 
         <button
           type="button"
-          onClick={() => onSelect(thread.id)}
+          onClick={(e) => onSelect(thread.id, e)}
+          onContextMenu={(e) => onContextMenu(thread, e)}
           aria-current={isSelected ? 'true' : undefined}
           className="flex min-w-0 flex-1 items-start py-2 pr-3 text-left outline-none"
         >
@@ -666,12 +676,16 @@ export function MessageList({ width = 390 }: MessageListProps) {
   const selectThread = useMailStore((s) => s.selectThread);
   const setFocusedRowKey = useMailStore((s) => s.setFocusedRowKey);
   const toggleStack = useMailStore((s) => s.toggleStack);
+  const collapseStack = useMailStore((s) => s.collapseStack);
   const toggleMultiSelect = useMailStore((s) => s.toggleMultiSelect);
+  const setMultiSelectedThreads = useMailStore((s) => s.setMultiSelectedThreads);
   const clearMultiSelect = useMailStore((s) => s.clearMultiSelect);
   const archiveThreads = useMailStore((s) => s.archiveThreads);
   const starThreads = useMailStore((s) => s.starThreads);
   const markThreadsRead = useMailStore((s) => s.markThreadsRead);
   const trashThreads = useMailStore((s) => s.trashThreads);
+  const moveSenderToBucket = useMailStore((s) => s.moveSenderToBucket);
+  const openReplyComposer = useMailStore((s) => s.openReplyComposer);
   const archiveStack = useMailStore((s) => s.archiveStack);
   const markStackRead = useMailStore((s) => s.markStackRead);
   const setSearchQuery = useMailStore((s) => s.setSearchQuery);
@@ -679,6 +693,15 @@ export function MessageList({ width = 390 }: MessageListProps) {
   const setShowAccountModal = useMailStore((s) => s.setShowAccountModal);
 
   const parentRef = useRef<HTMLDivElement>(null);
+  const selectionAnchorIdRef = useRef<number | null>(null);
+  const batchMoveMenuRef = useRef<HTMLDivElement>(null);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
+  const [showBatchMoveMenu, setShowBatchMoveMenu] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    thread: ThreadListItem;
+  } | null>(null);
 
   const displayRows = useMemo<DisplayRow[]>(
     () =>
@@ -785,13 +808,205 @@ export function MessageList({ width = 390 }: MessageListProps) {
     void archiveStack(stackKey);
   };
 
+  useEffect(() => {
+    if (!contextMenu && !showBatchMoveMenu) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (contextMenuRef.current && target && contextMenuRef.current.contains(target)) {
+        return;
+      }
+      if (batchMoveMenuRef.current && target && batchMoveMenuRef.current.contains(target)) {
+        return;
+      }
+      setContextMenu(null);
+      setShowBatchMoveMenu(false);
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setContextMenu(null);
+        setShowBatchMoveMenu(false);
+      }
+    };
+    window.addEventListener('mousedown', handleMouseDown);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      window.removeEventListener('mousedown', handleMouseDown);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [contextMenu, showBatchMoveMenu]);
+
+  useEffect(() => {
+    if (selectedThreadIds.length === 0) {
+      setShowBatchMoveMenu(false);
+    }
+  }, [selectedThreadIds.length]);
+
+  const threadById = useMemo(() => {
+    const byId = new Map<number, ThreadListItem>();
+    for (const t of personalThreads) byId.set(t.id, t);
+    for (const g of stackGroups) {
+      for (const t of g.threads) byId.set(t.id, t);
+    }
+    for (const t of starredThreads) byId.set(t.id, t);
+    for (const t of searchResults) byId.set(t.id, t);
+    return byId;
+  }, [personalThreads, stackGroups, starredThreads, searchResults]);
+
+  const visibleThreadIds = useMemo(
+    () =>
+      displayRows
+        .map((r) => getRowThread(r))
+        .filter((t): t is ThreadListItem => t !== null)
+        .map((t) => t.id),
+    [displayRows],
+  );
+
+  const personalUnreadCount = useMemo(
+    () => personalThreads.filter((t) => t.unreadCount > 0).length,
+    [personalThreads],
+  );
+
+  const moveTargetStacks = useMemo(() => {
+    const targets: Array<{ key: string; title: string }> = [{ key: 'personal', title: 'Personal' }];
+    const seen = new Set<string>(['personal']);
+    for (const stack of stacksMeta) {
+      if (!seen.has(stack.key)) {
+        seen.add(stack.key);
+        targets.push({ key: stack.key, title: stack.title });
+      }
+    }
+    for (const group of stackGroups) {
+      if (!seen.has(group.key)) {
+        seen.add(group.key);
+        targets.push({ key: group.key, title: group.title });
+      }
+    }
+    return targets;
+  }, [stacksMeta, stackGroups]);
+
+  const selectRangeTo = (targetThreadId: number) => {
+    const anchorId =
+      selectionAnchorIdRef.current ??
+      selectedThreadIds[selectedThreadIds.length - 1] ??
+      selectedThreadId;
+    if (anchorId === null) {
+      selectionAnchorIdRef.current = targetThreadId;
+      setMultiSelectedThreads([targetThreadId]);
+      return;
+    }
+    const anchorIdx = visibleThreadIds.indexOf(anchorId);
+    const targetIdx = visibleThreadIds.indexOf(targetThreadId);
+    if (anchorIdx < 0 || targetIdx < 0) {
+      selectionAnchorIdRef.current = targetThreadId;
+      toggleMultiSelect(targetThreadId);
+      return;
+    }
+    const [start, end] = anchorIdx <= targetIdx ? [anchorIdx, targetIdx] : [targetIdx, anchorIdx];
+    const rangeIds = visibleThreadIds.slice(start, end + 1);
+    setMultiSelectedThreads(rangeIds);
+  };
+
+  const handleThreadClick = (rowKey: string, threadId: number, event: React.MouseEvent) => {
+    setFocusedRowKey(rowKey);
+    if (event.shiftKey) {
+      event.preventDefault();
+      selectRangeTo(threadId);
+      return;
+    }
+    if (event.metaKey || event.ctrlKey) {
+      event.preventDefault();
+      if (
+        selectedThreadIds.length === 0 &&
+        selectedThreadId !== null &&
+        selectedThreadId !== threadId
+      ) {
+        setMultiSelectedThreads([selectedThreadId, threadId]);
+      } else {
+        toggleMultiSelect(threadId);
+      }
+      selectionAnchorIdRef.current = threadId;
+      return;
+    }
+    selectionAnchorIdRef.current = threadId;
+    if (selectedThreadIds.length > 0) {
+      clearMultiSelect();
+    }
+    void selectThread(threadId);
+  };
+
+  const handleCheckboxToggle = (rowKey: string, threadId: number, shiftKey: boolean) => {
+    setFocusedRowKey(rowKey);
+    if (shiftKey) {
+      selectRangeTo(threadId);
+      return;
+    }
+    selectionAnchorIdRef.current = threadId;
+    toggleMultiSelect(threadId);
+  };
+
+  const handleThreadContextMenu = (
+    rowKey: string,
+    thread: ThreadListItem,
+    event: React.MouseEvent,
+  ) => {
+    event.preventDefault();
+    setFocusedRowKey(rowKey);
+    setShowBatchMoveMenu(false);
+    setContextMenu({
+      x: event.clientX,
+      y: event.clientY,
+      thread,
+    });
+  };
+
+  const handleMoveThreadsToBucket = async (threadIds: number[], bucket: string) => {
+    const senderAddrs = new Set<string>();
+    for (const id of threadIds) {
+      const t = threadById.get(id);
+      const addr = t?.fromAddr.trim().toLowerCase();
+      if (addr) senderAddrs.add(addr);
+    }
+    for (const addr of senderAddrs) {
+      await moveSenderToBucket({ matchKind: 'address', matchValue: addr, bucket });
+    }
+    clearMultiSelect();
+    setShowBatchMoveMenu(false);
+    setContextMenu(null);
+  };
+
+  const handleContextReply = async (threadId: number, mode: Exclude<ComposeMode, 'new'>) => {
+    setContextMenu(null);
+    await selectThread(threadId);
+    const detail = await window.mail.getThreadDetail(threadId);
+    const latestMsg = detail?.messages[detail.messages.length - 1];
+    if (latestMsg) {
+      await openReplyComposer(latestMsg.id, mode);
+    }
+  };
+
+  const contextTargetIds = contextMenu
+    ? selectedIdSet.has(contextMenu.thread.id) && selectedThreadIds.length > 1
+      ? selectedThreadIds
+      : [contextMenu.thread.id]
+    : [];
+  const contextTargetThreads = contextTargetIds
+    .map((id) => threadById.get(id))
+    .filter((t): t is ThreadListItem => t !== undefined);
+  const contextHasUnread = contextTargetThreads.some((t) => t.unreadCount > 0);
+  const contextAllStarred =
+    contextTargetThreads.length > 0 && contextTargetThreads.every((t) => t.isStarred);
+  const contextCount = contextTargetIds.length;
+
   return (
-    <aside style={{ width }} className="flex shrink-0 flex-col border-r border-hairline bg-chrome">
+    <aside
+      style={{ width }}
+      className="relative flex shrink-0 flex-col border-r border-hairline bg-chrome select-none"
+    >
       {selectedThreadIds.length > 0 && (
         <div
           role="toolbar"
           aria-label="Batch actions"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-[#5E6AD2]/20 bg-[#5E6AD2]/[0.08] px-3 py-1.5 text-[12px] dark:border-[#717CE6]/25 dark:bg-[#717CE6]/[0.14]"
+          className="relative flex shrink-0 items-center justify-between gap-1.5 border-b border-[#5E6AD2]/20 bg-[#5E6AD2]/[0.08] px-2.5 py-1.5 text-[11.5px] dark:border-[#717CE6]/25 dark:bg-[#717CE6]/[0.14]"
         >
           <span className="shrink-0 tabular-nums font-semibold text-[#4752B8] dark:text-[#A9B1FA]">
             {selectedThreadIds.length} selected
@@ -801,31 +1016,53 @@ export function MessageList({ width = 390 }: MessageListProps) {
               type="button"
               onClick={() => void archiveThreads(selectedThreadIds)}
               title="Archive selected (E)"
-              className="rounded-[5px] px-2 py-0.5 font-medium text-neutral-700 transition-colors hover:bg-black/[0.06] hover:text-neutral-950 dark:text-[#E4E5E9] dark:hover:bg-white/[0.09] dark:hover:text-white"
+              className="rounded-[5px] px-1.5 py-0.5 font-medium text-neutral-700 transition-colors hover:bg-black/[0.06] hover:text-neutral-950 dark:text-[#E4E5E9] dark:hover:bg-white/[0.09] dark:hover:text-white"
             >
               Archive
             </button>
             <button
               type="button"
-              onClick={() => void starThreads(selectedThreadIds, !batchSelectionMeta.allStarred)}
-              title="Star selected (S)"
-              className="rounded-[5px] px-2 py-0.5 font-medium text-neutral-700 transition-colors hover:bg-black/[0.06] hover:text-neutral-950 dark:text-[#E4E5E9] dark:hover:bg-white/[0.09] dark:hover:text-white"
-            >
-              {batchSelectionMeta.allStarred ? 'Unstar' : 'Star'}
-            </button>
-            <button
-              type="button"
               onClick={() => void markThreadsRead(selectedThreadIds, batchSelectionMeta.hasUnread)}
               title="Toggle read status (U)"
-              className="rounded-[5px] px-2 py-0.5 font-medium text-neutral-700 transition-colors hover:bg-black/[0.06] hover:text-neutral-950 dark:text-[#E4E5E9] dark:hover:bg-white/[0.09] dark:hover:text-white"
+              className="rounded-[5px] px-1.5 py-0.5 font-medium text-neutral-700 transition-colors hover:bg-black/[0.06] hover:text-neutral-950 dark:text-[#E4E5E9] dark:hover:bg-white/[0.09] dark:hover:text-white"
             >
               {batchSelectionMeta.hasUnread ? 'Read' : 'Unread'}
             </button>
+            <div ref={batchMoveMenuRef} className="relative">
+              <button
+                type="button"
+                aria-expanded={showBatchMoveMenu}
+                onClick={() => setShowBatchMoveMenu((prev) => !prev)}
+                title="Move selected senders to another stack"
+                className="rounded-[5px] px-1.5 py-0.5 font-medium text-neutral-700 transition-colors hover:bg-black/[0.06] hover:text-neutral-950 dark:text-[#E4E5E9] dark:hover:bg-white/[0.09] dark:hover:text-white"
+              >
+                Move ▾
+              </button>
+              {showBatchMoveMenu && (
+                <div
+                  role="menu"
+                  aria-label="Move selected threads to stack"
+                  className="absolute top-full right-0 z-40 mt-1 w-44 rounded-lg bg-white p-1 shadow-lg ring-1 ring-black/[0.08] dark:bg-[#1E2026] dark:ring-white/[0.12]"
+                >
+                  {moveTargetStacks.map((target) => (
+                    <button
+                      key={target.key}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void handleMoveThreadsToBucket(selectedThreadIds, target.key)}
+                      className="flex w-full items-center rounded-[5px] px-2.5 py-1.5 text-left text-[12px] text-neutral-700 transition-colors hover:bg-black/[0.05] hover:text-neutral-950 dark:text-[#D5D7DE] dark:hover:bg-white/[0.08] dark:hover:text-white"
+                    >
+                      {target.title}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => void trashThreads(selectedThreadIds)}
               title="Delete selected (#)"
-              className="rounded-[5px] px-2 py-0.5 font-medium text-red-600 transition-colors hover:bg-red-500/10 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-500/15 dark:hover:text-red-300"
+              className="rounded-[5px] px-1.5 py-0.5 font-medium text-red-600 transition-colors hover:bg-red-500/10 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-500/15 dark:hover:text-red-300"
             >
               Delete
             </button>
@@ -833,9 +1070,9 @@ export function MessageList({ width = 390 }: MessageListProps) {
               type="button"
               onClick={clearMultiSelect}
               title="Clear selection (Esc)"
-              className="ml-0.5 rounded-[5px] px-1.5 py-0.5 font-medium text-neutral-500 transition-colors hover:bg-black/[0.06] hover:text-neutral-900 dark:text-[#8E9099] dark:hover:bg-white/[0.09] dark:hover:text-white"
+              className="ml-0.5 rounded-[5px] px-1 py-0.5 font-medium text-neutral-500 transition-colors hover:bg-black/[0.06] hover:text-neutral-900 dark:text-[#8E9099] dark:hover:bg-white/[0.09] dark:hover:text-white"
             >
-              Clear
+              ✕
             </button>
           </div>
         </div>
@@ -1176,14 +1413,11 @@ export function MessageList({ width = 390 }: MessageListProps) {
                       isMultiSelected={selectedIdSet.has(row.thread.id)}
                       hasAnyMultiSelect={selectedThreadIds.length > 0}
                       indented
-                      onSelect={(id) => {
-                        setFocusedRowKey(row.key);
-                        void selectThread(id);
-                      }}
-                      onToggleMultiSelect={(id) => {
-                        setFocusedRowKey(row.key);
-                        toggleMultiSelect(id);
-                      }}
+                      onSelect={(id, ev) => handleThreadClick(row.key, id, ev)}
+                      onToggleMultiSelect={(id, shiftKey) =>
+                        handleCheckboxToggle(row.key, id, shiftKey)
+                      }
+                      onContextMenu={(thread, ev) => handleThreadContextMenu(row.key, thread, ev)}
                       onQuickArchive={(id) => handleQuickArchiveThread(row.key, id)}
                       onQuickStar={(id, starred) => void starThreads([id], starred)}
                     />
@@ -1200,14 +1434,11 @@ export function MessageList({ width = 390 }: MessageListProps) {
                     isMultiSelected={selectedIdSet.has(row.thread.id)}
                     hasAnyMultiSelect={selectedThreadIds.length > 0}
                     bucketLabel={row.bucketLabel}
-                    onSelect={(id) => {
-                      setFocusedRowKey(row.key);
-                      void selectThread(id);
-                    }}
-                    onToggleMultiSelect={(id) => {
-                      setFocusedRowKey(row.key);
-                      toggleMultiSelect(id);
-                    }}
+                    onSelect={(id, ev) => handleThreadClick(row.key, id, ev)}
+                    onToggleMultiSelect={(id, shiftKey) =>
+                      handleCheckboxToggle(row.key, id, shiftKey)
+                    }
+                    onContextMenu={(thread, ev) => handleThreadContextMenu(row.key, thread, ev)}
                     onQuickArchive={(id) => handleQuickArchiveThread(row.key, id)}
                     onQuickStar={(id, starred) => void starThreads([id], starred)}
                   />
@@ -1218,15 +1449,55 @@ export function MessageList({ width = 390 }: MessageListProps) {
         </div>
       )}
 
-      {/* Pino-style sticky Stacks overview bar — always reachable without scrolling past Personal */}
+      {/* Unified Stacks dock: Personal is the default stack, followed by automated stacks with unread badges */}
       {accounts.length > 0 &&
         (activeView === 'inbox' || (activeView === 'search' && !searchQuery.trim())) &&
-        stackGroups.length > 0 && (
+        (personalThreads.length > 0 || stackGroups.length > 0) && (
           <nav
             aria-label="Stacks overview"
             className="shrink-0 border-t border-hairline bg-chrome/95 px-2 py-1.5 backdrop-blur-xs"
           >
             <div className="flex items-center gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              <button
+                type="button"
+                onClick={() => {
+                  if (expandedStackKey !== null) {
+                    collapseStack();
+                  }
+                  if (personalThreads.length > 0) {
+                    setFocusedRowKey(`personal:${personalThreads[0].id}`);
+                  }
+                  requestAnimationFrame(() => {
+                    parentRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                  });
+                }}
+                title={`Personal — ${personalThreads.length} conversations${
+                  personalUnreadCount > 0 ? ` (${personalUnreadCount} unread)` : ''
+                }`}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-[6px] px-2 py-1 text-[11px] font-medium transition-colors ${
+                  expandedStackKey === null
+                    ? 'bg-accent/14 text-accent ring-1 ring-accent/35 dark:bg-accent/22 dark:text-[#A9B1FA] dark:ring-accent/45'
+                    : 'bg-white text-neutral-700 ring-1 ring-black/[0.07] hover:bg-neutral-50 hover:text-neutral-950 dark:bg-[#191B20] dark:text-[#C5C7D0] dark:ring-white/[0.09] dark:hover:bg-[#22242C] dark:hover:text-[#F4F5F8]'
+                }`}
+              >
+                {personalUnreadCount > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent dark:bg-[#8B95F6]"
+                  />
+                )}
+                <span>Personal</span>
+                <span
+                  className={`tabular-nums text-[10px] ${
+                    personalUnreadCount > 0
+                      ? 'font-semibold text-accent dark:text-[#A5AEFF]'
+                      : 'text-neutral-400 dark:text-[#7E818B]'
+                  }`}
+                >
+                  {personalUnreadCount > 0 ? personalUnreadCount : personalThreads.length}
+                </span>
+              </button>
+
               {stackGroups.map((stack) => {
                 const isExpanded = expandedStackKey === stack.key;
                 const hasUnread = stack.unreadCount > 0;
@@ -1237,12 +1508,19 @@ export function MessageList({ width = 390 }: MessageListProps) {
                     onClick={() => {
                       const rowKey = `stack:${stack.key}`;
                       setFocusedRowKey(rowKey);
-                      toggleStack(stack.key);
-                      const targetIndex = displayRows.findIndex((r) => r.key === rowKey);
-                      if (targetIndex >= 0) {
+                      if (isExpanded) {
+                        collapseStack();
                         requestAnimationFrame(() => {
-                          virtualizer.scrollToIndex(targetIndex, { align: 'start' });
+                          parentRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
                         });
+                      } else {
+                        toggleStack(stack.key);
+                        const targetIndex = displayRows.findIndex((r) => r.key === rowKey);
+                        if (targetIndex >= 0) {
+                          requestAnimationFrame(() => {
+                            virtualizer.scrollToIndex(targetIndex, { align: 'start' });
+                          });
+                        }
                       }
                     }}
                     title={`${stack.title} — ${stack.threadCount} conversations${
@@ -1251,9 +1529,17 @@ export function MessageList({ width = 390 }: MessageListProps) {
                     className={`inline-flex shrink-0 items-center gap-1.5 rounded-[6px] px-2 py-1 text-[11px] font-medium transition-colors ${
                       isExpanded
                         ? 'bg-accent/14 text-accent ring-1 ring-accent/35 dark:bg-accent/22 dark:text-[#A9B1FA] dark:ring-accent/45'
-                        : 'bg-white text-neutral-700 ring-1 ring-black/[0.07] hover:bg-neutral-50 hover:text-neutral-950 dark:bg-[#191B20] dark:text-[#C5C7D0] dark:ring-white/[0.09] dark:hover:bg-[#22242C] dark:hover:text-[#F4F5F8]'
+                        : hasUnread
+                          ? 'bg-white text-neutral-900 ring-1 ring-accent/30 hover:bg-neutral-50 dark:bg-[#191B20] dark:text-[#F4F5F8] dark:ring-accent/35 dark:hover:bg-[#22242C]'
+                          : 'bg-white text-neutral-700 ring-1 ring-black/[0.07] hover:bg-neutral-50 hover:text-neutral-950 dark:bg-[#191B20] dark:text-[#C5C7D0] dark:ring-white/[0.09] dark:hover:bg-[#22242C] dark:hover:text-[#F4F5F8]'
                     }`}
                   >
+                    {hasUnread && (
+                      <span
+                        aria-hidden="true"
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent dark:bg-[#8B95F6]"
+                      />
+                    )}
                     <StackIcon icon={stack.icon} />
                     <span>{stack.title}</span>
                     <span
@@ -1271,6 +1557,133 @@ export function MessageList({ width = 390 }: MessageListProps) {
             </div>
           </nav>
         )}
+
+      {/* Right-click context menu on threads */}
+      {contextMenu && (
+        <div
+          ref={contextMenuRef}
+          role="menu"
+          aria-label="Thread actions"
+          style={{
+            left: Math.max(8, Math.min(contextMenu.x, window.innerWidth - 228)),
+            top: Math.max(8, Math.min(contextMenu.y, window.innerHeight - 390)),
+          }}
+          className="fixed z-50 w-52 rounded-[9px] bg-white p-1 text-[12.5px] shadow-[0_12px_36px_rgba(0,0,0,0.18)] ring-1 ring-black/[0.08] dark:bg-[#1E2026] dark:shadow-[0_16px_44px_rgba(0,0,0,0.65)] dark:ring-white/[0.12]"
+        >
+          {contextCount === 1 && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void handleContextReply(contextMenu.thread.id, 'reply')}
+                className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left text-neutral-800 transition-colors hover:bg-black/[0.05] dark:text-[#E4E5E9] dark:hover:bg-white/[0.08]"
+              >
+                <span>Reply</span>
+                <kbd className="font-mono text-[10.5px] text-neutral-400">R</kbd>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void handleContextReply(contextMenu.thread.id, 'reply-all')}
+                className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left text-neutral-800 transition-colors hover:bg-black/[0.05] dark:text-[#E4E5E9] dark:hover:bg-white/[0.08]"
+              >
+                <span>Reply all</span>
+                <kbd className="font-mono text-[10.5px] text-neutral-400">A</kbd>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void handleContextReply(contextMenu.thread.id, 'forward')}
+                className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left text-neutral-800 transition-colors hover:bg-black/[0.05] dark:text-[#E4E5E9] dark:hover:bg-white/[0.08]"
+              >
+                <span>Forward</span>
+                <kbd className="font-mono text-[10.5px] text-neutral-400">F</kbd>
+              </button>
+              <div className="my-1 border-t border-black/[0.06] dark:border-white/[0.08]" />
+            </>
+          )}
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setContextMenu(null);
+              void markThreadsRead(contextTargetIds, contextHasUnread);
+            }}
+            className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left text-neutral-800 transition-colors hover:bg-black/[0.05] dark:text-[#E4E5E9] dark:hover:bg-white/[0.08]"
+          >
+            <span>
+              {contextHasUnread
+                ? contextCount > 1
+                  ? `Mark ${contextCount} as read`
+                  : 'Mark as read'
+                : contextCount > 1
+                  ? `Mark ${contextCount} as unread`
+                  : 'Mark as unread'}
+            </span>
+            <kbd className="font-mono text-[10.5px] text-neutral-400">U</kbd>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setContextMenu(null);
+              void starThreads(contextTargetIds, !contextAllStarred);
+            }}
+            className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left text-neutral-800 transition-colors hover:bg-black/[0.05] dark:text-[#E4E5E9] dark:hover:bg-white/[0.08]"
+          >
+            <span>{contextAllStarred ? 'Remove star' : 'Star'}</span>
+            <kbd className="font-mono text-[10.5px] text-neutral-400">S</kbd>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setContextMenu(null);
+              void archiveThreads(contextTargetIds);
+            }}
+            className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left text-neutral-800 transition-colors hover:bg-black/[0.05] dark:text-[#E4E5E9] dark:hover:bg-white/[0.08]"
+          >
+            <span>{contextCount > 1 ? `Archive ${contextCount}` : 'Archive'}</span>
+            <kbd className="font-mono text-[10.5px] text-neutral-400">E</kbd>
+          </button>
+
+          <div className="my-1 border-t border-black/[0.06] dark:border-white/[0.08]" />
+          <div className="px-2.5 py-1 text-[10.5px] font-medium tracking-wide text-neutral-400 uppercase dark:text-[#7E818B]">
+            Move {contextCount > 1 ? `${contextCount} senders` : 'sender'} to
+          </div>
+          {moveTargetStacks.map((target) => {
+            const isCurrent = contextCount === 1 && contextMenu.thread.bucket === target.key;
+            return (
+              <button
+                key={target.key}
+                type="button"
+                role="menuitem"
+                disabled={isCurrent}
+                onClick={() => void handleMoveThreadsToBucket(contextTargetIds, target.key)}
+                className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1 text-left text-[12px] text-neutral-700 transition-colors hover:bg-black/[0.05] hover:text-neutral-950 disabled:opacity-40 dark:text-[#D5D7DE] dark:hover:bg-white/[0.08] dark:hover:text-white"
+              >
+                <span>{target.title}</span>
+                {isCurrent && <span className="text-[10.5px] text-neutral-400">Current</span>}
+              </button>
+            );
+          })}
+
+          <div className="my-1 border-t border-black/[0.06] dark:border-white/[0.08]" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setContextMenu(null);
+              void trashThreads(contextTargetIds);
+            }}
+            className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left text-red-600 transition-colors hover:bg-red-500/10 dark:text-red-400 dark:hover:bg-red-500/15"
+          >
+            <span>{contextCount > 1 ? `Delete ${contextCount}` : 'Delete'}</span>
+            <kbd className="font-mono text-[10.5px] text-red-400/80">#</kbd>
+          </button>
+        </div>
+      )}
     </aside>
   );
 }

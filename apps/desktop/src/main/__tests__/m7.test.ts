@@ -395,19 +395,33 @@ describe('Optional LLM Classifier Fallback', () => {
         const body = JSON.parse(String(init?.body ?? '{}')) as {
           model?: string;
           state?: { senderAddress?: string };
-          questions?: Array<{ name: string; type: string }>;
+          questions?: {
+            bucket?: {
+              type?: string;
+              instructions?: string;
+              criteria?: Record<string, string>;
+            };
+          };
         };
         expect(body.model).toBe('nimble');
-        expect(body.questions?.[0]).toMatchObject({ name: 'bucket', type: 'choice' });
+        expect(body.questions?.bucket?.type).toBe('choice');
+        expect(typeof body.questions?.bucket?.instructions).toBe('string');
+        expect(body.questions?.bucket?.criteria?.receipts).toBeTruthy();
         const sender = body.state?.senderAddress ?? '';
         seenSenders.push(sender);
 
         return new Response(
           JSON.stringify({
+            model: 'nimble',
             answers: {
               bucket: {
-                value: sender === 'anna@boutique.de' ? 'marketing' : 'personal',
-                probability: 0.93,
+                type: 'choice',
+                choice: sender === 'anna@boutique.de' ? 'marketing' : 'personal',
+                probabilities:
+                  sender === 'anna@boutique.de'
+                    ? { marketing: 0.93, personal: 0.04 }
+                    : { personal: 0.95, marketing: 0.02 },
+                confidence: 0.88,
               },
             },
           }),

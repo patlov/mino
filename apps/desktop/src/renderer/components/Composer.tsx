@@ -90,6 +90,132 @@ function getInlineModeLabel(mode: ComposeMode): string {
   }
 }
 
+interface RecipientChipsInputProps {
+  id: string;
+  inputRef: React.RefObject<HTMLInputElement | null>;
+  chips: string[];
+  draft: string;
+  disabled: boolean;
+  placeholder: string;
+  onChange: (chips: string[], draft: string) => void;
+}
+
+function RecipientChipsInput({
+  id,
+  inputRef,
+  chips,
+  draft,
+  disabled,
+  placeholder,
+  onChange,
+}: RecipientChipsInputProps) {
+  const commitText = (raw: string) => {
+    const parsed = parseAddressList(raw);
+    if (parsed.length === 0) {
+      if (draft !== '') onChange(chips, '');
+      return;
+    }
+    const existingLower = new Set(chips.map((c) => extractBareEmail(c).toLowerCase()));
+    const next = [...chips];
+    for (const addr of parsed) {
+      const key = extractBareEmail(addr).toLowerCase();
+      if (!existingLower.has(key)) {
+        existingLower.add(key);
+        next.push(addr);
+      }
+    }
+    onChange(next, '');
+  };
+
+  const removeChipAt = (index: number) => {
+    const next = chips.filter((_, idx) => idx !== index);
+    onChange(next, draft);
+    inputRef.current?.focus();
+  };
+
+  return (
+    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+      {chips.map((addr, idx) => {
+        const valid = isValidEmailEntry(addr);
+        return (
+          <span
+            key={addr}
+            title={valid ? addr : `Invalid email address: ${addr}`}
+            className={`inline-flex max-w-[260px] items-center gap-1 rounded-[6px] py-0.5 pr-1 pl-2 text-[12px] leading-[18px] ${
+              valid
+                ? 'bg-black/[0.055] text-neutral-800 dark:bg-white/[0.08] dark:text-[#E4E5E9]'
+                : 'bg-red-500/12 text-red-700 ring-1 ring-red-500/35 dark:bg-red-500/15 dark:text-red-300'
+            }`}
+          >
+            <span className="truncate">{addr}</span>
+            <button
+              type="button"
+              disabled={disabled}
+              aria-label={`Remove ${addr}`}
+              onClick={() => removeChipAt(idx)}
+              className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] text-neutral-400 transition-colors hover:bg-black/[0.08] hover:text-neutral-900 disabled:opacity-40 dark:text-[#8E9099] dark:hover:bg-white/[0.12] dark:hover:text-white"
+            >
+              ×
+            </button>
+          </span>
+        );
+      })}
+      <input
+        ref={inputRef}
+        id={id}
+        type="text"
+        value={draft}
+        disabled={disabled}
+        onChange={(e) => {
+          const val = e.target.value;
+          if (/[,;\n]/.test(val)) {
+            const parts = val.split(/[,;\n]+/);
+            const endsWithSep = /[,;\n]\s*$/.test(val);
+            const toCommit = endsWithSep ? parts : parts.slice(0, -1);
+            const remainder = endsWithSep ? '' : (parts[parts.length - 1] ?? '');
+            const existingLower = new Set(chips.map((c) => extractBareEmail(c).toLowerCase()));
+            const next = [...chips];
+            for (const rawEntry of toCommit) {
+              const trimmed = rawEntry.trim();
+              if (!trimmed) continue;
+              const key = extractBareEmail(trimmed).toLowerCase();
+              if (!existingLower.has(key)) {
+                existingLower.add(key);
+                next.push(trimmed);
+              }
+            }
+            onChange(next, remainder);
+          } else {
+            onChange(chips, val);
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ',' || e.key === ';') {
+            if (draft.trim()) {
+              e.preventDefault();
+              commitText(draft);
+            } else if (e.key === ',' || e.key === ';') {
+              e.preventDefault();
+            }
+          } else if (e.key === 'Tab' && draft.trim()) {
+            commitText(draft);
+          } else if (e.key === 'Backspace' && draft === '' && chips.length > 0) {
+            e.preventDefault();
+            onChange(chips.slice(0, -1), '');
+          }
+        }}
+        onBlur={() => {
+          if (draft.trim()) {
+            commitText(draft);
+          }
+        }}
+        placeholder={chips.length === 0 ? placeholder : 'Add another…'}
+        className="min-w-[140px] flex-1 bg-transparent py-0.5 text-[13px] text-neutral-900 placeholder:text-neutral-400 outline-none dark:text-neutral-100 dark:placeholder:text-neutral-500"
+      />
+    </div>
+  );
+}
+
 interface ComposerProps {
   variant: 'modal' | 'inline';
 }
@@ -131,8 +257,10 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
   const linkInputRef = useRef<HTMLInputElement>(null);
 
   const [accountId, setAccountId] = useState(composer.accountId || accounts[0]?.id || '');
-  const [toInput, setToInput] = useState(composer.to.join(', '));
-  const [ccInput, setCcInput] = useState(composer.cc.join(', '));
+  const [toChips, setToChips] = useState<string[]>(composer.to);
+  const [toDraft, setToDraft] = useState('');
+  const [ccChips, setCcChips] = useState<string[]>(composer.cc);
+  const [ccDraft, setCcDraft] = useState('');
   const [showCc, setShowCc] = useState(composer.cc.length > 0);
   const [subject, setSubject] = useState(composer.subject);
   const [bodyHtml, setBodyHtml] = useState(composer.bodyHtml);
@@ -162,8 +290,10 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
 
   const latestRef = useRef({
     accountId,
-    toInput,
-    ccInput,
+    toChips,
+    toDraft,
+    ccChips,
+    ccDraft,
     subject,
     bodyHtml,
     bodyText,
@@ -171,8 +301,10 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
   });
   latestRef.current = {
     accountId,
-    toInput,
-    ccInput,
+    toChips,
+    toDraft,
+    ccChips,
+    ccDraft,
     subject,
     bodyHtml,
     bodyText,
@@ -260,8 +392,8 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
     }
 
     const current = latestRef.current;
-    const to = parseAddressList(current.toInput);
-    const cc = parseAddressList(current.ccInput);
+    const to = [...current.toChips, ...parseAddressList(current.toDraft)];
+    const cc = [...current.ccChips, ...parseAddressList(current.ccDraft)];
     const currentHtml = editor ? editor.getHTML() : current.bodyHtml;
     const currentText = editor ? editor.getText() : current.bodyText;
 
@@ -336,8 +468,8 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
       return;
     }
 
-    const to = parseAddressList(toInput);
-    const cc = parseAddressList(ccInput);
+    const to = [...toChips, ...parseAddressList(toDraft)];
+    const cc = [...ccChips, ...parseAddressList(ccDraft)];
     const hasContent =
       to.length > 0 ||
       cc.length > 0 ||
@@ -359,8 +491,10 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
     return clearAutosaveTimer;
   }, [
     accountId,
-    toInput,
-    ccInput,
+    toChips,
+    toDraft,
+    ccChips,
+    ccDraft,
     subject,
     bodyHtml,
     bodyText,
@@ -457,8 +591,8 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
     }
 
     const current = latestRef.current;
-    const to = parseAddressList(current.toInput);
-    const cc = parseAddressList(current.ccInput);
+    const to = [...current.toChips, ...parseAddressList(current.toDraft)];
+    const cc = [...current.ccChips, ...parseAddressList(current.ccDraft)];
 
     if (!current.accountId) {
       setError('Select a sender account before sending.');
@@ -800,25 +934,25 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
           </div>
         )}
 
-        <div className="flex items-center gap-2 px-4 py-2">
+        <div className="flex items-start gap-2 px-4 py-2">
           <label
             htmlFor={`${idPrefix}-to`}
-            className="w-7 shrink-0 text-[12px] font-medium text-neutral-500 dark:text-[#8E9099]"
+            className="w-12 shrink-0 pt-0.5 text-[12px] font-medium text-neutral-500 dark:text-[#8E9099]"
           >
             To
           </label>
-          <input
-            ref={toInputRef}
+          <RecipientChipsInput
             id={`${idPrefix}-to`}
-            type="text"
-            value={toInput}
+            inputRef={toInputRef}
+            chips={toChips}
+            draft={toDraft}
             disabled={isBusy}
-            onChange={(e) => {
-              setToInput(e.target.value);
+            placeholder="Type an email and press Enter or comma"
+            onChange={(nextChips, nextDraft) => {
+              setToChips(nextChips);
+              setToDraft(nextDraft);
               markFieldDirty();
             }}
-            placeholder="name@example.com, other@example.com"
-            className="min-w-0 flex-1 bg-transparent text-[13px] text-neutral-900 placeholder:text-neutral-400 outline-none dark:text-neutral-100 dark:placeholder:text-neutral-500"
           />
           {!showCc && (
             <button
@@ -828,7 +962,7 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
                 setShowCc(true);
                 window.requestAnimationFrame(() => ccInputRef.current?.focus());
               }}
-              className="shrink-0 rounded px-1.5 py-0.5 text-[11.5px] font-medium text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+              className="mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-[11.5px] font-medium text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
             >
               Cc
             </button>
@@ -836,25 +970,25 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
         </div>
 
         {showCc && (
-          <div className="flex items-center gap-2 px-4 py-2">
+          <div className="flex items-start gap-2 px-4 py-2">
             <label
               htmlFor={`${idPrefix}-cc`}
-              className="w-12 shrink-0 text-[12px] font-medium text-neutral-400 dark:text-neutral-500"
+              className="w-12 shrink-0 pt-0.5 text-[12px] font-medium text-neutral-400 dark:text-neutral-500"
             >
               Cc
             </label>
-            <input
-              ref={ccInputRef}
+            <RecipientChipsInput
               id={`${idPrefix}-cc`}
-              type="text"
-              value={ccInput}
+              inputRef={ccInputRef}
+              chips={ccChips}
+              draft={ccDraft}
               disabled={isBusy}
-              onChange={(e) => {
-                setCcInput(e.target.value);
+              placeholder="Type an email and press Enter or comma"
+              onChange={(nextChips, nextDraft) => {
+                setCcChips(nextChips);
+                setCcDraft(nextDraft);
                 markFieldDirty();
               }}
-              placeholder="Comma-separated emails"
-              className="min-w-0 flex-1 bg-transparent text-[13px] text-neutral-900 placeholder:text-neutral-400 outline-none dark:text-neutral-100 dark:placeholder:text-neutral-500"
             />
           </div>
         )}

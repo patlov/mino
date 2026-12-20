@@ -9,9 +9,11 @@ import type {
   HealthResponse,
   MoveSenderInput,
   PaperCutContext,
+  RerunClassifierResult,
   StackGroupItem,
   StackRow,
   SyncStatus,
+  TestAiClassifierResult,
   ThreadDetail,
   ThreadListItem,
   UpdateAppSettingsInput,
@@ -100,6 +102,7 @@ export interface MailStoreState {
   setFocusedRowKey: (key: string | null) => void;
   selectThread: (threadId: number | null) => Promise<void>;
   toggleMultiSelect: (threadId: number) => void;
+  setMultiSelectedThreads: (threadIds: number[]) => void;
   clearMultiSelect: () => void;
   setShowCommandPalette: (open: boolean) => void;
   requestMovePopover: () => void;
@@ -118,7 +121,8 @@ export interface MailStoreState {
   markStackRead: (stackKey: string) => Promise<void>;
   undoLastAction: () => Promise<void>;
   moveSenderToBucket: (input: MoveSenderInput) => Promise<void>;
-  rerunClassifier: () => Promise<{ updatedThreads: number; networkCalls?: number }>;
+  rerunClassifier: () => Promise<RerunClassifierResult>;
+  testAiClassifier: () => Promise<TestAiClassifierResult>;
   triggerSync: (accountId?: string) => Promise<void>;
   setShowAccountModal: (open: boolean) => void;
   setShowSettingsModal: (open: boolean) => void;
@@ -485,6 +489,10 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
     });
   },
 
+  setMultiSelectedThreads: (threadIds) => {
+    set({ selectedThreadIds: Array.from(new Set(threadIds)) });
+  },
+
   clearMultiSelect: () => {
     set({ selectedThreadIds: [] });
   },
@@ -760,6 +768,10 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
     });
     await get().refreshInbox();
     return res;
+  },
+
+  testAiClassifier: async () => {
+    return window.mail.testAiClassifier();
   },
 
   triggerSync: async (accountId) => {

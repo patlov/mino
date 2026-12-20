@@ -30,6 +30,7 @@ const mailApi: MailApi = {
   getThreadDetail: (threadId) => ipcRenderer.invoke(IPC_CHANNELS.getThreadDetail, threadId),
   moveSenderToBucket: (input) => ipcRenderer.invoke(IPC_CHANNELS.moveSenderToBucket, input),
   rerunClassifier: () => ipcRenderer.invoke(IPC_CHANNELS.rerunClassifier),
+  testAiClassifier: () => ipcRenderer.invoke(IPC_CHANNELS.testAiClassifier),
   archiveThreads: (threadIds) => ipcRenderer.invoke(IPC_CHANNELS.archiveThreads, threadIds),
   starThreads: (threadIds, starred) =>
     ipcRenderer.invoke(IPC_CHANNELS.starThreads, threadIds, starred),
