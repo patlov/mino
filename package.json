@@ -1,5 +1,5 @@
 {
-  "name": "stack-mail",
+  "name": "mino",
   "private": true,
   "version": "0.0.1",
   "packageManager": "pnpm@12.27.0",
@@ -7,10 +7,11 @@
     "node": ">=22"
   },
   "scripts": {
-    "dev": "pnpm --filter @stack-mail/desktop dev",
-    "build": "pnpm --filter @stack-mail/desktop build",
-    "typecheck": "pnpm --filter @stack-mail/desktop typecheck",
-    "test": "pnpm --filter @stack-mail/desktop test",
+    "dev": "pnpm --filter @mino/desktop dev",
+    "build": "pnpm --filter @mino/desktop build",
+    "package:mac": "pnpm --filter @mino/desktop package:mac",
+    "typecheck": "pnpm --filter @mino/desktop typecheck",
+    "test": "pnpm --filter @mino/desktop test",
     "lint": "biome check .",
     "format": "biome format --write ."
   },

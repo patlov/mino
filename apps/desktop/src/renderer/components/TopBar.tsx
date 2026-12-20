@@ -1,11 +1,62 @@
 import { useEffect, useRef, useState } from 'react';
 import { type ActiveView, useMailStore } from '../store.js';
 
-const VIEWS: Array<{ id: ActiveView; label: string }> = [
-  { id: 'inbox', label: 'Inbox' },
-  { id: 'starred', label: 'Starred' },
-  { id: 'search', label: 'Search' },
+const VIEWS: Array<{ id: ActiveView; label: string; shortcut: string }> = [
+  { id: 'starred', label: 'Starred', shortcut: 'G S' },
+  { id: 'inbox', label: 'Inbox', shortcut: 'G I' },
+  { id: 'search', label: 'Search', shortcut: '/' },
 ];
+
+function ViewIcon({ view }: { view: ActiveView }) {
+  if (view === 'starred') {
+    return (
+      <svg
+        aria-hidden="true"
+        className="h-4 w-4"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.45"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="m8 2.25 1.72 3.48 3.84.56-2.78 2.71.66 3.82L8 11.02l-3.44 1.8.66-3.82-2.78-2.71 3.84-.56L8 2.25Z" />
+      </svg>
+    );
+  }
+  if (view === 'search') {
+    return (
+      <svg
+        aria-hidden="true"
+        className="h-4 w-4"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <circle cx="7.25" cy="7.25" r="4.5" />
+        <path d="m10.75 10.75 2.75 2.75" />
+      </svg>
+    );
+  }
+  return (
+    <svg
+      aria-hidden="true"
+      className="h-4 w-4"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.45"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M2.25 8.5 3.75 3.25h8.5L13.75 8.5v3.75a1 1 0 0 1-1 1h-9.5a1 1 0 0 1-1-1V8.5Z" />
+      <path d="M2.25 8.5h3.5l1 1.5h2.5l1-1.5h3.5" />
+    </svg>
+  );
+}
 
 function formatRelativeTime(timestampMs: number): string {
   if (!timestampMs) {
@@ -170,68 +221,12 @@ export function TopBar() {
 
   return (
     <header
-      className={`app-drag flex h-11 shrink-0 items-center justify-between border-b border-hairline bg-chrome pr-3 select-none ${
+      className={`app-drag grid h-11 shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-hairline bg-chrome pr-3 select-none ${
         isMac ? 'pl-[86px]' : 'pl-3'
       }`}
     >
-      <div className="app-no-drag flex items-center gap-2">
-        {/* Segmented primary view nav */}
-        <nav
-          aria-label="Views"
-          className="inline-flex items-center rounded-[7px] bg-black/[0.045] p-0.5 dark:bg-white/[0.05]"
-        >
-          {VIEWS.map((view) => {
-            const isActive = activeView === view.id;
-            return (
-              <button
-                key={view.id}
-                type="button"
-                onClick={() => setActiveView(view.id)}
-                className={`inline-flex h-6 items-center gap-1.5 rounded-[5px] px-2.5 text-[12.5px] font-medium tracking-[-0.01em] transition-all ${
-                  isActive
-                    ? 'bg-white text-neutral-950 shadow-[0_1px_2px_rgba(0,0,0,0.06)] ring-1 ring-black/[0.06] dark:bg-white/[0.1] dark:text-[#EDEDEF] dark:ring-white/[0.08]'
-                    : 'text-neutral-500 hover:text-neutral-800 dark:text-[#8E9099] dark:hover:text-[#D5D7DE]'
-                }`}
-              >
-                <span>{view.label}</span>
-                {view.id === 'inbox' && personalUnread > 0 && (
-                  <span
-                    className={`tabular-nums text-[10.5px] font-medium ${
-                      isActive
-                        ? 'text-[#5E6AD2] dark:text-[#8B95F6]'
-                        : 'text-neutral-400 dark:text-[#63666F]'
-                    }`}
-                  >
-                    {personalUnread}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        <button
-          type="button"
-          onClick={() => openNewComposer()}
-          title="Compose (C)"
-          aria-label="Compose new message"
-          className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-neutral-600 transition-colors hover:bg-black/[0.05] hover:text-neutral-950 dark:text-[#9A9CA5] dark:hover:bg-white/[0.07] dark:hover:text-white"
-        >
-          <svg
-            aria-hidden="true"
-            className="h-4 w-4"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.45"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M12.25 9.25v3a1.25 1.25 0 0 1-1.25 1.25h-7.25A1.25 1.25 0 0 1 2.5 12.25V5a1.25 1.25 0 0 1 1.25-1.25h3" />
-            <path d="M11.75 2.25a1.4 1.4 0 0 1 2 2L8 10l-2.5.5.5-2.5 5.75-5.75Z" />
-          </svg>
-        </button>
-
+      {/* Left slot: stays quiet beside macOS traffic lights (only Drafts pill when drafts exist) */}
+      <div className="app-no-drag flex items-center gap-1.5 justify-self-start">
         {drafts.length > 0 && (
           <div ref={draftsMenuRef} className="relative">
             <button
@@ -277,7 +272,7 @@ export function TopBar() {
                           <span className="min-w-0 truncate text-[12.5px] font-medium text-neutral-900 dark:text-[#EDEDEF]">
                             {subjectLabel}
                           </span>
-                          <span className="shrink-0 tabular-nums text-[11px] text-neutral-400 dark:text-[#6B6E78]">
+                          <span className="shrink-0 tabular-nums text-[11px] text-neutral-500 dark:text-[#8E9099]">
                             {formatRelativeTime(draft.updatedAt)}
                           </span>
                         </div>
@@ -294,7 +289,73 @@ export function TopBar() {
         )}
       </div>
 
-      <div className="app-no-drag flex items-center gap-1.5">
+      {/* Center slot: Pino-style minimal icon switcher (Starred / Inbox / Search) */}
+      <nav
+        aria-label="Views"
+        className="app-no-drag inline-flex items-center gap-1 justify-self-center"
+      >
+        {VIEWS.map((view) => {
+          const isActive = activeView === view.id;
+          return (
+            <button
+              key={view.id}
+              type="button"
+              onClick={() => setActiveView(view.id)}
+              title={`${view.label} (${view.shortcut})`}
+              aria-label={
+                view.id === 'inbox' && personalUnread > 0
+                  ? `${view.label} (${personalUnread} unread)`
+                  : view.label
+              }
+              aria-current={isActive ? 'page' : undefined}
+              className={`relative inline-flex h-7 items-center justify-center gap-1.5 rounded-[7px] transition-all ${
+                view.id === 'inbox' && personalUnread > 0 ? 'px-2.5' : 'w-8'
+              } ${
+                isActive
+                  ? 'bg-black/[0.065] text-neutral-950 dark:bg-white/[0.11] dark:text-[#F4F5F8]'
+                  : 'text-neutral-500 hover:bg-black/[0.04] hover:text-neutral-900 dark:text-[#8E9099] dark:hover:bg-white/[0.06] dark:hover:text-[#E4E5E9]'
+              }`}
+            >
+              <ViewIcon view={view.id} />
+              {view.id === 'inbox' && personalUnread > 0 && (
+                <span
+                  className={`tabular-nums text-[11px] font-medium ${
+                    isActive
+                      ? 'text-accent dark:text-[#9CA5FA]'
+                      : 'text-neutral-500 dark:text-[#8E9099]'
+                  }`}
+                >
+                  {personalUnread}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Right slot: Compose + ⌘K + Account + Sync + Feedback + Settings */}
+      <div className="app-no-drag flex items-center gap-1.5 justify-self-end">
+        <button
+          type="button"
+          onClick={() => openNewComposer()}
+          title="Compose (C)"
+          aria-label="Compose new message"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-neutral-600 transition-colors hover:bg-black/[0.05] hover:text-neutral-950 dark:text-[#9A9CA5] dark:hover:bg-white/[0.07] dark:hover:text-white"
+        >
+          <svg
+            aria-hidden="true"
+            className="h-4 w-4"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.45"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M12.25 9.25v3a1.25 1.25 0 0 1-1.25 1.25h-7.25A1.25 1.25 0 0 1 2.5 12.25V5a1.25 1.25 0 0 1 1.25-1.25h3" />
+            <path d="M11.75 2.25a1.4 1.4 0 0 1 2 2L8 10l-2.5.5.5-2.5 5.75-5.75Z" />
+          </svg>
+        </button>
         <button
           type="button"
           onClick={() => setShowCommandPalette(true)}

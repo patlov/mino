@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, safeStorage, session, shell } from 'electron';
 import { IPC_CHANNELS } from '../shared/ipc.js';
@@ -96,7 +96,7 @@ function createMainWindow(): BrowserWindow {
     height: 780,
     minWidth: 780,
     minHeight: 540,
-    title: 'Stack Mail',
+    title: 'Mino',
     ...(process.platform === 'darwin'
       ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 16, y: 11 } }
       : {}),
@@ -164,10 +164,40 @@ function installCspHeader(): void {
   });
 }
 
+function migrateLegacyDataIfNeeded(userData: string): void {
+  const minoDb = join(userData, 'mino.db');
+  if (existsSync(minoDb)) {
+    return;
+  }
+  const legacyDirs = [
+    userData,
+    join(userData, '..', 'Stack Mail'),
+    join(userData, '..', '@stack-mail', 'desktop'),
+  ];
+  for (const dir of legacyDirs) {
+    const legacyDb = join(dir, 'stack-mail.db');
+    if (!existsSync(legacyDb)) continue;
+    mkdirSync(userData, { recursive: true });
+    copyFileSync(legacyDb, minoDb);
+    for (const suffix of ['-wal', '-shm']) {
+      if (existsSync(`${legacyDb}${suffix}`)) {
+        copyFileSync(`${legacyDb}${suffix}`, `${minoDb}${suffix}`);
+      }
+    }
+    const legacySecrets = join(dir, 'secrets.json');
+    const targetSecrets = join(userData, 'secrets.json');
+    if (existsSync(legacySecrets) && !existsSync(targetSecrets)) {
+      copyFileSync(legacySecrets, targetSecrets);
+    }
+    break;
+  }
+}
+
 app.whenReady().then(() => {
   loadLocalEnv();
   const userData = app.getPath('userData');
-  const dbPath = join(userData, 'stack-mail.db');
+  migrateLegacyDataIfNeeded(userData);
+  const dbPath = join(userData, 'mino.db');
   db = openDatabase(dbPath);
   const secrets = createFileSecretStore(join(userData, 'secrets.json'), safeStorage);
 

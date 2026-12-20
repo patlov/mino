@@ -176,7 +176,7 @@ export async function runGmailOAuthLoopback(
 
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(
-        '<html><body><h2>Connected to Stack Mail</h2><p>You can close this tab and return to Stack Mail.</p></body></html>',
+        '<html><body><h2>Connected to Mino</h2><p>You can close this tab and return to Mino.</p></body></html>',
       );
       finish(null, authCode);
     });

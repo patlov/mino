@@ -335,7 +335,7 @@ describe('Paper-Cut Reporter', () => {
       electronVersion: '45.8.2',
       osInfo: 'darwin 24.0.0 (arm64)',
     });
-    expect(body).toContain('Stack Mail 0.1.0');
+    expect(body).toContain('Mino 0.1.0');
     expect(body).toContain('darwin 24.0.0 (arm64)');
 
     const url = buildGitHubNewIssueUrl('acme/stack-mail', 'Search focus paper cut', body);

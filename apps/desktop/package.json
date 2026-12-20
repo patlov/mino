@@ -1,5 +1,5 @@
 {
-  "name": "@stack-mail/desktop",
+  "name": "@mino/desktop",
   "version": "0.1.0",
   "private": true,
   "type": "module",

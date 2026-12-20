@@ -1,6 +1,6 @@
-appId: com.stackmail.desktop
-productName: Stack Mail
-copyright: Copyright © 2026 Stack Mail
+appId: com.patlov.mino
+productName: Mino
+copyright: Copyright © 2026 Mino
 directories:
   buildResources: build
   output: dist
@@ -24,7 +24,7 @@ mac:
         - arm64
         - x64
 dmg:
-  title: Stack Mail
+  title: Mino
   contents:
     - x: 130
       y: 220

@@ -26,7 +26,7 @@ export function formatPaperCutIssueBody(input: {
     input.description.trim() || '_No additional description provided._',
     '',
     '## Environment',
-    `- **App version:** Stack Mail ${input.appVersion}`,
+    `- **App version:** Mino ${input.appVersion}`,
     `- **Electron:** ${input.electronVersion}`,
     `- **OS:** ${input.osInfo}`,
   ];
@@ -87,7 +87,7 @@ export async function submitPaperCut(
     try {
       const base64 = input.screenshotDataUrl.slice('data:image/png;base64,'.length);
       const buffer = Buffer.from(base64, 'base64');
-      screenshotPath = join(deps.tempDir ?? os.tmpdir(), `stack-mail-papercut-${Date.now()}.png`);
+      screenshotPath = join(deps.tempDir ?? os.tmpdir(), `mino-papercut-${Date.now()}.png`);
       writeFileSync(screenshotPath, buffer);
     } catch {
       screenshotPath = undefined;
@@ -113,7 +113,7 @@ export async function submitPaperCut(
           accept: 'application/vnd.github+json',
           authorization: `Bearer ${token}`,
           'content-type': 'application/json',
-          'user-agent': 'stack-mail-desktop',
+          'user-agent': 'mino-desktop',
         },
         body: JSON.stringify({
           title,

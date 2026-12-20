@@ -144,14 +144,14 @@ export function PaperCutModal() {
               required
               value={repo}
               onChange={(e) => setRepo(e.target.value)}
-              placeholder="yourname/stack-mail"
+              placeholder="patlov/mino"
               className="h-8 rounded-md border border-neutral-200 bg-white px-2.5 font-mono text-[12.5px] text-neutral-900 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
             />
           </label>
 
           <div className="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-[11.5px] text-neutral-600 dark:border-neutral-800 dark:bg-neutral-900/60 dark:text-neutral-400">
             <span className="font-medium text-neutral-700 dark:text-neutral-300">Included:</span>{' '}
-            Stack Mail {paperCutContext.appVersion} · Electron {paperCutContext.electronVersion} ·{' '}
+            Mino {paperCutContext.appVersion} · Electron {paperCutContext.electronVersion} ·{' '}
             {paperCutContext.osInfo}
           </div>
 
