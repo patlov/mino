@@ -80,11 +80,13 @@ export function CommandPalette() {
 
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const pointerMovedRef = useRef(false);
 
   useEffect(() => {
     if (!showCommandPalette) {
       return;
     }
+    pointerMovedRef.current = false;
     setQuery('');
     setActiveIndex(0);
     const frame = window.requestAnimationFrame(() => {
@@ -94,6 +96,31 @@ export function CommandPalette() {
       window.cancelAnimationFrame(frame);
     };
   }, [showCommandPalette]);
+
+  const contextLabel = useMemo(() => {
+    if (selectedThreadIds.length > 1) {
+      return `${selectedThreadIds.length} conversations selected`;
+    }
+    const lookupId = selectedThreadIds[0] ?? selectedThreadId;
+    if (lookupId === null) {
+      return null;
+    }
+    const all = [
+      ...personalThreads,
+      ...stackGroups.flatMap((g) => g.threads),
+      ...starredThreads,
+      ...searchResults,
+    ];
+    const match = all.find((t) => t.id === lookupId);
+    return match ? match.subject || '(No subject)' : null;
+  }, [
+    selectedThreadIds,
+    selectedThreadId,
+    personalThreads,
+    stackGroups,
+    starredThreads,
+    searchResults,
+  ]);
 
   const commands = useMemo<PaletteCommand[]>(() => {
     const displayRows = buildInboxDisplayRows({
@@ -400,7 +427,9 @@ export function CommandPalette() {
   const filteredCommands = useMemo(() => {
     const trimmed = query.trim();
     if (!trimmed) {
-      return commands;
+      return [...commands].sort(
+        (a, b) => Number(Boolean(a.disabled)) - Number(Boolean(b.disabled)),
+      );
     }
     const scored: Array<{ command: PaletteCommand; score: number }> = [];
     for (const command of commands) {
@@ -410,7 +439,14 @@ export function CommandPalette() {
         scored.push({ command, score });
       }
     }
-    scored.sort((a, b) => b.score - a.score);
+    scored.sort((a, b) => {
+      const disabledDiff =
+        Number(Boolean(a.command.disabled)) - Number(Boolean(b.command.disabled));
+      if (disabledDiff !== 0) {
+        return disabledDiff;
+      }
+      return b.score - a.score;
+    });
     return scored.map((entry) => entry.command);
   }, [commands, query]);
 
@@ -480,19 +516,29 @@ export function CommandPalette() {
         tabIndex={-1}
         aria-label="Close command palette"
         onClick={close}
-        className="fixed inset-0 bg-neutral-950/35 backdrop-blur-[1px]"
+        className="fixed inset-0 bg-black/35 backdrop-blur-[2px]"
       />
 
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
-        className="relative z-10 flex w-full max-w-[540px] flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-2xl dark:border-neutral-800 dark:bg-neutral-900"
+        onMouseMove={() => {
+          pointerMovedRef.current = true;
+        }}
+        className="animate-modal-in relative z-10 flex w-full max-w-[540px] flex-col overflow-hidden rounded-xl bg-white shadow-[0_20px_60px_rgba(0,0,0,0.2)] ring-1 ring-black/[0.08] dark:bg-[#18191D] dark:shadow-[0_24px_70px_rgba(0,0,0,0.65)] dark:ring-white/[0.1]"
       >
-        <div className="flex items-center gap-2.5 border-b border-neutral-200 px-3.5 py-2.5 dark:border-neutral-800">
+        {contextLabel && (
+          <div className="flex items-center gap-2 border-b border-black/[0.05] px-3.5 py-2 dark:border-white/[0.06]">
+            <span className="max-w-full truncate rounded-[5px] bg-black/[0.05] px-2 py-0.5 text-[11.5px] font-medium text-neutral-700 dark:bg-white/[0.07] dark:text-[#C5C7D0]">
+              {contextLabel}
+            </span>
+          </div>
+        )}
+        <div className="flex items-center gap-2.5 border-b border-black/[0.06] px-3.5 py-2.5 dark:border-white/[0.07]">
           <svg
             aria-hidden="true"
-            className="h-4 w-4 shrink-0 text-neutral-400 dark:text-neutral-500"
+            className="h-4 w-4 shrink-0 text-neutral-400 dark:text-[#6B6E78]"
             viewBox="0 0 16 16"
             fill="none"
             stroke="currentColor"
@@ -514,16 +560,16 @@ export function CommandPalette() {
             }}
             placeholder="Type a command or search actions…"
             aria-label="Search commands"
-            className="h-7 min-w-0 flex-1 bg-transparent text-[14px] text-neutral-900 placeholder:text-neutral-400 outline-none dark:text-neutral-100 dark:placeholder:text-neutral-500"
+            className="h-7 min-w-0 flex-1 bg-transparent text-[13.5px] text-neutral-900 placeholder:text-neutral-400 outline-none dark:text-[#EDEDEF] dark:placeholder:text-[#63666F]"
           />
-          <kbd className="shrink-0 rounded border border-neutral-200 bg-neutral-100 px-1.5 py-0.5 font-mono text-[10.5px] text-neutral-500 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-400">
+          <kbd className="shrink-0 rounded bg-black/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-neutral-500 dark:bg-white/[0.07] dark:text-[#8E9099]">
             Esc
           </kbd>
         </div>
 
         <div ref={listRef} role="listbox" className="max-h-[360px] overflow-y-auto p-1.5">
           {filteredCommands.length === 0 ? (
-            <div className="px-3 py-8 text-center text-[13px] text-neutral-400 dark:text-neutral-500">
+            <div className="px-3 py-8 text-center text-[13px] text-neutral-400 dark:text-[#6B6E78]">
               No matching commands
             </div>
           ) : (
@@ -537,20 +583,22 @@ export function CommandPalette() {
                   aria-selected={isActive}
                   aria-disabled={command.disabled || undefined}
                   data-palette-idx={idx}
-                  onMouseEnter={() => setActiveIndex(idx)}
+                  onMouseEnter={() => {
+                    if (pointerMovedRef.current) {
+                      setActiveIndex(idx);
+                    }
+                  }}
                   onClick={() => executeCommand(command)}
-                  className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-[13px] transition-colors ${
+                  className={`flex h-9 w-full items-center justify-between gap-3 rounded-[7px] px-3 text-left text-[13px] tracking-[-0.01em] transition-colors ${
                     command.disabled
                       ? isActive
-                        ? 'cursor-default bg-neutral-100/70 text-neutral-400 dark:bg-neutral-800/50 dark:text-neutral-500'
-                        : 'cursor-default text-neutral-400 dark:text-neutral-500'
+                        ? 'cursor-default bg-black/[0.04] text-neutral-400 dark:bg-white/[0.04] dark:text-[#5F626C]'
+                        : 'cursor-default text-neutral-400 dark:text-[#5F626C]'
                       : isActive
                         ? command.danger
-                          ? 'bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300'
-                          : 'bg-blue-50 text-blue-950 dark:bg-blue-950/60 dark:text-blue-100'
-                        : command.danger
-                          ? 'text-red-600 hover:bg-neutral-100 dark:text-red-400 dark:hover:bg-neutral-800'
-                          : 'text-neutral-800 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800'
+                          ? 'bg-red-500/12 text-red-700 dark:bg-red-500/18 dark:text-red-300'
+                          : 'bg-black/[0.06] text-neutral-950 dark:bg-white/[0.08] dark:text-[#F4F5F8]'
+                        : 'text-neutral-700 hover:bg-black/[0.04] dark:text-[#C5C7D0] dark:hover:bg-white/[0.05]'
                   }`}
                 >
                   <span className="truncate font-medium">{command.label}</span>
@@ -560,7 +608,7 @@ export function CommandPalette() {
                       {command.shortcut.map((key) => (
                         <kbd
                           key={key}
-                          className="min-w-[20px] rounded border border-neutral-200 bg-neutral-100 px-1.5 py-0.5 text-center font-mono text-[10.5px] leading-none text-neutral-600 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300"
+                          className="min-w-[20px] rounded bg-black/[0.05] px-1.5 py-0.5 text-center font-mono text-[10px] leading-none text-neutral-500 dark:bg-white/[0.07] dark:text-[#9A9CA5]"
                         >
                           {key}
                         </kbd>

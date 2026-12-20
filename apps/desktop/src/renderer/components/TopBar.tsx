@@ -38,6 +38,7 @@ export function TopBar() {
   const accounts = useMailStore((s) => s.accounts);
   const selectedAccountId = useMailStore((s) => s.selectedAccountId);
   const activeView = useMailStore((s) => s.activeView);
+  const personalThreads = useMailStore((s) => s.personalThreads);
   const drafts = useMailStore((s) => s.drafts);
   const syncStatuses = useMailStore((s) => s.syncStatuses);
   const setActiveView = useMailStore((s) => s.setActiveView);
@@ -45,26 +46,76 @@ export function TopBar() {
   const triggerSync = useMailStore((s) => s.triggerSync);
   const setShowAccountModal = useMailStore((s) => s.setShowAccountModal);
   const setShowSettingsModal = useMailStore((s) => s.setShowSettingsModal);
+  const setShowCommandPalette = useMailStore((s) => s.setShowCommandPalette);
   const openPaperCutModal = useMailStore((s) => s.openPaperCutModal);
   const openNewComposer = useMailStore((s) => s.openNewComposer);
   const openDraftComposer = useMailStore((s) => s.openDraftComposer);
 
   const [showDraftsMenu, setShowDraftsMenu] = useState(false);
+  const [showAccountsMenu, setShowAccountsMenu] = useState(false);
   const draftsMenuRef = useRef<HTMLDivElement>(null);
+  const accountsMenuRef = useRef<HTMLDivElement>(null);
+  const accountsTriggerRef = useRef<HTMLButtonElement>(null);
+  const accountsPopupRef = useRef<HTMLDivElement>(null);
+  const isMac =
+    typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent);
 
   useEffect(() => {
-    if (!showDraftsMenu) {
+    if (!showAccountsMenu) {
+      return;
+    }
+    const frame = window.requestAnimationFrame(() => {
+      const firstItem = accountsPopupRef.current?.querySelector<HTMLButtonElement>(
+        'button[role^="menuitem"]',
+      );
+      firstItem?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [showAccountsMenu]);
+
+  useEffect(() => {
+    if (!showDraftsMenu && !showAccountsMenu) {
       return;
     }
     const handlePointerDown = (event: MouseEvent) => {
-      if (draftsMenuRef.current && !draftsMenuRef.current.contains(event.target as Node)) {
+      if (
+        showDraftsMenu &&
+        draftsMenuRef.current &&
+        !draftsMenuRef.current.contains(event.target as Node)
+      ) {
         setShowDraftsMenu(false);
+      }
+      if (
+        showAccountsMenu &&
+        accountsMenuRef.current &&
+        !accountsMenuRef.current.contains(event.target as Node)
+      ) {
+        setShowAccountsMenu(false);
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
+        const wasAccounts = showAccountsMenu;
         setShowDraftsMenu(false);
+        setShowAccountsMenu(false);
+        if (wasAccounts) {
+          accountsTriggerRef.current?.focus();
+        }
+        return;
+      }
+      if (showAccountsMenu && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+        const items = Array.from(
+          accountsPopupRef.current?.querySelectorAll<HTMLButtonElement>(
+            'button[role^="menuitem"]',
+          ) ?? [],
+        );
+        if (items.length === 0) return;
+        event.preventDefault();
+        const currentIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+        const delta = event.key === 'ArrowDown' ? 1 : -1;
+        const nextIdx = currentIdx < 0 ? 0 : (currentIdx + delta + items.length) % items.length;
+        items[nextIdx]?.focus();
       }
     };
     document.addEventListener('mousedown', handlePointerDown);
@@ -73,13 +124,15 @@ export function TopBar() {
       document.removeEventListener('mousedown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [showDraftsMenu]);
+  }, [showDraftsMenu, showAccountsMenu]);
 
   useEffect(() => {
     if (drafts.length === 0 && showDraftsMenu) {
       setShowDraftsMenu(false);
     }
   }, [drafts.length, showDraftsMenu]);
+
+  const personalUnread = personalThreads.reduce((sum, t) => sum + (t.unreadCount > 0 ? 1 : 0), 0);
 
   const relevantStatuses = selectedAccountId
     ? syncStatuses[selectedAccountId]
@@ -90,36 +143,43 @@ export function TopBar() {
   const isSyncing = relevantStatuses.some((st) => st.state === 'syncing');
   const errorStatus = relevantStatuses.find((st) => st.state === 'error');
   const hasAccounts = accounts.length > 0;
+  const activeAccount = selectedAccountId
+    ? (accounts.find((a) => a.id === selectedAccountId) ?? null)
+    : null;
 
   let dotClass = 'bg-neutral-300 dark:bg-neutral-600';
-  let syncLabel = 'Sync';
   let syncTitle = 'No accounts connected';
 
   if (isSyncing) {
-    dotClass = 'bg-blue-500 animate-pulse';
-    syncLabel = 'Syncing…';
+    dotClass = 'bg-[#5E6AD2] animate-pulse dark:bg-[#717CE6]';
     syncTitle = 'Syncing mail…';
   } else if (errorStatus) {
     dotClass = 'bg-red-500';
-    syncLabel = 'Sync error';
     syncTitle = errorStatus.error ?? 'Last sync failed — click to retry';
   } else if (hasAccounts) {
-    dotClass = 'bg-emerald-500';
-    syncLabel = 'Sync';
+    dotClass = 'bg-emerald-500/90';
     const latestSync = relevantStatuses.reduce<number | null>((latest, st) => {
       if (st.lastSyncedAt === null) return latest;
       if (latest === null || st.lastSyncedAt > latest) return st.lastSyncedAt;
       return latest;
     }, null);
     syncTitle = latestSync
-      ? `Last synced ${new Date(latestSync).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} — click to sync now`
+      ? `Synced ${new Date(latestSync).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} — click to sync now`
       : 'Connected — click to sync now';
   }
 
   return (
-    <header className="flex h-11 shrink-0 items-center justify-between border-b border-neutral-200 bg-neutral-50/80 px-4 select-none backdrop-blur-sm dark:border-neutral-800 dark:bg-neutral-900/80">
-      <div className="flex items-center gap-2.5">
-        <nav aria-label="Views" className="flex items-center gap-1">
+    <header
+      className={`app-drag flex h-11 shrink-0 items-center justify-between border-b border-hairline bg-chrome pr-3 select-none ${
+        isMac ? 'pl-[78px]' : 'pl-3'
+      }`}
+    >
+      <div className="app-no-drag flex items-center gap-2">
+        {/* Segmented primary view nav */}
+        <nav
+          aria-label="Views"
+          className="inline-flex items-center rounded-[7px] bg-black/[0.045] p-0.5 dark:bg-white/[0.05]"
+        >
           {VIEWS.map((view) => {
             const isActive = activeView === view.id;
             return (
@@ -127,28 +187,49 @@ export function TopBar() {
                 key={view.id}
                 type="button"
                 onClick={() => setActiveView(view.id)}
-                className={`rounded-md px-2.5 py-1 text-[13px] font-medium transition-colors ${
+                className={`inline-flex h-6 items-center gap-1.5 rounded-[5px] px-2.5 text-[12.5px] font-medium tracking-[-0.01em] transition-all ${
                   isActive
-                    ? 'bg-neutral-200/80 text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100'
-                    : 'text-neutral-500 hover:bg-neutral-200/50 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800/60 dark:hover:text-neutral-200'
+                    ? 'bg-white text-neutral-950 shadow-[0_1px_2px_rgba(0,0,0,0.06)] ring-1 ring-black/[0.06] dark:bg-white/[0.1] dark:text-[#EDEDEF] dark:ring-white/[0.08]'
+                    : 'text-neutral-500 hover:text-neutral-800 dark:text-[#8E9099] dark:hover:text-[#D5D7DE]'
                 }`}
               >
-                {view.label}
+                <span>{view.label}</span>
+                {view.id === 'inbox' && personalUnread > 0 && (
+                  <span
+                    className={`tabular-nums text-[10.5px] font-medium ${
+                      isActive
+                        ? 'text-[#5E6AD2] dark:text-[#8B95F6]'
+                        : 'text-neutral-400 dark:text-[#63666F]'
+                    }`}
+                  >
+                    {personalUnread}
+                  </span>
+                )}
               </button>
             );
           })}
         </nav>
 
-        <span aria-hidden="true" className="h-4 w-px bg-neutral-200 dark:bg-neutral-800" />
-
         <button
           type="button"
           onClick={() => openNewComposer()}
           title="Compose new message (C)"
-          className="inline-flex h-7 items-center gap-1.5 rounded-md bg-blue-600 px-2.5 text-[12px] font-medium text-white transition-colors hover:bg-blue-500 dark:bg-blue-500 dark:hover:bg-blue-400"
+          className="inline-flex h-7 items-center gap-1.5 rounded-[6px] bg-white px-2.5 text-[12.5px] font-medium tracking-[-0.01em] text-neutral-800 shadow-[0_1px_1.5px_rgba(0,0,0,0.05)] ring-1 ring-black/[0.08] transition-all hover:bg-neutral-50 hover:text-neutral-950 dark:bg-white/[0.07] dark:text-[#E4E5E9] dark:shadow-none dark:ring-white/[0.09] dark:hover:bg-white/[0.11] dark:hover:text-white"
         >
+          <svg
+            aria-hidden="true"
+            className="h-3.5 w-3.5 text-neutral-500 dark:text-[#9A9CA5]"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.45"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M11.5 2.5a1.4 1.4 0 0 1 2 2L6 12l-2.75.75L4 10l7.5-7.5Z" />
+          </svg>
           <span>Compose</span>
-          <kbd className="rounded bg-blue-700/70 px-1 py-0.25 font-mono text-[10px] leading-none text-blue-100 dark:bg-blue-600/80">
+          <kbd className="rounded bg-black/[0.05] px-1 py-0.25 font-mono text-[10px] leading-none text-neutral-500 dark:bg-white/[0.08] dark:text-[#8E9099]">
             C
           </kbd>
         </button>
@@ -160,34 +241,25 @@ export function TopBar() {
               onClick={() => setShowDraftsMenu((prev) => !prev)}
               aria-expanded={showDraftsMenu}
               aria-haspopup="menu"
-              className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[12px] font-medium transition-colors ${
+              className={`inline-flex h-7 items-center gap-1 rounded-[6px] px-2 text-[12px] font-medium transition-colors ${
                 showDraftsMenu
-                  ? 'border-neutral-400 bg-neutral-100 text-neutral-900 dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100'
-                  : 'border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300 dark:hover:bg-neutral-800'
+                  ? 'bg-black/[0.07] text-neutral-900 dark:bg-white/[0.1] dark:text-white'
+                  : 'text-neutral-600 hover:bg-black/[0.045] hover:text-neutral-900 dark:text-[#9A9CA5] dark:hover:bg-white/[0.06] dark:hover:text-white'
               }`}
             >
-              <span>Drafts ({drafts.length})</span>
-              <svg
-                aria-hidden="true"
-                className="h-3 w-3 text-neutral-400"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="m4 6 4 4 4-4" />
-              </svg>
+              <span>Drafts</span>
+              <span className="tabular-nums rounded bg-black/[0.06] px-1 text-[10.5px] leading-4 text-neutral-600 dark:bg-white/[0.08] dark:text-[#B4B6C0]">
+                {drafts.length}
+              </span>
             </button>
 
             {showDraftsMenu && (
               <div
                 role="menu"
                 aria-label="Saved drafts"
-                className="absolute top-8 left-0 z-30 w-80 overflow-hidden rounded-lg border border-neutral-200 bg-white py-1 shadow-lg dark:border-neutral-700 dark:bg-neutral-900"
+                className="animate-modal-in absolute top-8 left-0 z-30 w-80 overflow-hidden rounded-[10px] bg-white py-1 shadow-[0_12px_32px_rgba(0,0,0,0.14)] ring-1 ring-black/[0.08] dark:bg-[#1C1D21] dark:shadow-[0_16px_40px_rgba(0,0,0,0.5)] dark:ring-white/[0.1]"
               >
-                <div className="max-h-72 overflow-y-auto">
+                <div className="max-h-72 overflow-y-auto px-1">
                   {drafts.map((draft) => {
                     const subjectLabel = draft.subject.trim() || '(No subject)';
                     const recipientLabel =
@@ -201,17 +273,17 @@ export function TopBar() {
                           setShowDraftsMenu(false);
                           void openDraftComposer(draft);
                         }}
-                        className="flex w-full flex-col gap-0.5 px-3 py-2 text-left transition-colors hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                        className="flex w-full flex-col gap-0.5 rounded-[6px] px-2.5 py-2 text-left transition-colors hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
                       >
                         <div className="flex items-baseline justify-between gap-2">
-                          <span className="min-w-0 truncate text-[12.5px] font-medium text-neutral-900 dark:text-neutral-100">
+                          <span className="min-w-0 truncate text-[12.5px] font-medium text-neutral-900 dark:text-[#EDEDEF]">
                             {subjectLabel}
                           </span>
-                          <span className="shrink-0 text-[11px] text-neutral-400 dark:text-neutral-500">
+                          <span className="shrink-0 tabular-nums text-[11px] text-neutral-400 dark:text-[#6B6E78]">
                             {formatRelativeTime(draft.updatedAt)}
                           </span>
                         </div>
-                        <span className="truncate text-[11.5px] text-neutral-500 dark:text-neutral-400">
+                        <span className="truncate text-[11.5px] text-neutral-500 dark:text-[#8E9099]">
                           To: {recipientLabel}
                         </span>
                       </button>
@@ -224,23 +296,120 @@ export function TopBar() {
         )}
       </div>
 
-      <div className="flex items-center gap-2.5">
-        <select
-          aria-label="Filter by account"
-          value={selectedAccountId ?? ''}
-          onChange={(e) => {
-            const val = e.target.value;
-            void selectAccount(val === '' ? null : val);
-          }}
-          className="h-7 max-w-[220px] rounded-md border border-neutral-200 bg-white px-2 text-[12px] text-neutral-800 outline-none transition-colors hover:border-neutral-300 focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:border-neutral-600"
+      <div className="app-no-drag flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => setShowCommandPalette(true)}
+          title="Command menu (⌘K)"
+          aria-label="Open command menu"
+          className="inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2 text-[12px] text-neutral-500 transition-colors hover:bg-black/[0.045] hover:text-neutral-800 dark:text-[#8E9099] dark:hover:bg-white/[0.06] dark:hover:text-[#EDEDEF]"
         >
-          <option value="">All accounts</option>
-          {accounts.map((account) => (
-            <option key={account.id} value={account.id}>
-              {account.email}
-            </option>
-          ))}
-        </select>
+          <kbd className="rounded bg-black/[0.05] px-1.5 py-0.5 font-mono text-[10.5px] leading-none text-neutral-600 dark:bg-white/[0.07] dark:text-[#9A9CA5]">
+            ⌘K
+          </kbd>
+        </button>
+
+        {hasAccounts ? (
+          <div ref={accountsMenuRef} className="relative">
+            <button
+              ref={accountsTriggerRef}
+              type="button"
+              onClick={() => setShowAccountsMenu((prev) => !prev)}
+              aria-expanded={showAccountsMenu}
+              aria-haspopup="menu"
+              aria-label="Filter by account"
+              className={`inline-flex h-7 max-w-[200px] items-center gap-1.5 rounded-[6px] px-2 text-[12px] font-medium transition-colors ${
+                showAccountsMenu
+                  ? 'bg-black/[0.07] text-neutral-900 dark:bg-white/[0.1] dark:text-white'
+                  : 'text-neutral-600 hover:bg-black/[0.045] hover:text-neutral-900 dark:text-[#9A9CA5] dark:hover:bg-white/[0.06] dark:hover:text-[#EDEDEF]'
+              }`}
+            >
+              <span className="truncate">
+                {activeAccount ? activeAccount.email : 'All accounts'}
+              </span>
+              <svg
+                aria-hidden="true"
+                className="h-3 w-3 shrink-0 text-neutral-500 dark:text-[#7E818B]"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="m4.5 6.25 3.5 3.5 3.5-3.5" />
+              </svg>
+            </button>
+
+            {showAccountsMenu && (
+              <div
+                ref={accountsPopupRef}
+                role="menu"
+                aria-label="Switch account"
+                className="animate-modal-in absolute top-8 right-0 z-30 w-60 overflow-hidden rounded-[10px] bg-white p-1 shadow-[0_12px_32px_rgba(0,0,0,0.14)] ring-1 ring-black/[0.08] dark:bg-[#1C1D21] dark:shadow-[0_16px_40px_rgba(0,0,0,0.5)] dark:ring-white/[0.1]"
+              >
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={selectedAccountId === null}
+                  onClick={() => {
+                    setShowAccountsMenu(false);
+                    void selectAccount(null);
+                  }}
+                  className="flex w-full items-center justify-between rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] text-neutral-800 transition-colors hover:bg-black/[0.045] dark:text-[#E4E5E9] dark:hover:bg-white/[0.06]"
+                >
+                  <span>All accounts</span>
+                  {selectedAccountId === null && (
+                    <span className="text-[11px] text-[#5E6AD2] dark:text-[#8B95F6]">✓</span>
+                  )}
+                </button>
+                {accounts.map((account) => {
+                  const isCurrent = selectedAccountId === account.id;
+                  return (
+                    <button
+                      key={account.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isCurrent}
+                      onClick={() => {
+                        setShowAccountsMenu(false);
+                        void selectAccount(account.id);
+                      }}
+                      className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] text-neutral-800 transition-colors hover:bg-black/[0.045] dark:text-[#E4E5E9] dark:hover:bg-white/[0.06]"
+                    >
+                      <span className="truncate">{account.email}</span>
+                      {isCurrent && (
+                        <span className="shrink-0 text-[11px] text-[#5E6AD2] dark:text-[#8B95F6]">
+                          ✓
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+                <div className="my-1 h-px bg-black/[0.06] dark:bg-white/[0.07]" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowAccountsMenu(false);
+                    setShowAccountModal(true);
+                  }}
+                  className="flex w-full items-center gap-1.5 rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] font-medium text-neutral-600 transition-colors hover:bg-black/[0.045] hover:text-neutral-950 dark:text-[#9A9CA5] dark:hover:bg-white/[0.06] dark:hover:text-white"
+                >
+                  <span>+ Connect account…</span>
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setShowAccountModal(true)}
+            className="inline-flex h-7 items-center rounded-[6px] bg-[#5E6AD2] px-2.5 text-[12px] font-medium text-white transition-colors hover:bg-[#525EC4] dark:bg-[#717CE6] dark:hover:bg-[#808BEB]"
+          >
+            Connect account
+          </button>
+        )}
 
         <button
           type="button"
@@ -251,18 +420,28 @@ export function TopBar() {
           }}
           disabled={!hasAccounts || isSyncing}
           title={syncTitle}
-          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-2.5 text-[12px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 disabled:cursor-default disabled:opacity-60 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300 dark:hover:bg-neutral-800"
+          aria-label={isSyncing ? 'Syncing mail' : errorStatus ? 'Sync error — retry' : 'Sync mail'}
+          className={`inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2 text-[12px] transition-colors disabled:cursor-default disabled:opacity-55 ${
+            errorStatus
+              ? 'bg-red-500/10 font-medium text-red-700 hover:bg-red-500/15 dark:bg-red-500/15 dark:text-red-300 dark:hover:bg-red-500/20'
+              : 'text-neutral-500 hover:bg-black/[0.045] hover:text-neutral-800 dark:text-[#8E9099] dark:hover:bg-white/[0.06] dark:hover:text-[#EDEDEF]'
+          }`}
         >
-          <span className={`inline-block h-2 w-2 rounded-full ${dotClass}`} />
-          <span>{syncLabel}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setShowAccountModal(true)}
-          className="inline-flex h-7 items-center rounded-md bg-neutral-900 px-2.5 text-[12px] font-medium text-white transition-colors hover:bg-neutral-800 dark:bg-neutral-100 dark:text-neutral-900 dark:hover:bg-neutral-200"
-        >
-          + Account
+          <span className={`inline-block h-1.5 w-1.5 rounded-full ${dotClass}`} />
+          {errorStatus && <span>Sync error</span>}
+          <svg
+            aria-hidden="true"
+            className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`}
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.45"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M13 8a5 5 0 0 1-8.6 3.45M3 8a5 5 0 0 1 8.6-3.45" />
+            <path d="M11.75 2.5v2.25H9.5M4.25 13.5v-2.25H6.5" />
+          </svg>
         </button>
 
         <button
@@ -270,7 +449,7 @@ export function TopBar() {
           onClick={() => void openPaperCutModal()}
           title="Report paper cut"
           aria-label="Report paper cut"
-          className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-neutral-200 bg-white text-neutral-600 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-neutral-500 transition-colors hover:bg-black/[0.045] hover:text-neutral-900 dark:text-[#8E9099] dark:hover:bg-white/[0.06] dark:hover:text-[#EDEDEF]"
         >
           <svg
             aria-hidden="true"
@@ -278,11 +457,11 @@ export function TopBar() {
             viewBox="0 0 16 16"
             fill="none"
             stroke="currentColor"
-            strokeWidth="1.5"
+            strokeWidth="1.45"
             strokeLinecap="round"
             strokeLinejoin="round"
           >
-            <path d="M3 13V3h7l-1.5 3L10 9H3" />
+            <path d="M3.25 13V3h7.25L9 6l1.5 3H3.25" />
           </svg>
         </button>
 
@@ -291,7 +470,7 @@ export function TopBar() {
           onClick={() => setShowSettingsModal(true)}
           title="Settings (⌘,)"
           aria-label="Open settings"
-          className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-neutral-200 bg-white text-neutral-600 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-neutral-500 transition-colors hover:bg-black/[0.045] hover:text-neutral-900 dark:text-[#8E9099] dark:hover:bg-white/[0.06] dark:hover:text-[#EDEDEF]"
         >
           <svg
             aria-hidden="true"
@@ -299,11 +478,11 @@ export function TopBar() {
             viewBox="0 0 16 16"
             fill="none"
             stroke="currentColor"
-            strokeWidth="1.5"
+            strokeWidth="1.45"
             strokeLinecap="round"
             strokeLinejoin="round"
           >
-            <circle cx="8" cy="8" r="2.2" />
+            <circle cx="8" cy="8" r="2.1" />
             <path d="M13 8a5 5 0 0 0-.1-.9l1.3-1-.9-1.6-1.5.5a5 5 0 0 0-1.5-.9L10 2.5H8l-.3 1.6a5 5 0 0 0-1.5.9l-1.5-.5-.9 1.6 1.3 1a5 5 0 0 0 0 1.8l-1.3 1 .9 1.6 1.5-.5a5 5 0 0 0 1.5.9L8 13.5h2l.3-1.6a5 5 0 0 0 1.5-.9l1.5.5.9-1.6-1.3-1c.1-.3.1-.6.1-.9Z" />
           </svg>
         </button>

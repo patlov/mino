@@ -109,11 +109,56 @@ function extractDomain(email: string): string {
   return normalized.slice(atIdx + 1);
 }
 
+function getInitials(name: string, address: string): string {
+  const clean = name.trim();
+  if (clean) {
+    const parts = clean.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return `${parts[0][0] ?? ''}${parts[parts.length - 1][0] ?? ''}`.toUpperCase();
+    }
+    return clean.slice(0, 2).toUpperCase();
+  }
+  const local = address.split('@')[0] ?? '?';
+  return local.slice(0, 2).toUpperCase();
+}
+
+const AVATAR_TONES = [
+  'bg-indigo-600/90 text-white dark:bg-indigo-500/85',
+  'bg-emerald-600/90 text-white dark:bg-emerald-500/85',
+  'bg-amber-600/90 text-white dark:bg-amber-500/85',
+  'bg-rose-600/90 text-white dark:bg-rose-500/85',
+  'bg-sky-600/90 text-white dark:bg-sky-500/85',
+  'bg-violet-600/90 text-white dark:bg-violet-500/85',
+];
+
+function estimateEmailHeightPx(message: MessageDetail, compactForReply: boolean): number | null {
+  const html = message.bodyHtml ?? '';
+  const text = message.bodyText ?? '';
+  if (/<table|<img|style=.*height/i.test(html) || html.length > 2500) {
+    return compactForReply ? 280 : null;
+  }
+  const plain = text || html.replace(/<[^>]+>/g, '\n');
+  const lines = plain
+    .split(/\r?\n/)
+    .reduce((count, line) => count + Math.max(1, Math.ceil(line.trim().length / 72)), 0);
+  const estimated = Math.max(130, Math.min(440, lines * 24 + 68));
+  return compactForReply ? Math.min(estimated, 240) : estimated;
+}
+
+function getAvatarTone(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+  }
+  return AVATAR_TONES[Math.abs(hash) % AVATAR_TONES.length] ?? AVATAR_TONES[0];
+}
+
 interface MessageCardProps {
   message: MessageDetail;
   isExpanded: boolean;
   canToggle: boolean;
   fillAvailableHeight: boolean;
+  compactForReply?: boolean;
   onToggleExpand: () => void;
 }
 
@@ -122,6 +167,7 @@ function ConversationMessageCard({
   isExpanded,
   canToggle,
   fillAvailableHeight,
+  compactForReply = false,
   onToggleExpand,
 }: MessageCardProps) {
   const [viewMode, setViewMode] = useState<'html' | 'text'>('html');
@@ -177,21 +223,33 @@ function ConversationMessageCard({
     }
   }
 
+  const initials = getInitials(message.fromName, senderAddress);
+  const avatarTone = getAvatarTone(senderAddress || senderName);
+  const estimatedHeight = estimateEmailHeightPx(message, compactForReply);
+
   if (!isExpanded) {
     return (
       <button
         type="button"
         onClick={onToggleExpand}
         aria-expanded="false"
-        className="flex shrink-0 items-center gap-3 border-b border-neutral-200/80 bg-neutral-50/50 px-6 py-2.5 text-left transition-colors hover:bg-neutral-100/70 dark:border-neutral-800 dark:bg-neutral-900/35 dark:hover:bg-neutral-900/80"
+        className="flex w-full shrink-0 items-center justify-between gap-3 border-b border-black/[0.05] px-7 py-2.5 text-left transition-colors hover:bg-black/[0.025] dark:border-white/[0.06] dark:hover:bg-white/[0.03]"
       >
-        <span className="max-w-[180px] shrink-0 truncate text-[13px] font-medium text-neutral-900 dark:text-neutral-100">
-          {senderName}
-        </span>
-        <span className="min-w-0 flex-1 truncate text-[12.5px] text-neutral-500 dark:text-neutral-400">
-          {message.snippet || '(No preview)'}
-        </span>
-        <span className="flex shrink-0 items-center gap-2 text-[11.5px] text-neutral-400 dark:text-neutral-500">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <span
+            aria-hidden="true"
+            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[9px] font-semibold tracking-tight ${avatarTone}`}
+          >
+            {initials}
+          </span>
+          <span className="max-w-[180px] shrink-0 truncate text-[12.5px] font-medium text-neutral-800 dark:text-[#D5D7DE]">
+            {senderName}
+          </span>
+          <span className="min-w-0 flex-1 truncate text-[12px] text-neutral-500 dark:text-[#8E9099]">
+            {message.snippet || '(No preview)'}
+          </span>
+        </div>
+        <span className="flex shrink-0 items-center gap-1.5 tabular-nums text-[11px] text-neutral-500 dark:text-[#8E9099]">
           {message.hasAttachments && (
             <svg
               aria-hidden="true"
@@ -214,71 +272,79 @@ function ConversationMessageCard({
 
   return (
     <article
-      className={`flex flex-col border-b border-neutral-200 bg-white last:border-b-0 dark:border-neutral-800 dark:bg-neutral-950 ${
-        fillAvailableHeight ? 'min-h-[420px] flex-1' : 'shrink-0'
+      className={`flex flex-col border-b border-black/[0.06] bg-white last:border-b-0 dark:border-white/[0.07] dark:bg-[#141518] ${
+        fillAvailableHeight && estimatedHeight === null ? 'min-h-[380px] flex-1' : 'shrink-0'
       }`}
     >
-      <div className="shrink-0 border-b border-neutral-100 px-6 py-3 dark:border-neutral-800/80">
+      <div className="shrink-0 border-b border-black/[0.05] px-7 py-3.5 dark:border-white/[0.06]">
         <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[13px]">
-              {canToggle ? (
-                <button
-                  type="button"
-                  onClick={onToggleExpand}
-                  aria-expanded="true"
-                  title="Collapse message"
-                  className="inline-flex items-center gap-1.5 text-left font-medium text-neutral-900 transition-colors hover:text-blue-600 dark:text-neutral-100 dark:hover:text-blue-400"
-                >
-                  <span>{senderName}</span>
-                </button>
-              ) : (
-                <span className="font-medium text-neutral-900 dark:text-neutral-100">
-                  {senderName}
-                </span>
-              )}
-              {message.fromName.trim() && senderAddress && (
-                <span className="text-[12.5px] text-neutral-500 dark:text-neutral-400">
-                  &lt;{senderAddress}&gt;
-                </span>
-              )}
-            </div>
-
-            {(message.to.length > 0 || message.cc.length > 0) && (
-              <div className="mt-1 space-y-0.5 text-[12px] text-neutral-500 dark:text-neutral-400">
-                {message.to.length > 0 && (
-                  <div className="truncate">
-                    <span className="text-neutral-400 dark:text-neutral-500">To: </span>
-                    <span>{formatRecipients(message.to)}</span>
-                  </div>
+          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+            <span
+              aria-hidden="true"
+              className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${avatarTone}`}
+            >
+              {initials}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[13px]">
+                {canToggle ? (
+                  <button
+                    type="button"
+                    onClick={onToggleExpand}
+                    aria-expanded="true"
+                    title="Collapse message"
+                    className="inline-flex items-center gap-1.5 text-left font-semibold tracking-[-0.01em] text-neutral-900 transition-colors hover:text-[#5E6AD2] dark:text-[#EDEDEF] dark:hover:text-[#8B95F6]"
+                  >
+                    <span>{senderName}</span>
+                  </button>
+                ) : (
+                  <span className="font-semibold tracking-[-0.01em] text-neutral-900 dark:text-[#EDEDEF]">
+                    {senderName}
+                  </span>
                 )}
-                {message.cc.length > 0 && (
-                  <div className="truncate">
-                    <span className="text-neutral-400 dark:text-neutral-500">Cc: </span>
-                    <span>{formatRecipients(message.cc)}</span>
-                  </div>
+                {message.fromName.trim() && senderAddress && (
+                  <span className="text-[12px] text-neutral-400 dark:text-[#7E818B]">
+                    &lt;{senderAddress}&gt;
+                  </span>
                 )}
               </div>
-            )}
+
+              {(message.to.length > 0 || message.cc.length > 0) && (
+                <div className="mt-0.5 space-y-0.5 text-[11.5px] text-neutral-500 dark:text-[#7E818B]">
+                  {message.to.length > 0 && (
+                    <div className="truncate">
+                      <span className="text-neutral-400 dark:text-[#5F626C]">To: </span>
+                      <span>{formatRecipients(message.to)}</span>
+                    </div>
+                  )}
+                  {message.cc.length > 0 && (
+                    <div className="truncate">
+                      <span className="text-neutral-400 dark:text-[#5F626C]">Cc: </span>
+                      <span>{formatRecipients(message.cc)}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2.5">
-            <time className="text-[12px] text-neutral-400 dark:text-neutral-500">
+          <div className="flex shrink-0 items-center gap-2">
+            <time className="tabular-nums text-[11.5px] text-neutral-400 dark:text-[#6B6E78]">
               {formatFullDate(message.date)}
             </time>
 
             {hasHtml && hasText && (
               <fieldset
                 aria-label="Message format"
-                className="inline-flex shrink-0 rounded-md border border-neutral-200 bg-neutral-100/80 p-0.5 text-[11.5px] dark:border-neutral-700 dark:bg-neutral-900"
+                className="inline-flex shrink-0 rounded-[6px] bg-black/[0.045] p-0.5 text-[11px] dark:bg-white/[0.05]"
               >
                 <button
                   type="button"
                   onClick={() => setViewMode('html')}
-                  className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                  className={`rounded-[4px] px-2 py-0.5 font-medium transition-all ${
                     viewMode === 'html'
-                      ? 'bg-white text-neutral-900 shadow-xs dark:bg-neutral-800 dark:text-neutral-100'
-                      : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200'
+                      ? 'bg-white text-neutral-900 shadow-2xs ring-1 ring-black/[0.05] dark:bg-white/[0.1] dark:text-[#EDEDEF] dark:ring-white/[0.08]'
+                      : 'text-neutral-500 hover:text-neutral-800 dark:text-[#8E9099] dark:hover:text-[#D5D7DE]'
                   }`}
                 >
                   HTML
@@ -286,13 +352,13 @@ function ConversationMessageCard({
                 <button
                   type="button"
                   onClick={() => setViewMode('text')}
-                  className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                  className={`rounded-[4px] px-2 py-0.5 font-medium transition-all ${
                     viewMode === 'text'
-                      ? 'bg-white text-neutral-900 shadow-xs dark:bg-neutral-800 dark:text-neutral-100'
-                      : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200'
+                      ? 'bg-white text-neutral-900 shadow-2xs ring-1 ring-black/[0.05] dark:bg-white/[0.1] dark:text-[#EDEDEF] dark:ring-white/[0.08]'
+                      : 'text-neutral-500 hover:text-neutral-800 dark:text-[#8E9099] dark:hover:text-[#D5D7DE]'
                   }`}
                 >
-                  Plain text
+                  Plain
                 </button>
               </fieldset>
             )}
@@ -303,7 +369,7 @@ function ConversationMessageCard({
                 onClick={onToggleExpand}
                 title="Collapse message"
                 aria-label="Collapse message"
-                className="rounded p-1 text-neutral-400 transition-colors hover:bg-neutral-100 hover:text-neutral-700 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                className="rounded-[5px] p-1 text-neutral-400 transition-colors hover:bg-black/[0.05] hover:text-neutral-700 dark:text-[#6B6E78] dark:hover:bg-white/[0.07] dark:hover:text-[#EDEDEF]"
               >
                 <svg
                   aria-hidden="true"
@@ -369,16 +435,19 @@ function ConversationMessageCard({
           <iframe
             sandbox="allow-popups"
             srcDoc={srcDoc}
+            style={estimatedHeight !== null ? { height: `${estimatedHeight}px` } : undefined}
             className={
-              fillAvailableHeight
-                ? 'min-h-[320px] w-full flex-1 border-0'
-                : 'h-[420px] w-full border-0'
+              estimatedHeight !== null
+                ? 'w-full border-0'
+                : fillAvailableHeight
+                  ? 'min-h-[360px] w-full flex-1 border-0'
+                  : 'h-[400px] w-full border-0'
             }
             title={`Email body from ${senderName}`}
           />
         ) : (
-          <div className="px-6 py-5">
-            <pre className="whitespace-pre-wrap break-words font-sans text-[14px] leading-relaxed text-neutral-800 dark:text-neutral-200">
+          <div className="max-w-[736px] px-7 py-5">
+            <pre className="whitespace-pre-wrap break-words font-sans text-[13.5px] leading-[1.65] text-neutral-800 dark:text-[#E4E5E9]">
               {message.bodyText || '(Empty message)'}
             </pre>
           </div>
@@ -584,37 +653,37 @@ function ThreadView({
 
   return (
     <>
-      <header className="shrink-0 border-b border-neutral-200 px-6 py-4 dark:border-neutral-800">
+      <header className="shrink-0 border-b border-black/[0.06] bg-white px-7 py-4 dark:border-white/[0.07] dark:bg-[#141518]">
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0 flex-1">
-            <h1 className="text-[17px] font-semibold leading-snug tracking-tight text-neutral-950 dark:text-neutral-50">
+            <h1 className="text-[17px] font-semibold leading-snug tracking-[-0.02em] text-neutral-950 dark:text-[#F4F5F8]">
               {subject || '(No subject)'}
             </h1>
             <div className="mt-1.5 flex flex-wrap items-center gap-2">
               <span
-                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11.5px] font-medium ${
+                className={`inline-flex items-center rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium ${
                   bucket === 'personal'
-                    ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
-                    : 'bg-neutral-100 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300'
+                    ? 'bg-[#5E6AD2]/10 text-[#4752B8] dark:bg-[#717CE6]/18 dark:text-[#A9B1FA]'
+                    : 'bg-black/[0.05] text-neutral-600 dark:bg-white/[0.07] dark:text-[#9A9CA5]'
                 }`}
               >
                 {bucketTitle}
               </span>
               {messages.length > 1 && (
-                <span className="text-[12px] text-neutral-400 dark:text-neutral-500">
+                <span className="tabular-nums text-[11.5px] text-neutral-400 dark:text-[#6B6E78]">
                   {messages.length} messages
                 </span>
               )}
             </div>
           </div>
 
-          <div ref={controlsRef} className="relative flex shrink-0 items-center gap-1.5">
+          <div ref={controlsRef} className="relative flex shrink-0 items-center gap-0.5">
             <button
               type="button"
               onClick={() => void archiveThreads([threadId])}
               aria-label="Archive"
               title="Archive (E)"
-              className="inline-flex h-7 items-center gap-1 rounded-md border border-neutral-200 bg-white px-2 text-[12px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-neutral-950 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
+              className="inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2 text-[12px] font-medium text-neutral-600 transition-colors hover:bg-black/[0.05] hover:text-neutral-950 dark:text-[#9A9CA5] dark:hover:bg-white/[0.07] dark:hover:text-white"
             >
               <svg
                 aria-hidden="true"
@@ -639,10 +708,10 @@ function ThreadView({
               aria-label={isStarred ? 'Unstar' : 'Star'}
               aria-pressed={isStarred}
               title={isStarred ? 'Remove star (S)' : 'Star (S)'}
-              className={`inline-flex h-7 w-7 items-center justify-center rounded-md border transition-colors ${
+              className={`inline-flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors ${
                 isStarred
-                  ? 'border-amber-300 bg-amber-50 text-amber-500 hover:bg-amber-100/80 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-400 dark:hover:bg-amber-950/80'
-                  : 'border-neutral-200 bg-white text-neutral-500 hover:bg-neutral-100 hover:text-neutral-800 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200'
+                  ? 'bg-amber-500/12 text-amber-500 hover:bg-amber-500/20 dark:bg-amber-400/15 dark:text-amber-400'
+                  : 'text-neutral-500 hover:bg-black/[0.05] hover:text-neutral-900 dark:text-[#8E9099] dark:hover:bg-white/[0.07] dark:hover:text-white'
               }`}
             >
               <svg
@@ -664,7 +733,7 @@ function ThreadView({
               onClick={() => void markThreadsRead([threadId], isUnread)}
               aria-label={isUnread ? 'Mark as read' : 'Mark as unread'}
               title={isUnread ? 'Mark as read (U)' : 'Mark as unread (U)'}
-              className="inline-flex h-7 items-center gap-1 rounded-md border border-neutral-200 bg-white px-2 text-[12px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-neutral-950 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-neutral-500 transition-colors hover:bg-black/[0.05] hover:text-neutral-900 dark:text-[#8E9099] dark:hover:bg-white/[0.07] dark:hover:text-white"
             >
               <svg
                 aria-hidden="true"
@@ -688,7 +757,6 @@ function ThreadView({
                   </>
                 )}
               </svg>
-              <span>{isUnread ? 'Read' : 'Unread'}</span>
             </button>
 
             <button
@@ -696,7 +764,7 @@ function ThreadView({
               onClick={() => void trashThreads([threadId])}
               aria-label="Delete"
               title="Delete (#)"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-neutral-200 bg-white text-neutral-500 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-400 dark:hover:border-red-900/70 dark:hover:bg-red-950/50 dark:hover:text-red-400"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-neutral-500 transition-colors hover:bg-red-500/10 hover:text-red-600 dark:text-[#8E9099] dark:hover:bg-red-500/15 dark:hover:text-red-400"
             >
               <svg
                 aria-hidden="true"
@@ -716,7 +784,7 @@ function ThreadView({
 
             <span
               aria-hidden="true"
-              className="mx-0.5 h-4 w-px bg-neutral-200 dark:bg-neutral-800"
+              className="mx-1 h-4 w-px bg-black/[0.08] dark:bg-white/[0.09]"
             />
 
             <button
@@ -725,10 +793,10 @@ function ThreadView({
               aria-expanded={openPopover === 'why'}
               aria-haspopup="dialog"
               title="Why is this here?"
-              className={`inline-flex h-7 w-7 items-center justify-center rounded-md border text-[12px] font-semibold transition-colors ${
+              className={`inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[12px] font-semibold transition-colors ${
                 openPopover === 'why'
-                  ? 'border-neutral-400 bg-neutral-100 text-neutral-900 dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100'
-                  : 'border-neutral-200 bg-white text-neutral-500 hover:bg-neutral-100 hover:text-neutral-800 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200'
+                  ? 'bg-black/[0.08] text-neutral-950 dark:bg-white/[0.12] dark:text-white'
+                  : 'text-neutral-500 hover:bg-black/[0.05] hover:text-neutral-900 dark:text-[#8E9099] dark:hover:bg-white/[0.07] dark:hover:text-white'
               }`}
             >
               ?
@@ -741,10 +809,10 @@ function ThreadView({
               aria-expanded={openPopover === 'move'}
               aria-haspopup="dialog"
               title="Move sender to… (M)"
-              className={`inline-flex h-7 items-center gap-1 rounded-md border px-2.5 text-[12px] font-medium transition-colors disabled:cursor-default disabled:opacity-50 ${
+              className={`inline-flex h-7 items-center gap-1 rounded-[6px] px-2 text-[12px] font-medium transition-colors disabled:cursor-default disabled:opacity-45 ${
                 openPopover === 'move'
-                  ? 'border-neutral-400 bg-neutral-100 text-neutral-900 dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100'
-                  : 'border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800'
+                  ? 'bg-black/[0.08] text-neutral-950 dark:bg-white/[0.12] dark:text-white'
+                  : 'text-neutral-600 hover:bg-black/[0.05] hover:text-neutral-950 dark:text-[#9A9CA5] dark:hover:bg-white/[0.07] dark:hover:text-white'
               }`}
             >
               <span>Move to…</span>
@@ -766,7 +834,7 @@ function ThreadView({
               <div
                 role="dialog"
                 aria-label="Why is this thread here?"
-                className="absolute top-9 right-0 z-30 w-80 rounded-lg border border-neutral-200 bg-white p-3.5 text-left shadow-lg dark:border-neutral-700 dark:bg-neutral-900"
+                className="animate-modal-in absolute top-9 right-0 z-30 w-80 rounded-[10px] bg-white p-3.5 text-left shadow-[0_12px_36px_rgba(0,0,0,0.14)] ring-1 ring-black/[0.08] dark:bg-[#1C1D21] dark:shadow-[0_16px_44px_rgba(0,0,0,0.6)] dark:ring-white/[0.1]"
               >
                 <div className="text-[12px] font-semibold text-neutral-900 dark:text-neutral-100">
                   Why is this here?
@@ -810,7 +878,7 @@ function ThreadView({
               <div
                 role="dialog"
                 aria-label="Move sender to bucket"
-                className="absolute top-9 right-0 z-30 w-80 rounded-lg border border-neutral-200 bg-white p-3 text-left shadow-lg dark:border-neutral-700 dark:bg-neutral-900"
+                className="animate-modal-in absolute top-9 right-0 z-30 w-80 rounded-[10px] bg-white p-3 text-left shadow-[0_12px_36px_rgba(0,0,0,0.14)] ring-1 ring-black/[0.08] dark:bg-[#1C1D21] dark:shadow-[0_16px_44px_rgba(0,0,0,0.6)] dark:ring-white/[0.1]"
               >
                 <div className="text-[12px] font-semibold text-neutral-900 dark:text-neutral-100">
                   Always move mail from
@@ -905,6 +973,7 @@ function ThreadView({
                   isExpanded={isExpanded}
                   canToggle={messages.length > 1}
                   fillAvailableHeight={fillAvailableHeight}
+                  compactForReply={showInlineComposer}
                   onToggleExpand={() =>
                     setExpandedOverrides((prev) => ({
                       ...prev,
@@ -916,16 +985,16 @@ function ThreadView({
             })}
 
             {latestMessage && !showInlineComposer && (
-              <div className="flex shrink-0 items-center gap-2 border-t border-neutral-200 bg-neutral-50/60 px-6 py-3 dark:border-neutral-800 dark:bg-neutral-900/40">
+              <div className="flex shrink-0 items-center gap-2 px-7 pt-2 pb-6">
                 <button
                   type="button"
                   onClick={() => void openReplyComposer(latestMessage.id, 'reply')}
                   title="Reply (R)"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-3 text-[12.5px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-neutral-950 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-[7px] bg-white px-3 text-[12.5px] font-medium text-neutral-700 shadow-[0_1px_1.5px_rgba(0,0,0,0.04)] ring-1 ring-black/[0.08] transition-all hover:bg-neutral-50 hover:text-neutral-950 dark:bg-white/[0.06] dark:text-[#D5D7DE] dark:shadow-none dark:ring-white/[0.08] dark:hover:bg-white/[0.1] dark:hover:text-white"
                 >
                   <svg
                     aria-hidden="true"
-                    className="h-3.5 w-3.5"
+                    className="h-3.5 w-3.5 text-neutral-500 dark:text-[#8E9099]"
                     viewBox="0 0 16 16"
                     fill="none"
                     stroke="currentColor"
@@ -937,7 +1006,7 @@ function ThreadView({
                     <path d="M3 8h6.25a4 4 0 0 1 4 4v.5" />
                   </svg>
                   <span>Reply</span>
-                  <kbd className="rounded border border-neutral-200 bg-neutral-100 px-1 py-0.25 font-mono text-[10px] leading-none text-neutral-500 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-400">
+                  <kbd className="rounded bg-black/[0.05] px-1 py-0.25 font-mono text-[10px] leading-none text-neutral-500 dark:bg-white/[0.08] dark:text-[#8E9099]">
                     R
                   </kbd>
                 </button>
@@ -946,10 +1015,10 @@ function ThreadView({
                   type="button"
                   onClick={() => void openReplyComposer(latestMessage.id, 'reply-all')}
                   title="Reply all (A)"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-3 text-[12.5px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-neutral-950 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-[7px] bg-white px-3 text-[12.5px] font-medium text-neutral-700 shadow-[0_1px_1.5px_rgba(0,0,0,0.04)] ring-1 ring-black/[0.08] transition-all hover:bg-neutral-50 hover:text-neutral-950 dark:bg-white/[0.06] dark:text-[#D5D7DE] dark:shadow-none dark:ring-white/[0.08] dark:hover:bg-white/[0.1] dark:hover:text-white"
                 >
                   <span>Reply all</span>
-                  <kbd className="rounded border border-neutral-200 bg-neutral-100 px-1 py-0.25 font-mono text-[10px] leading-none text-neutral-500 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-400">
+                  <kbd className="rounded bg-black/[0.05] px-1 py-0.25 font-mono text-[10px] leading-none text-neutral-500 dark:bg-white/[0.08] dark:text-[#8E9099]">
                     A
                   </kbd>
                 </button>
@@ -958,11 +1027,11 @@ function ThreadView({
                   type="button"
                   onClick={() => void openReplyComposer(latestMessage.id, 'forward')}
                   title="Forward (F)"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-3 text-[12.5px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-neutral-950 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-[7px] bg-white px-3 text-[12.5px] font-medium text-neutral-700 shadow-[0_1px_1.5px_rgba(0,0,0,0.04)] ring-1 ring-black/[0.08] transition-all hover:bg-neutral-50 hover:text-neutral-950 dark:bg-white/[0.06] dark:text-[#D5D7DE] dark:shadow-none dark:ring-white/[0.08] dark:hover:bg-white/[0.1] dark:hover:text-white"
                 >
                   <svg
                     aria-hidden="true"
-                    className="h-3.5 w-3.5"
+                    className="h-3.5 w-3.5 text-neutral-500 dark:text-[#8E9099]"
                     viewBox="0 0 16 16"
                     fill="none"
                     stroke="currentColor"
@@ -974,14 +1043,18 @@ function ThreadView({
                     <path d="M13 8H6.75a4 4 0 0 0-4 4v.5" />
                   </svg>
                   <span>Forward</span>
-                  <kbd className="rounded border border-neutral-200 bg-neutral-100 px-1 py-0.25 font-mono text-[10px] leading-none text-neutral-500 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-400">
+                  <kbd className="rounded bg-black/[0.05] px-1 py-0.25 font-mono text-[10px] leading-none text-neutral-500 dark:bg-white/[0.08] dark:text-[#8E9099]">
                     F
                   </kbd>
                 </button>
               </div>
             )}
 
-            {showInlineComposer && <Composer variant="inline" />}
+            {showInlineComposer && (
+              <div className="max-w-[736px] shrink-0 px-7 pt-2 pb-6">
+                <Composer variant="inline" />
+              </div>
+            )}
           </>
         )}
       </div>
@@ -1034,16 +1107,56 @@ export function ReaderPane() {
 
   if (selectedThreadId === null) {
     return (
-      <section className="relative flex min-w-0 flex-1 flex-col items-center justify-center bg-white px-8 text-center dark:bg-neutral-950">
-        <p className="text-[14px] text-neutral-400 dark:text-neutral-500">
-          Select a conversation to read
-        </p>
+      <section className="relative flex min-w-0 flex-1 flex-col items-center justify-center bg-white px-8 text-center dark:bg-[#141518]">
+        <div className="flex flex-col items-center gap-2">
+          <div className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-black/[0.035] text-neutral-400 dark:bg-white/[0.045] dark:text-[#63666F]">
+            <svg
+              aria-hidden="true"
+              className="h-5 w-5"
+              viewBox="0 0 20 20"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.35"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <rect x="2.5" y="4.25" width="15" height="11.5" rx="2.25" />
+              <path d="m3.5 5.75 6.5 4.75 6.5-4.75" />
+            </svg>
+          </div>
+          <p className="text-[13.5px] font-medium tracking-[-0.01em] text-neutral-500 dark:text-[#8E9099]">
+            Select a conversation to read
+          </p>
+          <div className="mt-1 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11.5px] text-neutral-400 dark:text-[#5F626C]">
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded bg-black/[0.045] px-1.5 py-0.5 font-mono text-[10px] dark:bg-white/[0.06]">
+                J
+              </kbd>
+              <kbd className="rounded bg-black/[0.045] px-1.5 py-0.5 font-mono text-[10px] dark:bg-white/[0.06]">
+                K
+              </kbd>
+              <span>Navigate</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded bg-black/[0.045] px-1.5 py-0.5 font-mono text-[10px] dark:bg-white/[0.06]">
+                C
+              </kbd>
+              <span>Compose</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded bg-black/[0.045] px-1.5 py-0.5 font-mono text-[10px] dark:bg-white/[0.06]">
+                ⌘K
+              </kbd>
+              <span>Commands</span>
+            </span>
+          </div>
+        </div>
       </section>
     );
   }
 
   return (
-    <section className="relative flex min-w-0 flex-1 flex-col bg-white dark:bg-neutral-950">
+    <section className="relative flex min-w-0 flex-1 flex-col bg-white dark:bg-[#141518]">
       <ThreadView
         key={selectedThreadId}
         threadId={selectedThreadId}

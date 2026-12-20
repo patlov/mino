@@ -96,6 +96,9 @@ function createMainWindow(): BrowserWindow {
     minWidth: 780,
     minHeight: 540,
     title: 'Stack Mail',
+    ...(process.platform === 'darwin'
+      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 14 } }
+      : {}),
     show: false,
     webPreferences: {
       preload: join(__dirname, '../preload/index.cjs'),

@@ -687,17 +687,27 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
           ? 'Draft save failed'
           : '';
 
+  useEffect(() => {
+    if (variant === 'inline') {
+      rootRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [variant]);
+
   const formContent = (
     <div
       ref={rootRef}
       className={
         isModal
-          ? 'relative z-10 flex max-h-[85vh] w-full max-w-[660px] flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-2xl dark:border-neutral-800 dark:bg-neutral-900'
-          : 'mx-6 my-5 flex flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-sm dark:border-neutral-800 dark:bg-neutral-900/90'
+          ? 'animate-modal-in relative z-10 flex max-h-[85vh] w-full max-w-[660px] flex-col overflow-hidden rounded-xl bg-white shadow-[0_20px_60px_rgba(0,0,0,0.22)] ring-1 ring-black/[0.08] dark:bg-[#18191D] dark:shadow-[0_24px_70px_rgba(0,0,0,0.6)] dark:ring-white/[0.1]'
+          : 'animate-modal-in flex flex-col overflow-hidden rounded-[10px] bg-white shadow-[0_2px_12px_rgba(0,0,0,0.06)] ring-1 ring-black/[0.08] dark:bg-[#18191D] dark:shadow-none dark:ring-white/[0.1]'
       }
     >
       {/* Header */}
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-neutral-200 bg-neutral-50/80 px-4 py-2.5 dark:border-neutral-800 dark:bg-neutral-900">
+      <div
+        className={`flex shrink-0 items-center justify-between gap-3 border-b border-black/[0.06] px-4 dark:border-white/[0.07] ${
+          isModal ? 'bg-chrome/90 py-2.5 dark:bg-[#141518]' : 'py-2'
+        }`}
+      >
         <div className="flex min-w-0 items-center gap-2.5">
           <span className="text-[13px] font-semibold text-neutral-900 dark:text-neutral-100">
             {isModal
@@ -793,7 +803,7 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
         <div className="flex items-center gap-2 px-4 py-2">
           <label
             htmlFor={`${idPrefix}-to`}
-            className="w-12 shrink-0 text-[12px] font-medium text-neutral-400 dark:text-neutral-500"
+            className="w-7 shrink-0 text-[12px] font-medium text-neutral-500 dark:text-[#8E9099]"
           >
             To
           </label>
@@ -1070,16 +1080,20 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
       )}
 
       {/* Footer Actions */}
-      <div className="flex shrink-0 items-center justify-between gap-3 border-t border-neutral-200 bg-neutral-50/80 px-4 py-2.5 dark:border-neutral-800 dark:bg-neutral-900">
+      <div
+        className={`flex shrink-0 items-center justify-between gap-3 border-t border-black/[0.06] px-4 py-2.5 dark:border-white/[0.07] ${
+          isModal ? 'bg-chrome/90 dark:bg-[#141518]' : ''
+        }`}
+      >
         <div className="flex items-center gap-2">
           <button
             type="button"
             disabled={isBusy}
             onClick={() => void handleSend()}
-            className="inline-flex h-8 items-center gap-2 rounded-md bg-blue-600 px-3.5 text-[12.5px] font-medium text-white transition-colors hover:bg-blue-500 disabled:cursor-default disabled:opacity-60 dark:bg-blue-500 dark:hover:bg-blue-400"
+            className="inline-flex h-8 items-center gap-2 rounded-[7px] bg-[#5E6AD2] px-3.5 text-[12.5px] font-medium text-white shadow-xs transition-colors hover:bg-[#525EC4] disabled:cursor-default disabled:opacity-60 dark:bg-[#717CE6] dark:hover:bg-[#808BEB]"
           >
             <span>{isSending ? 'Sending…' : 'Send'}</span>
-            <kbd className="rounded bg-blue-700/70 px-1.5 py-0.5 font-mono text-[10px] text-blue-100 dark:bg-blue-600/80">
+            <kbd className="rounded bg-black/20 px-1.5 py-0.5 font-mono text-[10px] text-white/90">
               ⌘↵
             </kbd>
           </button>
@@ -1088,7 +1102,7 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
             type="button"
             disabled={isBusy}
             onClick={() => void handlePickAttachments()}
-            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-2.5 text-[12px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 disabled:opacity-60 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
+            className="inline-flex h-8 items-center gap-1.5 rounded-[7px] bg-white px-2.5 text-[12px] font-medium text-neutral-700 shadow-2xs ring-1 ring-black/[0.08] transition-colors hover:bg-neutral-50 disabled:opacity-60 dark:bg-white/[0.06] dark:text-[#D5D7DE] dark:shadow-none dark:ring-white/[0.08] dark:hover:bg-white/[0.1]"
           >
             <svg
               aria-hidden="true"

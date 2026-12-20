@@ -118,16 +118,16 @@ export function SettingsModal() {
         }
       }}
     >
-      <div className="flex max-h-[86vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-2xl dark:border-neutral-800 dark:bg-neutral-950">
-        <div className="flex items-center justify-between border-b border-neutral-200 px-5 py-3.5 dark:border-neutral-800">
-          <h2 className="text-[15px] font-semibold text-neutral-900 dark:text-neutral-100">
+      <div className="animate-modal-in flex max-h-[86vh] w-full max-w-xl flex-col overflow-hidden rounded-xl bg-white shadow-[0_20px_60px_rgba(0,0,0,0.2)] ring-1 ring-black/[0.08] dark:bg-[#18191D] dark:shadow-[0_24px_70px_rgba(0,0,0,0.65)] dark:ring-white/[0.1]">
+        <div className="flex items-center justify-between border-b border-black/[0.06] px-5 py-3.5 dark:border-white/[0.07]">
+          <h2 className="text-[14.5px] font-semibold tracking-[-0.015em] text-neutral-900 dark:text-[#EDEDEF]">
             Settings
           </h2>
           <button
             type="button"
             onClick={() => setShowSettingsModal(false)}
             aria-label="Close settings"
-            className="rounded-md px-2 py-1 text-[13px] text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+            className="rounded-[6px] px-2 py-1 text-[13px] text-neutral-400 transition-colors hover:bg-black/[0.05] hover:text-neutral-900 dark:text-[#8E9099] dark:hover:bg-white/[0.08] dark:hover:text-white"
           >
             ✕
           </button>
@@ -370,7 +370,7 @@ export function SettingsModal() {
           </section>
         </div>
 
-        <div className="flex items-center justify-between border-t border-neutral-200 px-5 py-3 dark:border-neutral-800">
+        <div className="flex items-center justify-between border-t border-black/[0.06] bg-[#F7F7F8]/80 px-5 py-3 dark:border-white/[0.07] dark:bg-[#141518]">
           <span className="text-[12px] text-emerald-600 dark:text-emerald-400">
             {savedNotice ?? ''}
           </span>
@@ -378,7 +378,7 @@ export function SettingsModal() {
             <button
               type="button"
               onClick={() => setShowSettingsModal(false)}
-              className="h-8 rounded-md border border-neutral-200 bg-white px-3 text-[12.5px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300 dark:hover:bg-neutral-800"
+              className="h-8 rounded-[7px] bg-white px-3 text-[12.5px] font-medium text-neutral-700 shadow-2xs ring-1 ring-black/[0.08] transition-colors hover:bg-neutral-50 dark:bg-white/[0.06] dark:text-[#D5D7DE] dark:shadow-none dark:ring-white/[0.08] dark:hover:bg-white/[0.1]"
             >
               Close
             </button>
@@ -386,7 +386,7 @@ export function SettingsModal() {
               type="button"
               disabled={saving}
               onClick={() => void handleSave()}
-              className="h-8 rounded-md bg-neutral-900 px-3.5 text-[12.5px] font-medium text-white transition-colors hover:bg-neutral-800 disabled:opacity-50 dark:bg-neutral-100 dark:text-neutral-900 dark:hover:bg-neutral-200"
+              className="h-8 rounded-[7px] bg-[#5E6AD2] px-3.5 text-[12.5px] font-medium text-white shadow-xs transition-colors hover:bg-[#525EC4] disabled:opacity-50 dark:bg-[#717CE6] dark:hover:bg-[#808BEB]"
             >
               {saving ? 'Saving…' : 'Save settings'}
             </button>

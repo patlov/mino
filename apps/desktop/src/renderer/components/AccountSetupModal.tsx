@@ -240,11 +240,11 @@ export function AccountSetupModal() {
         }
       }}
     >
-      <div className="w-full max-w-md rounded-xl border border-neutral-200 bg-white shadow-xl dark:border-neutral-800 dark:bg-neutral-900">
-        <div className="flex items-center justify-between border-b border-neutral-200 px-5 py-3.5 dark:border-neutral-800">
+      <div className="animate-modal-in w-full max-w-md rounded-xl bg-white shadow-[0_20px_60px_rgba(0,0,0,0.2)] ring-1 ring-black/[0.08] dark:bg-[#18191D] dark:shadow-[0_24px_70px_rgba(0,0,0,0.65)] dark:ring-white/[0.1]">
+        <div className="flex items-center justify-between border-b border-black/[0.06] px-5 py-3.5 dark:border-white/[0.07]">
           <h2
             id="account-modal-title"
-            className="text-[14.5px] font-semibold text-neutral-950 dark:text-neutral-50"
+            className="text-[14.5px] font-semibold tracking-[-0.015em] text-neutral-950 dark:text-[#EDEDEF]"
           >
             Connect Account
           </h2>
@@ -252,7 +252,7 @@ export function AccountSetupModal() {
             type="button"
             onClick={handleClose}
             aria-label="Close"
-            className="rounded-md px-1.5 py-0.5 text-neutral-400 transition-colors hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+            className="rounded-[6px] px-1.5 py-0.5 text-neutral-400 transition-colors hover:bg-black/[0.05] hover:text-neutral-700 dark:text-[#8E9099] dark:hover:bg-white/[0.08] dark:hover:text-white"
           >
             ✕
           </button>
