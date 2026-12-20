@@ -73,6 +73,7 @@ export function App() {
   const bootstrap = useMailStore((s) => s.bootstrap);
   const refreshInbox = useMailStore((s) => s.refreshInbox);
   const updateSyncStatus = useMailStore((s) => s.updateSyncStatus);
+  const setClassifierProgress = useMailStore((s) => s.setClassifierProgress);
   const setHoveredLinkUrl = useMailStore((s) => s.setHoveredLinkUrl);
   const bootError = useMailStore((s) => s.bootError);
   const composer = useMailStore((s) => s.composer);
@@ -124,6 +125,9 @@ export function App() {
     const unsubSyncStatus = window.mail.onSyncStatusChanged((status) => {
       updateSyncStatus(status);
     });
+    const unsubClassifierProgress = window.mail.onClassifierProgress((progress) => {
+      setClassifierProgress(progress);
+    });
     const unsubLinkHover = window.mail.onLinkHoverChanged((url) => {
       setHoveredLinkUrl(url);
     });
@@ -150,10 +154,11 @@ export function App() {
       window.clearTimeout(updateTimer);
       unsubThreads();
       unsubSyncStatus();
+      unsubClassifierProgress();
       unsubLinkHover();
       unsubFocusThread();
     };
-  }, [bootstrap, refreshInbox, updateSyncStatus, setHoveredLinkUrl]);
+  }, [bootstrap, refreshInbox, updateSyncStatus, setClassifierProgress, setHoveredLinkUrl]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {

@@ -3,6 +3,7 @@ import type {
   AccountSummary,
   AllowedImageSender,
   AppSettings,
+  ClassifierProgress,
   ComposeAttachmentInput,
   ComposeMode,
   DraftRecord,
@@ -85,6 +86,7 @@ export interface MailStoreState {
   hoveredLinkUrl: string;
   updateInfo: UpdateCheckResult | null;
   checkingUpdates: boolean;
+  classifierProgress: ClassifierProgress | null;
   health: HealthResponse | null;
   bootError: string | null;
 
@@ -122,7 +124,9 @@ export interface MailStoreState {
   undoLastAction: () => Promise<void>;
   moveSenderToBucket: (input: MoveSenderInput) => Promise<void>;
   rerunClassifier: () => Promise<RerunClassifierResult>;
+  cancelClassifier: () => Promise<void>;
   testAiClassifier: () => Promise<TestAiClassifierResult>;
+  setClassifierProgress: (progress: ClassifierProgress | null) => void;
   triggerSync: (accountId?: string) => Promise<void>;
   setShowAccountModal: (open: boolean) => void;
   setShowSettingsModal: (open: boolean) => void;
@@ -147,6 +151,61 @@ function toStatusMap(statuses: SyncStatus[]): Record<string, SyncStatus> {
 }
 
 let localSearchNonce = 0;
+function isThreadUnreadInState(state: MailStoreState, threadId: number): boolean {
+  const cached = state.threadDetails[threadId];
+  if (cached?.messages.some((m) => !m.isRead)) {
+    return true;
+  }
+  const inPersonal = state.personalThreads.find((t) => t.id === threadId);
+  if (inPersonal) return inPersonal.unreadCount > 0;
+  for (const stack of state.stackGroups) {
+    const inStack = stack.threads.find((t) => t.id === threadId);
+    if (inStack) return inStack.unreadCount > 0;
+  }
+  const inStarred = state.starredThreads.find((t) => t.id === threadId);
+  if (inStarred) return inStarred.unreadCount > 0;
+  const inSearch = state.searchResults.find((t) => t.id === threadId);
+  if (inSearch) return inSearch.unreadCount > 0;
+  return false;
+}
+
+function applyReadStateToState(
+  state: MailStoreState,
+  threadIdSet: ReadonlySet<number>,
+  read: boolean,
+): Partial<MailStoreState> {
+  const updateList = (items: ThreadListItem[]) =>
+    items.map((t) =>
+      threadIdSet.has(t.id) ? { ...t, unreadCount: read ? 0 : Math.max(1, t.unreadCount) } : t,
+    );
+
+  const nextThreadDetails: Record<number, ThreadDetail> = { ...state.threadDetails };
+  for (const id of threadIdSet) {
+    const detail = nextThreadDetails[id];
+    if (detail) {
+      nextThreadDetails[id] = {
+        ...detail,
+        messages: detail.messages.map((m) => ({ ...m, isRead: read })),
+      };
+    }
+  }
+
+  return {
+    personalThreads: updateList(state.personalThreads),
+    stackGroups: state.stackGroups.map((s) => {
+      const nextThreads = updateList(s.threads);
+      return {
+        ...s,
+        threads: nextThreads,
+        unreadCount: nextThreads.reduce((acc, t) => acc + t.unreadCount, 0),
+      };
+    }),
+    starredThreads: updateList(state.starredThreads),
+    searchResults: updateList(state.searchResults),
+    threadDetails: nextThreadDetails,
+  };
+}
+
 let remoteSearchNonce = 0;
 
 export const useMailStore = create<MailStoreState>((set, get) => ({
@@ -185,6 +244,7 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
   hoveredLinkUrl: '',
   updateInfo: null,
   checkingUpdates: false,
+  classifierProgress: null,
   health: null,
   bootError: null,
 
@@ -440,6 +500,8 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
   },
 
   selectThread: async (threadId) => {
+    const wasUnread = threadId !== null && isThreadUnreadInState(get(), threadId);
+
     set((state) => ({
       selectedThreadId: threadId,
       hoveredLinkUrl: '',
@@ -449,11 +511,25 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
         state.composer.inlineThreadId !== threadId
           ? null
           : state.composer,
+      ...(wasUnread && threadId !== null
+        ? applyReadStateToState(state, new Set([threadId]), true)
+        : {}),
     }));
 
     if (threadId === null) {
       set({ loadingThreadId: null });
       return;
+    }
+
+    const markSelectedReadSilently = (id: number) => {
+      void window.mail
+        .markThreadsRead([id], true)
+        .then(() => get().refreshInbox())
+        .catch(() => {});
+    };
+
+    if (wasUnread) {
+      markSelectedReadSilently(threadId);
     }
 
     const cached = get().threadDetails[threadId];
@@ -465,12 +541,28 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
     set({ loadingThreadId: threadId });
     try {
       const detail = await window.mail.getThreadDetail(threadId);
+      const detailUnread =
+        Boolean(detail) && !wasUnread && Boolean(detail?.messages.some((m) => !m.isRead));
+
+      const normalizedDetail =
+        detail && (wasUnread || detailUnread)
+          ? {
+              ...detail,
+              messages: detail.messages.map((m) => ({ ...m, isRead: true })),
+            }
+          : detail;
+
       set((state) => ({
-        threadDetails: detail
-          ? { ...state.threadDetails, [threadId]: detail }
+        ...(detailUnread ? applyReadStateToState(state, new Set([threadId]), true) : {}),
+        threadDetails: normalizedDetail
+          ? { ...state.threadDetails, [threadId]: normalizedDetail }
           : state.threadDetails,
         loadingThreadId: state.loadingThreadId === threadId ? null : state.loadingThreadId,
       }));
+
+      if (detailUnread) {
+        markSelectedReadSilently(threadId);
+      }
     } catch {
       set((state) => ({
         loadingThreadId: state.loadingThreadId === threadId ? null : state.loadingThreadId,
@@ -684,6 +776,7 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
     if (threadIds.length === 0) {
       return;
     }
+    set((state) => applyReadStateToState(state, new Set(threadIds), read));
     const res = await window.mail.markThreadsRead(threadIds, read);
     get().showToast(res.label, res.actionId, res.undoable);
     await get().refreshInbox();
@@ -770,8 +863,16 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
     return res;
   },
 
+  cancelClassifier: async () => {
+    await window.mail.cancelClassifier();
+  },
+
   testAiClassifier: async () => {
     return window.mail.testAiClassifier();
+  },
+
+  setClassifierProgress: (progress) => {
+    set({ classifierProgress: progress });
   },
 
   triggerSync: async (accountId) => {

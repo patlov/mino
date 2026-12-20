@@ -395,6 +395,7 @@ app.whenReady().then(() => {
       return result.canceled ? null : (result.filePath ?? null);
     },
     onThreadsChanged: (accountId) => broadcast(IPC_CHANNELS.threadsChanged, accountId),
+    onClassifierProgress: (progress) => broadcast(IPC_CHANNELS.classifierProgress, progress),
   });
 
   installCspHeader();

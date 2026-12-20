@@ -1,5 +1,10 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import { IPC_CHANNELS, type MailApi, type SyncStatus } from '../shared/ipc.js';
+import {
+  type ClassifierProgress,
+  IPC_CHANNELS,
+  type MailApi,
+  type SyncStatus,
+} from '../shared/ipc.js';
 
 function subscribe<T>(channel: string, listener: (payload: T) => void): () => void {
   const handler = (_event: Electron.IpcRendererEvent, payload: T) => {
@@ -30,6 +35,7 @@ const mailApi: MailApi = {
   getThreadDetail: (threadId) => ipcRenderer.invoke(IPC_CHANNELS.getThreadDetail, threadId),
   moveSenderToBucket: (input) => ipcRenderer.invoke(IPC_CHANNELS.moveSenderToBucket, input),
   rerunClassifier: () => ipcRenderer.invoke(IPC_CHANNELS.rerunClassifier),
+  cancelClassifier: () => ipcRenderer.invoke(IPC_CHANNELS.cancelClassifier),
   testAiClassifier: () => ipcRenderer.invoke(IPC_CHANNELS.testAiClassifier),
   archiveThreads: (threadIds) => ipcRenderer.invoke(IPC_CHANNELS.archiveThreads, threadIds),
   starThreads: (threadIds, starred) =>
@@ -69,6 +75,8 @@ const mailApi: MailApi = {
   onThreadsChanged: (listener) => subscribe<string>(IPC_CHANNELS.threadsChanged, listener),
   onSyncStatusChanged: (listener) =>
     subscribe<SyncStatus>(IPC_CHANNELS.syncStatusChanged, listener),
+  onClassifierProgress: (listener) =>
+    subscribe<ClassifierProgress>(IPC_CHANNELS.classifierProgress, listener),
   onLinkHoverChanged: (listener) => subscribe<string>(IPC_CHANNELS.linkHoverChanged, listener),
   onFocusThreadRequested: (listener) =>
     subscribe<number>(IPC_CHANNELS.focusThreadRequested, listener),

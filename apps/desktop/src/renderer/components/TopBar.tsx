@@ -103,6 +103,7 @@ export function TopBar() {
   const openDraftComposer = useMailStore((s) => s.openDraftComposer);
   const updateInfo = useMailStore((s) => s.updateInfo);
   const openUpdateDownload = useMailStore((s) => s.openUpdateDownload);
+  const classifierProgress = useMailStore((s) => s.classifierProgress);
 
   const [showDraftsMenu, setShowDraftsMenu] = useState(false);
   const [showAccountsMenu, setShowAccountsMenu] = useState(false);
@@ -335,8 +336,23 @@ export function TopBar() {
         })}
       </nav>
 
-      {/* Right slot: Update pill + Compose + ⌘K + Account + Sync + Feedback + Settings */}
+      {/* Right slot: Progress / Update pill + Compose + ⌘K + Account + Sync + Feedback + Settings */}
       <div className="app-no-drag flex items-center gap-1.5 justify-self-end">
+        {classifierProgress?.running && (
+          <button
+            type="button"
+            onClick={() => setShowSettingsModal(true)}
+            title="AI classification running — click to view progress or stop"
+            className="inline-flex h-6 items-center gap-1.5 rounded-full bg-accent/12 px-2.5 text-[11px] font-medium text-accent ring-1 ring-accent/25 transition-colors hover:bg-accent/18 dark:bg-accent/20 dark:text-[#A9B1FA] dark:ring-accent/35"
+          >
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent dark:bg-[#8B95F6]" />
+            <span className="tabular-nums">
+              {classifierProgress.total > 0
+                ? `Classifying ${classifierProgress.processed}/${classifierProgress.total}`
+                : 'Classifying…'}
+            </span>
+          </button>
+        )}
         {updateInfo?.updateAvailable && updateInfo.latestVersion && (
           <button
             type="button"

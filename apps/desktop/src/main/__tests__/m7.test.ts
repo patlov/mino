@@ -453,6 +453,124 @@ describe('Optional LLM Classifier Fallback', () => {
       db.close();
     }
   });
+
+  it('streams onProgress updates and stops cleanly when aborted mid-run while keeping completed updates', async () => {
+    const { db } = createTempDb();
+    const secrets = createMemorySecretStore();
+    try {
+      const accountId = 'acc-abort-1';
+      insertAccount(db, {
+        id: accountId,
+        kind: 'imap',
+        email: 'me@example.com',
+        displayName: 'Me',
+      });
+      const folderMap = upsertFolders(db, accountId, [
+        { remoteId: 'INBOX', name: 'Inbox', role: 'inbox' },
+      ]);
+      const now = Date.now();
+      upsertMessagesBatch(
+        db,
+        accountId,
+        [
+          makeRaw({
+            remoteId: 'INBOX:101',
+            rfcMessageId: '<abort1@shop-one.example>',
+            from: { name: 'Atelier Nord', address: 'hello@shop-one.example' },
+            subject: 'Fruehjahrskollektion',
+            snippet: 'Unsere neuen Keramik-Stuecke sind im Studio.',
+            date: now - 1000,
+          }),
+          makeRaw({
+            remoteId: 'INBOX:102',
+            rfcMessageId: '<abort2@shop-two.example>',
+            from: { name: 'Studio Zwei', address: 'hello@shop-two.example' },
+            subject: 'Willkommen bei Studio Zwei',
+            snippet: 'Schoen dass du dabei bist.',
+            date: now - 2000,
+          }),
+          makeRaw({
+            remoteId: 'INBOX:103',
+            rfcMessageId: '<abort3@shop-three.example>',
+            from: { name: 'Werk Drei', address: 'hello@shop-three.example' },
+            subject: 'Neuheiten im April',
+            snippet: 'Unsere neuen Stuecke sind da.',
+            date: now - 3000,
+          }),
+        ],
+        folderMap,
+      );
+
+      rebuildImapThreads(db, accountId);
+      classifyAccountThreads(db, accountId);
+
+      updateAppSettings(db, secrets, {
+        llmEnabled: true,
+        llmProvider: 'ollama-decision',
+        llmEndpoint: 'http://127.0.0.1:11434/v1/systemone',
+        llmModel: 'nimble',
+        llmClassifyUnknownPersonal: true,
+      });
+
+      const controller = new AbortController();
+      const progressEvents: Array<{
+        processed: number;
+        total: number;
+        updatedThreads: number;
+        currentSender?: string;
+      }> = [];
+
+      let callCount = 0;
+      const mockFetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+        if (init?.signal?.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+        callCount += 1;
+        if (callCount === 2) {
+          controller.abort();
+          throw new DOMException('Aborted', 'AbortError');
+        }
+        return new Response(
+          JSON.stringify({
+            answers: {
+              bucket: {
+                choice: 'receipts',
+                probabilities: { receipts: 0.92, personal: 0.08 },
+                confidence: 0.92,
+              },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as unknown as typeof fetch;
+
+      const res = await runLlmFallbackForAccount(db, secrets, accountId, {
+        fetchImpl: mockFetch,
+        signal: controller.signal,
+        onProgress: (p) => progressEvents.push(p),
+      });
+
+      expect(res.cancelled).toBe(true);
+      expect(res.networkCalls).toBe(1);
+      expect(res.updatedThreads).toBe(1);
+      expect(res.failedCalls ?? 0).toBe(0);
+      expect(progressEvents.length).toBeGreaterThanOrEqual(2);
+      expect(progressEvents[0]?.total).toBe(3);
+
+      // The first sender's update was preserved and cached despite aborting on sender #2
+      const updated = db
+        .prepare('SELECT bucket, bucket_source AS source FROM threads WHERE subject = ?')
+        .get('Fruehjahrskollektion') as { bucket: string; source: string };
+      expect(updated).toEqual({ bucket: 'receipts', source: 'llm' });
+
+      const untouched = db
+        .prepare('SELECT bucket, bucket_source AS source FROM threads WHERE subject = ?')
+        .get('Neuheiten im April') as { bucket: string; source: string };
+      expect(untouched).toEqual({ bucket: 'other', source: 'rule' });
+    } finally {
+      db.close();
+    }
+  });
 });
 
 describe('Paper-Cut Reporter', () => {

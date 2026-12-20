@@ -218,13 +218,17 @@ export async function callLlmClassifierDetailed(
   apiKey: string | null,
   payload: LlmClassificationPayload,
   fetchImpl: typeof fetch = fetch,
+  externalSignal?: AbortSignal,
 ): Promise<LlmCallOutcome> {
   const endpoint = settings.llmEndpoint.trim();
   if (!endpoint) return { decision: null, error: 'Missing endpoint URL' };
 
   const userContent = JSON.stringify(payload);
   const isLocal = settings.llmProvider === 'ollama' || settings.llmProvider === 'ollama-decision';
-  const timeoutSignal = AbortSignal.timeout(isLocal ? 45_000 : 15_000);
+  const baseTimeout = AbortSignal.timeout(isLocal ? 45_000 : 15_000);
+  const timeoutSignal = externalSignal
+    ? AbortSignal.any([baseTimeout, externalSignal])
+    : baseTimeout;
 
   // Jev-style decision models: local Ollama 0.35+ (`/v1/systemone`) or TypeSafe Jev API
   if (settings.llmProvider === 'ollama-decision' || settings.llmProvider === 'jev') {
@@ -432,16 +436,32 @@ export async function testLlmClassifierConnection(
  * - Applies result ONLY when `confidence >= 0.7`.
  * - Never sends attachments or more than 500 chars of message text.
  */
+export interface LlmFallbackProgress {
+  processed: number;
+  total: number;
+  updatedThreads: number;
+  networkCalls: number;
+  currentSender?: string;
+  failedCalls?: number;
+  lastError?: string;
+}
+
 export async function runLlmFallbackForAccount(
   db: MailDatabase,
   secrets: SecretStore | undefined,
   accountId: string,
-  opts: { fetchImpl?: typeof fetch; maxNetworkCalls?: number } = {},
+  opts: {
+    fetchImpl?: typeof fetch;
+    maxNetworkCalls?: number;
+    signal?: AbortSignal;
+    onProgress?: (progress: LlmFallbackProgress) => void;
+  } = {},
 ): Promise<{
   updatedThreads: number;
   networkCalls: number;
   failedCalls?: number;
   lastError?: string;
+  cancelled?: boolean;
 }> {
   const settings = getAppSettings(db, secrets);
   if (!settings.llmEnabled) {
@@ -496,6 +516,20 @@ export async function runLlmFallbackForAccount(
   let updatedThreads = 0;
   let failedCalls = 0;
   let lastError: string | undefined;
+  let cancelled = false;
+
+  const eligible: Array<{
+    thread: { id: number; subject: string };
+    latestIncoming: {
+      from_addr: string;
+      from_name: string;
+      subject: string;
+      snippet: string;
+      body_text: string | null;
+    };
+    senderAddr: string;
+    reasons: string[];
+  }> = [];
 
   for (const thread of candidateThreads) {
     const msgRows = msgStmt.all(thread.id) as Array<{
@@ -546,8 +580,6 @@ export async function runLlmFallbackForAccount(
       overrides,
     );
 
-    // Gate LLM calls strictly to ambiguous `other` tail OR unknown un-replied `personal` senders.
-    // Never classify threads the user participated in, replied to, or manually overrode.
     const isUnknownUnrepliedPersonal =
       settings.llmClassifyUnknownPersonal &&
       deterministic.bucket === 'personal' &&
@@ -562,6 +594,32 @@ export async function runLlmFallbackForAccount(
     const senderAddr = latestIncoming.from_addr.trim().toLowerCase();
     if (!senderAddr) continue;
 
+    eligible.push({
+      thread,
+      latestIncoming,
+      senderAddr,
+      reasons: deterministic.reasons,
+    });
+  }
+
+  const totalEligible = eligible.length;
+  let processed = 0;
+
+  opts.onProgress?.({
+    processed: 0,
+    total: totalEligible,
+    updatedThreads: 0,
+    networkCalls: 0,
+  });
+
+  for (const item of eligible) {
+    if (opts.signal?.aborted) {
+      cancelled = true;
+      break;
+    }
+
+    const { thread, latestIncoming, senderAddr, reasons: baseReasons } = item;
+
     let decision: LlmClassificationDecision | null = null;
     const cached = getCachedLlmDecision(db, senderAddr);
     if (cached) {
@@ -572,7 +630,14 @@ export async function runLlmFallbackForAccount(
         confidence: cached.confidence,
       };
     } else if (networkCalls < maxNetworkCalls) {
-      networkCalls += 1;
+      opts.onProgress?.({
+        processed,
+        total: totalEligible,
+        updatedThreads,
+        networkCalls,
+        currentSender: senderAddr,
+        ...(failedCalls > 0 ? { failedCalls, lastError } : {}),
+      });
       try {
         const payload = buildLlmPayload({
           senderAddress: senderAddr,
@@ -580,9 +645,20 @@ export async function runLlmFallbackForAccount(
           subject: latestIncoming.subject || thread.subject,
           bodyText: latestIncoming.body_text,
           snippet: latestIncoming.snippet,
-          signals: deterministic.reasons,
+          signals: baseReasons,
         });
-        const outcome = await callLlmClassifierDetailed(settings, apiKey, payload, fetchImpl);
+        const outcome = await callLlmClassifierDetailed(
+          settings,
+          apiKey,
+          payload,
+          fetchImpl,
+          opts.signal,
+        );
+        if (opts.signal?.aborted) {
+          cancelled = true;
+          break;
+        }
+        networkCalls += 1;
         decision = outcome.decision;
         if (decision) {
           setCachedLlmDecision(db, senderAddr, decision.bucket, decision.confidence);
@@ -591,6 +667,11 @@ export async function runLlmFallbackForAccount(
           lastError = outcome.error;
         }
       } catch (err) {
+        if (opts.signal?.aborted) {
+          cancelled = true;
+          break;
+        }
+        networkCalls += 1;
         // LLM failure must never break local mail or deterministic fallback.
         decision = null;
         failedCalls += 1;
@@ -598,20 +679,37 @@ export async function runLlmFallbackForAccount(
       }
     }
 
+    if (opts.signal?.aborted) {
+      cancelled = true;
+      break;
+    }
+
+    processed += 1;
+
     if (decision && decision.confidence >= LLM_CONFIDENCE_THRESHOLD) {
       const pct = Math.round(decision.confidence * 100);
       const reasons = [
-        ...deterministic.reasons,
+        ...baseReasons,
         `LLM fallback classified as ${decision.bucket} (${pct}% confidence, cached per sender)`,
       ];
       updateThread.run(decision.bucket, JSON.stringify(reasons), thread.id);
       updatedThreads += 1;
     }
+
+    opts.onProgress?.({
+      processed,
+      total: totalEligible,
+      updatedThreads,
+      networkCalls,
+      currentSender: senderAddr,
+      ...(failedCalls > 0 ? { failedCalls, lastError } : {}),
+    });
   }
 
   return {
     updatedThreads,
     networkCalls,
     ...(failedCalls > 0 ? { failedCalls, lastError } : {}),
+    ...(cancelled ? { cancelled: true } : {}),
   };
 }

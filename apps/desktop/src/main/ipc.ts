@@ -4,6 +4,7 @@ import type { IpcMain } from 'electron';
 import {
   type AccountSummary,
   type AutodiscoverResult,
+  type ClassifierProgress,
   type ComposeAttachmentInput,
   type ComposeDraftInput,
   type ConnectionTestResult,
@@ -65,6 +66,7 @@ export interface IpcDependencies {
   checkForUpdates?: () => Promise<UpdateCheckResult>;
   openUpdateUrl?: (url: string) => Promise<{ ok: boolean; error?: string }>;
   onThreadsChanged?: (accountId: string) => void;
+  onClassifierProgress?: (progress: ClassifierProgress) => void;
 }
 
 function toAccountSummary(account: AccountSummary): AccountSummary {
@@ -205,29 +207,113 @@ export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDepen
     return { updatedThreads };
   });
 
+  let activeClassifierAbort: AbortController | null = null;
+
+  ipc.handle(IPC_CHANNELS.cancelClassifier, () => {
+    if (activeClassifierAbort) {
+      activeClassifierAbort.abort();
+      return { cancelled: true };
+    }
+    return { cancelled: false };
+  });
+
   ipc.handle(IPC_CHANNELS.rerunClassifier, async () => {
-    let updatedThreads = classifyAllThreads(db);
+    if (activeClassifierAbort) {
+      activeClassifierAbort.abort();
+    }
+    const controller = new AbortController();
+    activeClassifierAbort = controller;
+
+    deps.onClassifierProgress?.({
+      running: true,
+      phase: 'rules',
+      processed: 0,
+      total: 0,
+      updatedThreads: 0,
+      networkCalls: 0,
+    });
+    const ruleUpdated = classifyAllThreads(db);
+    let updatedThreads = ruleUpdated;
     let networkCalls = 0;
     let failedCalls = 0;
     let lastError: string | undefined;
-    if (getAppSettings(db, deps.secrets).llmEnabled) {
-      for (const account of listAccounts(db)) {
-        const llmRes = await runLlmFallbackForAccount(db, deps.secrets, account.id, {
-          maxNetworkCalls: 100,
-        });
-        updatedThreads += llmRes.updatedThreads;
-        networkCalls += llmRes.networkCalls;
-        if (llmRes.failedCalls) {
-          failedCalls += llmRes.failedCalls;
-          lastError = llmRes.lastError ?? lastError;
+    let totalProcessed = 0;
+    let totalEligible = 0;
+    let cancelled = false;
+
+    try {
+      if (getAppSettings(db, deps.secrets).llmEnabled && !controller.signal.aborted) {
+        let lastBroadcastedUpdates = updatedThreads;
+        for (const account of listAccounts(db)) {
+          if (controller.signal.aborted) {
+            cancelled = true;
+            break;
+          }
+          const baseUpdated = updatedThreads;
+          const baseCalls = networkCalls;
+          const baseProcessed = totalProcessed;
+          const baseTotal = totalEligible;
+          let accountProcessed = 0;
+          let accountTotal = 0;
+          const llmRes = await runLlmFallbackForAccount(db, deps.secrets, account.id, {
+            maxNetworkCalls: 100,
+            signal: controller.signal,
+            onProgress: (p) => {
+              accountProcessed = p.processed;
+              accountTotal = p.total;
+              const liveUpdated = baseUpdated + p.updatedThreads;
+              deps.onClassifierProgress?.({
+                running: true,
+                phase: 'ai',
+                processed: baseProcessed + p.processed,
+                total: baseTotal + p.total,
+                updatedThreads: liveUpdated,
+                networkCalls: baseCalls + p.networkCalls,
+                currentSender: p.currentSender,
+                failedCalls: failedCalls + (p.failedCalls ?? 0),
+                lastError: p.lastError ?? lastError,
+              });
+              if (liveUpdated - lastBroadcastedUpdates >= 5) {
+                lastBroadcastedUpdates = liveUpdated;
+                deps.onThreadsChanged?.(account.id);
+              }
+            },
+          });
+          updatedThreads += llmRes.updatedThreads;
+          networkCalls += llmRes.networkCalls;
+          totalProcessed += accountProcessed;
+          totalEligible += accountTotal;
+          if (llmRes.cancelled) {
+            cancelled = true;
+          }
+          if (llmRes.failedCalls) {
+            failedCalls += llmRes.failedCalls;
+            lastError = llmRes.lastError ?? lastError;
+          }
         }
       }
+    } finally {
+      if (activeClassifierAbort === controller) {
+        activeClassifierAbort = null;
+      }
     }
+
     deps.onThreadsChanged?.('*');
+    deps.onClassifierProgress?.({
+      running: false,
+      phase: 'done',
+      processed: cancelled ? totalProcessed : totalEligible,
+      total: totalEligible,
+      updatedThreads,
+      networkCalls,
+      ...(failedCalls > 0 ? { failedCalls, lastError } : {}),
+      ...(cancelled ? { cancelled: true } : {}),
+    });
     return {
       updatedThreads,
       networkCalls,
       ...(failedCalls > 0 ? { failedCalls, lastError } : {}),
+      ...(cancelled ? { cancelled: true } : {}),
     };
   });
 

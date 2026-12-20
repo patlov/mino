@@ -15,6 +15,7 @@ export const IPC_CHANNELS = {
   getThreadDetail: 'mail:get-thread-detail',
   moveSenderToBucket: 'mail:move-sender-to-bucket',
   rerunClassifier: 'mail:rerun-classifier',
+  cancelClassifier: 'mail:cancel-classifier',
   testAiClassifier: 'mail:test-ai-classifier',
   archiveThreads: 'mail:archive-threads',
   starThreads: 'mail:star-threads',
@@ -47,6 +48,7 @@ export const IPC_CHANNELS = {
   // Main -> Renderer push events
   threadsChanged: 'mail:threads-changed',
   syncStatusChanged: 'mail:sync-status-changed',
+  classifierProgress: 'mail:classifier-progress',
   linkHoverChanged: 'mail:link-hover-changed',
   focusThreadRequested: 'mail:focus-thread-requested',
 } as const;
@@ -353,6 +355,20 @@ export interface RerunClassifierResult {
   networkCalls?: number;
   failedCalls?: number;
   lastError?: string;
+  cancelled?: boolean;
+}
+
+export interface ClassifierProgress {
+  running: boolean;
+  phase: 'rules' | 'ai' | 'done';
+  processed: number;
+  total: number;
+  updatedThreads: number;
+  networkCalls: number;
+  currentSender?: string;
+  failedCalls?: number;
+  lastError?: string;
+  cancelled?: boolean;
 }
 
 export interface MailApi {
@@ -372,6 +388,7 @@ export interface MailApi {
   getThreadDetail(threadId: number): Promise<ThreadDetail | null>;
   moveSenderToBucket(input: MoveSenderInput): Promise<{ updatedThreads: number }>;
   rerunClassifier(): Promise<RerunClassifierResult>;
+  cancelClassifier(): Promise<{ cancelled: boolean }>;
   testAiClassifier(): Promise<TestAiClassifierResult>;
   archiveThreads(threadIds: number[]): Promise<ActionResult>;
   starThreads(threadIds: number[], starred: boolean): Promise<ActionResult>;
@@ -409,6 +426,7 @@ export interface MailApi {
   saveAttachment(attachmentId: number): Promise<{ ok: boolean; path?: string; error?: string }>;
   onThreadsChanged(listener: (accountId: string) => void): () => void;
   onSyncStatusChanged(listener: (status: SyncStatus) => void): () => void;
+  onClassifierProgress(listener: (progress: ClassifierProgress) => void): () => void;
   onLinkHoverChanged(listener: (url: string) => void): () => void;
   onFocusThreadRequested(listener: (threadId: number) => void): () => void;
 }
