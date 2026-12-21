@@ -62,7 +62,7 @@ export function listStacks(db: MailDatabase): StackRow[] {
 
 interface AccountDbRow {
   id: string;
-  kind: 'gmail' | 'imap';
+  kind: 'gmail' | 'imap' | 'microsoft';
   email: string;
   display_name: string;
   imap_host: string | null;
@@ -112,7 +112,7 @@ export function insertAccount(
   db: MailDatabase,
   account: {
     id: string;
-    kind: 'gmail' | 'imap';
+    kind: 'gmail' | 'imap' | 'microsoft';
     email: string;
     displayName: string;
     imapHost?: string | null;

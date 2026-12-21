@@ -66,6 +66,7 @@ export interface ImapFolderSyncState {
 
 export interface SyncState {
   historyId?: string;
+  deltaLink?: string;
   folders?: Record<string, ImapFolderSyncState>;
 }
 

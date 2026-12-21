@@ -1,16 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { openDatabase, runMigrations } from '../index.js';
+import { MIGRATIONS } from '../migrations/index.js';
 import { getHealth, listStacks } from '../queries.js';
 
 describe('SQLite database and migrations', () => {
   it('applies initial schema idempotently and seeds default stacks', () => {
     const db = openDatabase(':memory:');
     try {
-      expect(runMigrations(db)).toBe(6);
+      expect(runMigrations(db)).toBe(7);
 
       const health = getHealth(db);
       expect(health.ok).toBe(true);
-      expect(health.schemaVersion).toBe(6);
+      expect(health.schemaVersion).toBe(7);
       expect(health.stackCount).toBe(6);
 
       const stacks = listStacks(db);
@@ -88,6 +89,37 @@ describe('SQLite database and migrations', () => {
       // Deleting the account cascades to messages and removes the FTS row.
       db.prepare("DELETE FROM accounts WHERE id = 'acc-1'").run();
       expect(search('forecast')).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('migrates from schema v6 to v7 without losing existing accounts or messages and allows microsoft accounts', () => {
+    const upToV6 = MIGRATIONS.filter((m) => m.version <= 6);
+    const db = openDatabase(':memory:', upToV6);
+    try {
+      db.prepare(
+        "INSERT INTO accounts (id, kind, email, created_at) VALUES ('acc-old', 'imap', 'old@example.com', 1000)",
+      ).run();
+      db.prepare(
+        "INSERT INTO messages (account_id, remote_id, from_addr, from_name, to_text, subject, date) VALUES ('acc-old', 'INBOX:1', 'a@b.com', 'A', 'old@example.com', 'Keep me', 2000)",
+      ).run();
+
+      expect(runMigrations(db, MIGRATIONS)).toBe(7);
+
+      const preserved = db
+        .prepare("SELECT subject FROM messages WHERE account_id = 'acc-old'")
+        .get() as { subject: string } | undefined;
+      expect(preserved?.subject).toBe('Keep me');
+
+      db.prepare(
+        "INSERT INTO accounts (id, kind, email, created_at) VALUES ('acc-ms', 'microsoft', 'pat@outlook.com', 3000)",
+      ).run();
+      const msRow = db.prepare("SELECT kind, email FROM accounts WHERE id = 'acc-ms'").get() as {
+        kind: string;
+        email: string;
+      };
+      expect(msRow).toEqual({ kind: 'microsoft', email: 'pat@outlook.com' });
     } finally {
       db.close();
     }

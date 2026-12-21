@@ -70,6 +70,11 @@ export interface IpcDependencies {
     displayName: string;
     secretPayload: string;
   }>;
+  connectMicrosoft?: (clientIdOverride?: string) => Promise<{
+    email: string;
+    displayName: string;
+    secretPayload: string;
+  }>;
   openPath?: (filePath: string) => Promise<string>;
   showSaveDialog?: (defaultFilename: string) => Promise<string | null>;
   capturePaperCutContext?: () => Promise<PaperCutContext>;
@@ -171,10 +176,30 @@ export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDepen
     return toAccountSummary(created);
   });
 
+  ipc.handle(IPC_CHANNELS.connectMicrosoftAccount, async (_event, clientIdOverride?: string) => {
+    if (!deps.secrets || !deps.connectMicrosoft) {
+      throw new Error('Microsoft OAuth is not configured');
+    }
+    const result = await deps.connectMicrosoft(clientIdOverride);
+    const id = randomUUID();
+    deps.secrets.set(`account:${id}:microsoft-oauth`, result.secretPayload);
+    const created = insertAccount(db, {
+      id,
+      kind: 'microsoft',
+      email: result.email.trim(),
+      displayName: result.displayName.trim() || result.email.trim(),
+    });
+    if (deps.syncManager) {
+      void deps.syncManager.startAccount(id);
+    }
+    return toAccountSummary(created);
+  });
+
   ipc.handle(IPC_CHANNELS.removeAccount, async (_event, accountId: string) => {
     await deps.syncManager?.stopAccount(accountId);
     deps.secrets?.delete(`account:${accountId}:password`);
     deps.secrets?.delete(`account:${accountId}:gmail-oauth`);
+    deps.secrets?.delete(`account:${accountId}:microsoft-oauth`);
     deleteAccount(db, accountId);
   });
 

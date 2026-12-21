@@ -27,6 +27,8 @@ const mailApi: MailApi = {
   addImapAccount: (input) => ipcRenderer.invoke(IPC_CHANNELS.addImapAccount, input),
   connectGmailAccount: (clientIdOverride) =>
     ipcRenderer.invoke(IPC_CHANNELS.connectGmailAccount, clientIdOverride),
+  connectMicrosoftAccount: (clientIdOverride) =>
+    ipcRenderer.invoke(IPC_CHANNELS.connectMicrosoftAccount, clientIdOverride),
   removeAccount: (accountId) => ipcRenderer.invoke(IPC_CHANNELS.removeAccount, accountId),
   triggerSync: (accountId) => ipcRenderer.invoke(IPC_CHANNELS.triggerSync, accountId),
   getSyncStatus: () => ipcRenderer.invoke(IPC_CHANNELS.getSyncStatus),

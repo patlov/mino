@@ -15,6 +15,11 @@ import { GmailProvider } from './providers/gmail/index.js';
 import { type OAuthTokens, runGmailOAuthLoopback } from './providers/gmail/oauth.js';
 import { autodiscoverImap } from './providers/imap/autodiscover.js';
 import { ImapProvider, testImapConnection } from './providers/imap/index.js';
+import { MicrosoftProvider } from './providers/microsoft/index.js';
+import {
+  type MicrosoftOAuthTokens,
+  runMicrosoftOAuthLoopback,
+} from './providers/microsoft/oauth.js';
 import { createFileSecretStore } from './secrets.js';
 import { buildAppShellCsp, classifyExternalUrl, isAllowedAppNavigation } from './security.js';
 import { GITHUB_UPDATE_TOKEN_SECRET, getAppSettings } from './settings.js';
@@ -26,6 +31,12 @@ interface StoredGmailSecret {
   clientId: string;
   clientSecret?: string;
   tokens: OAuthTokens;
+}
+
+interface StoredMicrosoftSecret {
+  clientId: string;
+  tenantId?: string;
+  tokens: MicrosoftOAuthTokens;
 }
 
 function loadLocalEnv(): void {
@@ -247,6 +258,26 @@ app.whenReady().then(() => {
           return null;
         }
       }
+      if (account.kind === 'microsoft') {
+        const rawSecret = secrets.get(`account:${account.id}:microsoft-oauth`);
+        if (!rawSecret) {
+          return null;
+        }
+        try {
+          const stored = JSON.parse(rawSecret) as StoredMicrosoftSecret;
+          return new MicrosoftProvider({
+            clientId: stored.clientId,
+            tenantId: stored.tenantId,
+            tokens: stored.tokens,
+            onTokensUpdated: (tokens) => {
+              const updated: StoredMicrosoftSecret = { ...stored, tokens };
+              secrets.set(`account:${account.id}:microsoft-oauth`, JSON.stringify(updated));
+            },
+          });
+        } catch {
+          return null;
+        }
+      }
       return null;
     },
     join(userData, 'attachments'),
@@ -357,6 +388,35 @@ app.whenReady().then(() => {
       return {
         email: profile.emailAddress,
         displayName: profile.emailAddress.split('@')[0] || profile.emailAddress,
+        secretPayload: JSON.stringify(payload),
+      };
+    },
+    connectMicrosoft: async (clientIdOverride) => {
+      const envClientId = process.env.MICROSOFT_CLIENT_ID?.trim();
+      const overrideId = clientIdOverride?.trim();
+      const clientId = overrideId || envClientId;
+      const tenantId = process.env.MICROSOFT_TENANT_ID?.trim() || 'common';
+      if (!clientId) {
+        throw new Error(
+          'Missing MICROSOFT_CLIENT_ID. Set it in .env or enter an Azure App Registration Client ID (Public client / Mobile & desktop).',
+        );
+      }
+      const { tokens } = await runMicrosoftOAuthLoopback(
+        { clientId, tenantId },
+        async (authUrl) => {
+          await shell.openExternal(authUrl);
+        },
+      );
+      const probe = new MicrosoftProvider({
+        clientId,
+        tenantId,
+        tokens,
+      });
+      const profile = await probe.getProfile();
+      const payload: StoredMicrosoftSecret = { clientId, tenantId, tokens };
+      return {
+        email: profile.email,
+        displayName: profile.displayName || profile.email.split('@')[0] || profile.email,
         secretPayload: JSON.stringify(payload),
       };
     },

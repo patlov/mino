@@ -6,6 +6,7 @@ export const IPC_CHANNELS = {
   testImapConnection: 'mail:test-imap-connection',
   addImapAccount: 'mail:add-imap-account',
   connectGmailAccount: 'mail:connect-gmail-account',
+  connectMicrosoftAccount: 'mail:connect-microsoft-account',
   removeAccount: 'mail:remove-account',
   triggerSync: 'mail:trigger-sync',
   getSyncStatus: 'mail:get-sync-status',
@@ -83,7 +84,7 @@ export interface HealthResponse {
 
 export interface AccountSummary {
   id: string;
-  kind: 'gmail' | 'imap';
+  kind: 'gmail' | 'imap' | 'microsoft';
   email: string;
   displayName: string;
   imapHost: string | null;
@@ -448,6 +449,9 @@ export interface UpdateCheckResult {
   releaseUrl: string | null;
   dmgUrl: string | null;
   dmgAssetApiUrl?: string | null;
+  dmgFileName?: string | null;
+  checksumUrl?: string | null;
+  checksumAssetApiUrl?: string | null;
   canInstallInApp?: boolean;
   releaseNotes: string | null;
   checkedAt: number;
@@ -510,6 +514,7 @@ export interface MailApi {
   testImapConnection(input: ImapAccountInput): Promise<ConnectionTestResult>;
   addImapAccount(input: ImapAccountInput): Promise<AccountSummary>;
   connectGmailAccount(clientIdOverride?: string): Promise<AccountSummary>;
+  connectMicrosoftAccount(clientIdOverride?: string): Promise<AccountSummary>;
   removeAccount(accountId: string): Promise<void>;
   triggerSync(accountId?: string): Promise<void>;
   getSyncStatus(): Promise<SyncStatus[]>;

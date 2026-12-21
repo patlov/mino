@@ -31,9 +31,11 @@ export function AccountSetupModal() {
   const setShowAccountModal = useMailStore((s) => s.setShowAccountModal);
   const refreshAccounts = useMailStore((s) => s.refreshAccounts);
 
-  const [providerTab, setProviderTab] = useState<'gmail' | 'imap'>('gmail');
+  const [providerTab, setProviderTab] = useState<'gmail' | 'microsoft' | 'imap'>('gmail');
   const [gmailClientId, setGmailClientId] = useState('');
   const [connectingGmail, setConnectingGmail] = useState(false);
+  const [microsoftClientId, setMicrosoftClientId] = useState('');
+  const [connectingMicrosoft, setConnectingMicrosoft] = useState(false);
   const [form, setForm] = useState<FormState>(INITIAL_FORM);
   const [discovering, setDiscovering] = useState(false);
   const [discoverNote, setDiscoverNote] = useState<string | null>(null);
@@ -48,13 +50,13 @@ export function AccountSetupModal() {
       return;
     }
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape' && !connectingGmail) {
+      if (event.key === 'Escape' && !connectingGmail && !connectingMicrosoft) {
         setShowAccountModal(false);
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showAccountModal, setShowAccountModal, connectingGmail]);
+  }, [showAccountModal, setShowAccountModal, connectingGmail, connectingMicrosoft]);
 
   if (!showAccountModal) {
     return null;
@@ -225,8 +227,23 @@ export function AccountSetupModal() {
     }
   }
 
+  async function handleConnectMicrosoft() {
+    setConnectingMicrosoft(true);
+    setSubmitError(null);
+    try {
+      await window.mail.connectMicrosoftAccount(microsoftClientId.trim() || undefined);
+      await refreshAccounts();
+      setMicrosoftClientId('');
+      setShowAccountModal(false);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Microsoft sign-in failed.');
+    } finally {
+      setConnectingMicrosoft(false);
+    }
+  }
+
   function handleClose() {
-    if (connectingGmail) {
+    if (connectingGmail || connectingMicrosoft) {
       return;
     }
     setShowAccountModal(false);
@@ -265,6 +282,7 @@ export function AccountSetupModal() {
         <div className="flex border-b border-neutral-200 px-5 pt-2 dark:border-neutral-800">
           <button
             type="button"
+            disabled={connectingMicrosoft}
             onClick={() => {
               setProviderTab('gmail');
               setSubmitError(null);
@@ -281,6 +299,21 @@ export function AccountSetupModal() {
             type="button"
             disabled={connectingGmail}
             onClick={() => {
+              setProviderTab('microsoft');
+              setSubmitError(null);
+            }}
+            className={`border-b-2 px-3 pb-2 text-[13px] font-medium transition-colors ${
+              providerTab === 'microsoft'
+                ? 'border-neutral-900 text-neutral-950 dark:border-neutral-100 dark:text-neutral-50'
+                : 'border-transparent text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200'
+            }`}
+          >
+            Microsoft
+          </button>
+          <button
+            type="button"
+            disabled={connectingGmail || connectingMicrosoft}
+            onClick={() => {
               setProviderTab('imap');
               setSubmitError(null);
             }}
@@ -290,7 +323,7 @@ export function AccountSetupModal() {
                 : 'border-transparent text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200'
             }`}
           >
-            IMAP / Proton Bridge
+            IMAP / Proton
           </button>
         </div>
 
@@ -323,6 +356,46 @@ export function AccountSetupModal() {
                 placeholder="123456789-abc.apps.googleusercontent.com"
                 className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-[12.5px] text-neutral-900 placeholder:text-neutral-400 focus:border-blue-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
               />
+            </div>
+            {submitError && (
+              <div className="rounded-md bg-red-50 px-3 py-2 text-[12px] text-red-700 dark:bg-red-950/40 dark:text-red-300">
+                {submitError}
+              </div>
+            )}
+          </div>
+        ) : providerTab === 'microsoft' ? (
+          <div className="space-y-4 px-5 py-5">
+            <p className="text-[13px] leading-relaxed text-neutral-600 dark:text-neutral-400">
+              Sign in with Outlook.com, Hotmail, Live, or Microsoft 365 via OAuth 2.0 PKCE in your
+              system browser. Tokens stay encrypted in your local Keychain.
+            </p>
+            <button
+              type="button"
+              disabled={connectingMicrosoft}
+              onClick={() => void handleConnectMicrosoft()}
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-neutral-900 px-4 py-2.5 text-[13px] font-medium text-white transition-colors hover:bg-neutral-800 disabled:opacity-50 dark:bg-neutral-100 dark:text-neutral-950 dark:hover:bg-neutral-200"
+            >
+              {connectingMicrosoft ? 'Waiting for browser sign-in…' : 'Sign in with Microsoft'}
+            </button>
+            <div>
+              <label
+                htmlFor="microsoft-client-id"
+                className="mb-1 block text-[11.5px] font-medium text-neutral-500 dark:text-neutral-400"
+              >
+                Azure Application (Client) ID (optional if set in .env)
+              </label>
+              <input
+                id="microsoft-client-id"
+                type="text"
+                value={microsoftClientId}
+                onChange={(e) => setMicrosoftClientId(e.target.value)}
+                placeholder="00000000-0000-0000-0000-000000000000"
+                className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 font-mono text-[12px] text-neutral-900 placeholder:text-neutral-400 focus:border-blue-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+              />
+              <p className="mt-1.5 text-[11px] leading-relaxed text-neutral-500 dark:text-neutral-400">
+                Register a free Mobile &amp; desktop app in Entra / Azure Portal with redirect URI{' '}
+                <code className="font-mono">http://127.0.0.1</code> (no client secret needed).
+              </p>
             </div>
             {submitError && (
               <div className="rounded-md bg-red-50 px-3 py-2 text-[12px] text-red-700 dark:bg-red-950/40 dark:text-red-300">

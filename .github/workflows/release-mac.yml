@@ -72,11 +72,18 @@ jobs:
           pnpm build
           npx --yes electron-builder --mac dmg --arm64 --config electron-builder.yml --publish never
 
-      - name: Upload DMG workflow artifact
+      - name: Generate SHA-256 checksums
+        run: |
+          (cd apps/desktop/dist && shasum -a 256 *.dmg > SHA256SUMS.txt)
+          cat apps/desktop/dist/SHA256SUMS.txt
+
+      - name: Upload DMG & checksum workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: mino-macos-dmg-${{ steps.meta.outputs.tag }}
-          path: apps/desktop/dist/*.dmg
+          path: |
+            apps/desktop/dist/*.dmg
+            apps/desktop/dist/SHA256SUMS.txt
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -91,11 +98,17 @@ jobs:
             echo "No .dmg files found in apps/desktop/dist/" >&2
             exit 1
           fi
+          CHECKSUM_FILE="apps/desktop/dist/SHA256SUMS.txt"
+          if [[ ! -f "$CHECKSUM_FILE" ]]; then
+            echo "Missing $CHECKSUM_FILE" >&2
+            exit 1
+          fi
+          RELEASE_ASSETS=("${DMG_FILES[@]}" "$CHECKSUM_FILE")
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${DMG_FILES[@]}" --clobber
+            gh release upload "$TAG" "${RELEASE_ASSETS[@]}" --clobber
           else
-            gh release create "$TAG" "${DMG_FILES[@]}" \
+            gh release create "$TAG" "${RELEASE_ASSETS[@]}" \
               --target "$GITHUB_SHA" \
               --title "Mino ${TAG}" \
               --generate-notes

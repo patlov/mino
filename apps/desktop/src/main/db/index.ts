@@ -54,11 +54,28 @@ export function runMigrations(
       );
     }
 
-    const apply = db.transaction(() => {
-      db.exec(migration.sql);
-      insertMigration.run(migration.version, migration.name, Date.now());
-    });
-    apply();
+    if (migration.disableForeignKeys) {
+      db.pragma('foreign_keys = OFF');
+    }
+    try {
+      const apply = db.transaction(() => {
+        db.exec(migration.sql);
+        insertMigration.run(migration.version, migration.name, Date.now());
+      });
+      apply();
+    } finally {
+      if (migration.disableForeignKeys) {
+        db.pragma('foreign_keys = ON');
+      }
+    }
+    if (migration.disableForeignKeys) {
+      const violations = db.pragma('foreign_key_check') as unknown[];
+      if (violations.length > 0) {
+        throw new Error(
+          `Foreign key integrity check failed after migration ${migration.version} (${migration.name})`,
+        );
+      }
+    }
     highestApplied = migration.version;
   }
 

@@ -1,8 +1,10 @@
 import { execFile, spawn } from 'node:child_process';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import {
   accessSync,
   chmodSync,
   constants,
+  createReadStream,
   createWriteStream,
   existsSync,
   mkdtempSync,
@@ -12,7 +14,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import type {
   InstallUpdateResult,
@@ -137,6 +139,32 @@ export function pickMacDmgAsset(
   return pickMacDmgAssetInfo(assets, arch)?.browserDownloadUrl ?? null;
 }
 
+export function pickChecksumAssetInfo(
+  assets: readonly GitHubReleaseAsset[],
+): SelectedDmgAsset | null {
+  const checksumAssets = assets
+    .filter(
+      (a): a is { name: string; browser_download_url: string; url?: string } =>
+        typeof a.name === 'string' &&
+        (a.name.toLowerCase() === 'sha256sums.txt' || a.name.toLowerCase().endsWith('.sha256')) &&
+        typeof a.browser_download_url === 'string' &&
+        a.browser_download_url.startsWith('https://'),
+    )
+    .map((a) => ({
+      name: a.name,
+      browserDownloadUrl: a.browser_download_url,
+      apiUrl:
+        typeof a.url === 'string' && a.url.startsWith('https://') && isAllowedUpdateUrl(a.url)
+          ? a.url
+          : null,
+    }));
+
+  if (checksumAssets.length === 0) return null;
+
+  const exact = checksumAssets.find((a) => a.name.toLowerCase() === 'sha256sums.txt');
+  return exact ?? checksumAssets[0] ?? null;
+}
+
 export function isAllowedUpdateUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
@@ -231,6 +259,9 @@ export async function checkForUpdates(options: CheckForUpdatesOptions): Promise<
         releaseUrl: `https://github.com/${repo}/releases`,
         dmgUrl: null,
         dmgAssetApiUrl: null,
+        dmgFileName: null,
+        checksumUrl: null,
+        checksumAssetApiUrl: null,
         canInstallInApp,
         releaseNotes: null,
         checkedAt,
@@ -245,6 +276,9 @@ export async function checkForUpdates(options: CheckForUpdatesOptions): Promise<
         releaseUrl: `https://github.com/${repo}/releases`,
         dmgUrl: null,
         dmgAssetApiUrl: null,
+        dmgFileName: null,
+        checksumUrl: null,
+        checksumAssetApiUrl: null,
         canInstallInApp,
         releaseNotes: null,
         checkedAt,
@@ -274,6 +308,13 @@ export async function checkForUpdates(options: CheckForUpdatesOptions): Promise<
         ? assetInfo.browserDownloadUrl
         : null;
     const dmgAssetApiUrl = assetInfo?.apiUrl ?? null;
+    const dmgFileName = assetInfo?.name ?? null;
+    const checksumInfo = Array.isArray(data.assets) ? pickChecksumAssetInfo(data.assets) : null;
+    const checksumUrl =
+      checksumInfo && isAllowedUpdateUrl(checksumInfo.browserDownloadUrl)
+        ? checksumInfo.browserDownloadUrl
+        : null;
+    const checksumAssetApiUrl = checksumInfo?.apiUrl ?? null;
     const releaseNotes = typeof data.body === 'string' ? cleanReleaseNotesPreview(data.body) : null;
 
     return {
@@ -283,6 +324,9 @@ export async function checkForUpdates(options: CheckForUpdatesOptions): Promise<
       releaseUrl,
       dmgUrl,
       dmgAssetApiUrl,
+      dmgFileName,
+      checksumUrl,
+      checksumAssetApiUrl,
       canInstallInApp: canInstallInApp && Boolean(dmgUrl || dmgAssetApiUrl),
       releaseNotes,
       checkedAt,
@@ -295,10 +339,186 @@ export async function checkForUpdates(options: CheckForUpdatesOptions): Promise<
       releaseUrl: `https://github.com/${repo}/releases`,
       dmgUrl: null,
       dmgAssetApiUrl: null,
+      dmgFileName: null,
+      checksumUrl: null,
+      checksumAssetApiUrl: null,
       canInstallInApp,
       releaseNotes: null,
       checkedAt,
       error: err instanceof Error ? err.message : 'Unable to reach GitHub Releases',
+    };
+  }
+}
+
+/**
+ * Parses standard `shasum -a 256` / `sha256sum` output (`<64-hex>  <filename>` or `<64-hex> *<filename>`),
+ * normalizing filenames via `basename` and lowercasing 64-char hex digests.
+ */
+export function parseSha256Sums(text: string): Map<string, string> {
+  const result = new Map<string, string>();
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const match = /^([0-9a-fA-F]{64})\s+\*?(.+)$/.exec(line);
+    if (!match) continue;
+    const hash = match[1]?.toLowerCase();
+    const rawFile = match[2]?.trim();
+    if (!hash || !rawFile) continue;
+    const fileName = basename(rawFile.replace(/\\/g, '/'));
+    if (fileName) {
+      result.set(fileName, hash);
+    }
+  }
+  return result;
+}
+
+/**
+ * Streams a file through SHA-256 and returns the lowercase 64-char hex digest.
+ */
+export async function computeFileSha256(filePath: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const hash = createHash('sha256');
+    const stream = createReadStream(filePath);
+    stream.on('data', (chunk) => {
+      hash.update(chunk);
+    });
+    stream.on('error', reject);
+    stream.on('end', () => {
+      resolve(hash.digest('hex').toLowerCase());
+    });
+  });
+}
+
+export interface VerifyUpdateChecksumOptions {
+  filePath: string;
+  fileName: string;
+  checksumUrl: string | null;
+  checksumAssetApiUrl?: string | null;
+  githubToken?: string | null;
+  version: string;
+  fetchImpl?: typeof fetch;
+}
+
+export interface VerifyUpdateChecksumResult {
+  verified: boolean;
+  expectedHash?: string;
+  actualHash?: string;
+  error?: string;
+}
+
+export async function verifyUpdateChecksum(
+  options: VerifyUpdateChecksumOptions,
+): Promise<VerifyUpdateChecksumResult> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const token = options.githubToken?.trim() || '';
+
+  try {
+    let response: Response;
+    if (token && options.checksumAssetApiUrl && isAllowedUpdateUrl(options.checksumAssetApiUrl)) {
+      // GitHub private release assets must be requested via the API URL with Accept: application/octet-stream.
+      // Use manual redirects so the Authorization header is NEVER leaked to the pre-signed S3 redirect URL.
+      const apiRes = await fetchImpl(options.checksumAssetApiUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(30_000),
+        headers: {
+          accept: 'application/octet-stream',
+          authorization: `Bearer ${token}`,
+          'user-agent': `Mino/${options.version}`,
+        },
+      });
+      if (apiRes.status >= 300 && apiRes.status < 400) {
+        const location = apiRes.headers.get('location');
+        if (!location?.startsWith('https://')) {
+          return {
+            verified: false,
+            error: 'GitHub returned an invalid redirect URL for the checksum asset.',
+          };
+        }
+        response = await fetchImpl(location, {
+          method: 'GET',
+          signal: AbortSignal.timeout(30_000),
+          headers: { 'user-agent': `Mino/${options.version}` },
+        });
+      } else {
+        response = apiRes;
+      }
+    } else if (options.checksumUrl && isAllowedUpdateUrl(options.checksumUrl)) {
+      response = await fetchImpl(options.checksumUrl, {
+        method: 'GET',
+        signal: AbortSignal.timeout(30_000),
+        headers: { 'user-agent': `Mino/${options.version}` },
+      });
+    } else {
+      return {
+        verified: false,
+        error: 'No valid GitHub SHA-256 checksum URL found for this release.',
+      };
+    }
+
+    if (!response.ok) {
+      return {
+        verified: false,
+        error: `Failed to download SHA-256 checksums (HTTP ${response.status}).`,
+      };
+    }
+
+    const checksumText = await response.text();
+    const sums = parseSha256Sums(checksumText);
+    const normalizedFileName = options.fileName
+      ? basename(options.fileName.trim().replace(/\\/g, '/'))
+      : '';
+
+    let expectedHash: string | undefined;
+    if (normalizedFileName) {
+      expectedHash = sums.get(normalizedFileName);
+    } else {
+      const dmgEntries = [...sums.entries()].filter(([name]) =>
+        name.toLowerCase().endsWith('.dmg'),
+      );
+      if (dmgEntries.length === 1) {
+        expectedHash = dmgEntries[0]?.[1];
+      }
+    }
+
+    if (!expectedHash) {
+      return {
+        verified: false,
+        error: normalizedFileName
+          ? `SHA-256 checksum entry not found for ${normalizedFileName}.`
+          : 'SHA-256 checksum file does not contain a matching .dmg entry.',
+      };
+    }
+
+    const actualHash = await computeFileSha256(options.filePath);
+    const expectedBuf = Buffer.from(expectedHash, 'hex');
+    const actualBuf = Buffer.from(actualHash, 'hex');
+    const matches =
+      expectedBuf.length === 32 &&
+      actualBuf.length === 32 &&
+      timingSafeEqual(expectedBuf, actualBuf);
+
+    if (!matches) {
+      return {
+        verified: false,
+        expectedHash,
+        actualHash,
+        error: `SHA-256 checksum mismatch for ${normalizedFileName || basename(options.filePath)} (expected ${expectedHash.slice(0, 12)}…, got ${actualHash.slice(0, 12)}…).`,
+      };
+    }
+
+    return {
+      verified: true,
+      expectedHash,
+      actualHash,
+    };
+  } catch (err) {
+    return {
+      verified: false,
+      error:
+        err instanceof Error
+          ? `Failed to verify SHA-256 checksum: ${err.message}`
+          : 'Failed to verify SHA-256 checksum.',
     };
   }
 }
@@ -506,6 +726,38 @@ export async function installMacDmgUpdate(
       fetchImpl: options.fetchImpl,
       onProgress: options.onProgress,
     });
+
+    if (options.update.checksumUrl || options.update.checksumAssetApiUrl) {
+      options.onProgress?.({
+        stage: 'mounting',
+        version,
+        percent: 100,
+        message: 'Verifying SHA-256 checksum…',
+      });
+
+      let dmgFileName = options.update.dmgFileName?.trim() || '';
+      if (!dmgFileName && options.update.dmgUrl) {
+        try {
+          dmgFileName = decodeURIComponent(basename(new URL(options.update.dmgUrl).pathname));
+        } catch {
+          dmgFileName = '';
+        }
+      }
+
+      const check = await verifyUpdateChecksum({
+        filePath: dmgPath,
+        fileName: dmgFileName,
+        checksumUrl: options.update.checksumUrl ?? null,
+        checksumAssetApiUrl: options.update.checksumAssetApiUrl ?? null,
+        githubToken: options.githubToken,
+        version,
+        fetchImpl: options.fetchImpl,
+      });
+
+      if (!check.verified) {
+        throw new Error(check.error ?? 'SHA-256 checksum verification failed.');
+      }
+    }
 
     options.onProgress?.({
       stage: 'mounting',

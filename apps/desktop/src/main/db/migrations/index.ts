@@ -2,6 +2,7 @@ export interface Migration {
   version: number;
   name: string;
   sql: string;
+  disableForeignKeys?: boolean;
 }
 
 export const MIGRATIONS: readonly Migration[] = [
@@ -296,6 +297,36 @@ export const MIGRATIONS: readonly Migration[] = [
         summary TEXT NOT NULL,
         ran_at INTEGER NOT NULL
       );
+    `,
+  },
+  {
+    version: 7,
+    name: '0007_microsoft_accounts',
+    disableForeignKeys: true,
+    sql: `
+      CREATE TABLE accounts_new (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('gmail', 'imap', 'microsoft')),
+        email TEXT NOT NULL,
+        display_name TEXT NOT NULL DEFAULT '',
+        imap_host TEXT,
+        imap_port INTEGER,
+        smtp_host TEXT,
+        smtp_port INTEGER,
+        tls_mode TEXT CHECK (tls_mode IS NULL OR tls_mode IN ('tls', 'starttls', 'proton-bridge')),
+        sync_state TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL
+      );
+
+      INSERT INTO accounts_new (
+        id, kind, email, display_name, imap_host, imap_port, smtp_host, smtp_port, tls_mode, sync_state, created_at
+      )
+      SELECT
+        id, kind, email, display_name, imap_host, imap_port, smtp_host, smtp_port, tls_mode, sync_state, created_at
+      FROM accounts;
+
+      DROP TABLE accounts;
+      ALTER TABLE accounts_new RENAME TO accounts;
     `,
   },
 ];
