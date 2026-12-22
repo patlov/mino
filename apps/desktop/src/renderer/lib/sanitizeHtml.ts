@@ -12,6 +12,15 @@ export interface SanitizedEmailResult {
   html: string;
   blockedRemoteImages: number;
   deceptiveLinks: DeceptiveLinkInfo[];
+  headStyles?: string[];
+  isRichHtml?: boolean;
+  bodyBackground?: string | null;
+}
+
+export interface ReaderSrcDocOptions {
+  headStyles?: string[];
+  isRichHtml?: boolean;
+  bodyBackground?: string | null;
 }
 
 export interface SanitizeEmailOptions {
@@ -276,6 +285,118 @@ export function rewriteCidUrls(html: string, cidMap: Record<string, string>): st
   );
 }
 
+const SAFE_CSS_COLOR_RE = /^(?:#[0-9a-f]{3,8}|(?:rgb|hsl)a?\(\s*[0-9.,%\s/]+\)|[a-z]{3,20})$/i;
+
+function isTrackingPixelAttrs(attrs: string): boolean {
+  const widthMatch = attrs.match(/\bwidth\s*=\s*(?:"(\d+)"|'(\d+)'|(\d+))/i);
+  const heightMatch = attrs.match(/\bheight\s*=\s*(?:"(\d+)"|'(\d+)'|(\d+))/i);
+  const width = widthMatch ? Number(widthMatch[1] ?? widthMatch[2] ?? widthMatch[3]) : null;
+  const height = heightMatch ? Number(heightMatch[1] ?? heightMatch[2] ?? heightMatch[3]) : null;
+  if ((width !== null && width <= 3) || (height !== null && height <= 3)) {
+    return true;
+  }
+  if (/\bstyle\s*=\s*["'][^"']*(?:display\s*:\s*none|visibility\s*:\s*hidden)/i.test(attrs)) {
+    return true;
+  }
+  return false;
+}
+
+function isTrackingPixelElement(el: Element): boolean {
+  const widthAttr = el.getAttribute('width');
+  const heightAttr = el.getAttribute('height');
+  const width =
+    widthAttr !== null && /^\d+$/.test(widthAttr.trim()) ? Number(widthAttr.trim()) : null;
+  const height =
+    heightAttr !== null && /^\d+$/.test(heightAttr.trim()) ? Number(heightAttr.trim()) : null;
+  if ((width !== null && width <= 3) || (height !== null && height <= 3)) {
+    return true;
+  }
+  const style = el.getAttribute('style') ?? '';
+  return /(?:display\s*:\s*none|visibility\s*:\s*hidden)/i.test(style);
+}
+
+/**
+ * Extracts and sanitizes `<style>` blocks from `<head>` (or before `<body>`),
+ * which DOMPurify's `FORCE_BODY` / `RETURN_DOM` mode would otherwise discard.
+ */
+export function extractHeadStyles(
+  rawHtml: string,
+  allowRemoteImages: boolean,
+): { styles: string[]; blockedRemoteImages: number } {
+  if (!rawHtml || !/<style\b/i.test(rawHtml)) {
+    return { styles: [], blockedRemoteImages: 0 };
+  }
+  const withoutComments = rawHtml.replace(/<!--[\s\S]*?-->/g, '');
+  let headRegion = '';
+  const headMatch = withoutComments.match(/<head\b[^>]*>([\s\S]*?)<\/head>/i);
+  if (headMatch) {
+    headRegion = headMatch[1] ?? '';
+  } else {
+    const bodyIdx = withoutComments.search(/<body\b/i);
+    if (bodyIdx > 0) {
+      headRegion = withoutComments.slice(0, bodyIdx);
+    }
+  }
+  if (!headRegion) {
+    return { styles: [], blockedRemoteImages: 0 };
+  }
+
+  const styles: string[] = [];
+  let blockedRemoteImages = 0;
+  for (const match of headRegion.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) {
+    const rawCss = match[1] ?? '';
+    if (!rawCss.trim()) continue;
+    const { css, blocked } = sanitizeStyleString(rawCss, allowRemoteImages);
+    blockedRemoteImages += blocked;
+    const safeCss = css.replace(/<\/style/gi, '<\\/style').trim();
+    if (safeCss) {
+      styles.push(safeCss);
+    }
+  }
+  return { styles, blockedRemoteImages };
+}
+
+function extractBodyBackground(rawHtml: string): string | null {
+  const bodyTagMatch = rawHtml.match(/<body\b([^>]*)>/i);
+  if (!bodyTagMatch) return null;
+  const attrs = bodyTagMatch[1] ?? '';
+  const styleMatch = attrs.match(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+  const styleVal = styleMatch?.[1] ?? styleMatch?.[2] ?? '';
+  const bgStyleMatch = styleVal.match(/\bbackground(?:-color)?\s*:\s*([^;]+)/i);
+  if (bgStyleMatch?.[1]) {
+    const candidate = bgStyleMatch[1].trim().split(/\s+/)[0] ?? '';
+    if (SAFE_CSS_COLOR_RE.test(candidate)) {
+      return candidate;
+    }
+  }
+  const bgcolorMatch = attrs.match(/\bbgcolor\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+  const bgcolor = (bgcolorMatch?.[1] ?? bgcolorMatch?.[2] ?? bgcolorMatch?.[3] ?? '').trim();
+  if (bgcolor && SAFE_CSS_COLOR_RE.test(bgcolor)) {
+    return bgcolor;
+  }
+  return null;
+}
+
+function detectRichHtmlEmail(
+  html: string,
+  headStyles: string[],
+  bodyBackground: string | null,
+): boolean {
+  if (headStyles.length > 0 || bodyBackground !== null) {
+    return true;
+  }
+  if (/<(?:table|style|font)\b/i.test(html)) {
+    return true;
+  }
+  // Any email specifying explicit text/background colors assumes a light paper canvas;
+  // rendering it over dark mode breaks contrast (e.g. black text on dark gray).
+  if (/\b(?:bgcolor\s*=|background(?:-color)?\s*:|color\s*[:=])/i.test(html)) {
+    return true;
+  }
+  const imgMatches = html.match(/<img\b/gi);
+  return Boolean(imgMatches && imgMatches.length >= 2);
+}
+
 function sanitizeStyleString(
   css: string,
   allowRemoteImages: boolean,
@@ -335,6 +456,9 @@ export function stripRemoteImagesFromHtml(html: string): {
       blockedRemoteImages += 1;
       if (!/\bdata-remote-blocked\b/i.test(cleanedAttrs)) {
         cleanedAttrs += ' data-remote-blocked="true"';
+      }
+      if (isTrackingPixelAttrs(cleanedAttrs) && !/\bdata-tracking-pixel\b/i.test(cleanedAttrs)) {
+        cleanedAttrs += ' data-tracking-pixel="true"';
       }
     }
 
@@ -513,6 +637,9 @@ function postProcessDomTree(
     if (elementBlocked) {
       blockedRemoteImages += 1;
       el.setAttribute('data-remote-blocked', 'true');
+      if (isTrackingPixelElement(el)) {
+        el.setAttribute('data-tracking-pixel', 'true');
+      }
     }
   }
 
@@ -603,8 +730,26 @@ export function sanitizeWithPurify(
   opts: SanitizeEmailOptions,
 ): SanitizedEmailResult {
   if (!rawHtml) {
-    return { html: '', blockedRemoteImages: 0, deceptiveLinks: [] };
+    return {
+      html: '',
+      blockedRemoteImages: 0,
+      deceptiveLinks: [],
+      headStyles: [],
+      isRichHtml: false,
+      bodyBackground: null,
+    };
   }
+
+  const headExtracted = extractHeadStyles(rawHtml, opts.allowRemoteImages);
+  const bodyBackground = extractBodyBackground(rawHtml);
+
+  const finalize = (base: SanitizedEmailResult): SanitizedEmailResult => ({
+    ...base,
+    blockedRemoteImages: base.blockedRemoteImages + headExtracted.blockedRemoteImages,
+    headStyles: headExtracted.styles,
+    bodyBackground,
+    isRichHtml: detectRichHtmlEmail(base.html, headExtracted.styles, bodyBackground),
+  });
 
   // When running in a browser/DOM environment and purify supports DOM output,
   // use a single DOM pass after DOMPurify sanitization.
@@ -618,17 +763,17 @@ export function sanitizeWithPurify(
       RETURN_DOM: true,
     });
     if (typeof purified !== 'string' && 'querySelectorAll' in purified && 'innerHTML' in purified) {
-      return postProcessDomTree(purified as HTMLElement, opts);
+      return finalize(postProcessDomTree(purified as HTMLElement, opts));
     }
     const cleanString = typeof purified === 'string' ? purified : '';
     const parsedDoc = new DOMParser().parseFromString(cleanString, 'text/html');
-    return postProcessDomTree(parsedDoc.body, opts);
+    return finalize(postProcessDomTree(parsedDoc.body, opts));
   }
 
   // String-based path (e.g. Node tests with a custom purify shim).
   const purified = purify.sanitize(rawHtml, getPurifyConfig());
   const cleanHtml = typeof purified === 'string' ? purified : '';
-  return postProcessStringHtml(cleanHtml, opts);
+  return finalize(postProcessStringHtml(cleanHtml, opts));
 }
 
 function postProcessStringHtml(
@@ -671,7 +816,14 @@ export function sanitizeEmailHtml(
   opts: SanitizeEmailOptions,
 ): SanitizedEmailResult {
   if (!rawHtml) {
-    return { html: '', blockedRemoteImages: 0, deceptiveLinks: [] };
+    return {
+      html: '',
+      blockedRemoteImages: 0,
+      deceptiveLinks: [],
+      headStyles: [],
+      isRichHtml: false,
+      bodyBackground: null,
+    };
   }
 
   const purify = DOMPurify as DOMPurifyInstance;
@@ -679,23 +831,90 @@ export function sanitizeEmailHtml(
     return sanitizeWithPurify(purify, rawHtml, opts);
   }
 
+  const headExtracted = extractHeadStyles(rawHtml, opts.allowRemoteImages);
+  const bodyBackground = extractBodyBackground(rawHtml);
   const stripped = stripDangerousHtmlInString(rawHtml);
-  return postProcessStringHtml(stripped, opts);
+  const base = postProcessStringHtml(stripped, opts);
+  return {
+    ...base,
+    blockedRemoteImages: base.blockedRemoteImages + headExtracted.blockedRemoteImages,
+    headStyles: headExtracted.styles,
+    bodyBackground,
+    isRichHtml: detectRichHtmlEmail(base.html, headExtracted.styles, bodyBackground),
+  };
 }
 
 /**
  * Builds the complete sandboxed iframe `srcDoc` with a strict Content-Security-Policy
  * and clean SF Pro light/dark reader typography.
+ * Rich/designed HTML emails render on a full-width light canvas with their sanitized
+ * `<head>` styles preserved so newsletters, receipts, and tables never break in dark mode.
  */
-export function buildReaderSrcDoc(sanitizedHtml: string, allowRemoteImages: boolean): string {
+export function buildReaderSrcDoc(
+  sanitizedHtml: string,
+  allowRemoteImages: boolean,
+  opts: ReaderSrcDocOptions = {},
+): string {
   const csp = `default-src 'none'; style-src 'unsafe-inline'; img-src data: cid:${allowRemoteImages ? ' https:' : ''}; font-src data:;`;
+  const isRich = Boolean(opts.isRichHtml);
+  const safeBodyBg =
+    opts.bodyBackground && SAFE_CSS_COLOR_RE.test(opts.bodyBackground) ? opts.bodyBackground : null;
+  const headStylesHtml = (opts.headStyles ?? [])
+    .filter((css) => css.trim().length > 0)
+    .map((css) => `<style>${css.replace(/<\/style/gi, '<\\/style')}</style>`)
+    .join('\n');
 
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="${csp}">
-<style>
+  const baseStyles = isRich
+    ? `
+  :root {
+    color-scheme: light;
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    box-sizing: border-box;
+    background: ${safeBodyBg ?? '#ffffff'};
+    color: #18181b;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter Variable", "Inter", system-ui, sans-serif;
+    font-size: 14px;
+    line-height: 1.55;
+    word-wrap: break-word;
+    overflow-wrap: break-word;
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    padding: 16px;
+  }
+  :where(a) {
+    color: #4f46e5;
+  }
+  :where(img) {
+    max-width: 100%;
+    height: auto;
+  }
+  img[data-tracking-pixel="true"] {
+    display: none !important;
+  }
+  img[data-remote-blocked="true"] {
+    max-width: 100%;
+    background: rgba(113, 113, 122, 0.08);
+    border-radius: 4px;
+    color: #71717a;
+    font-size: 11px;
+  }
+  .deceptive-link-warning {
+    display: inline;
+    margin-left: 4px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: #fef3c7;
+    color: #92400e;
+    font-size: 11px;
+    font-weight: 500;
+    text-decoration: none;
+  }`
+    : `
   :root {
     color-scheme: light dark;
   }
@@ -722,7 +941,7 @@ export function buildReaderSrcDoc(sanitizedHtml: string, allowRemoteImages: bool
     html, body {
       color: #e4e5e9;
     }
-    a {
+    :where(a) {
       color: #8b95f6;
     }
     blockquote {
@@ -736,23 +955,25 @@ export function buildReaderSrcDoc(sanitizedHtml: string, allowRemoteImages: bool
       background: rgba(255, 255, 255, 0.06);
     }
   }
-  a {
+  :where(a) {
     color: #5e6ad2;
     text-decoration: underline;
     text-underline-offset: 2px;
   }
-  img {
+  :where(img) {
     max-width: 100%;
     height: auto;
     border-radius: 4px;
   }
+  img[data-tracking-pixel="true"] {
+    display: none !important;
+  }
   img[data-remote-blocked="true"] {
-    display: inline-block;
-    min-width: 16px;
-    min-height: 16px;
-    border: 1px dashed #a1a1aa;
+    max-width: 100%;
+    background: rgba(161, 161, 170, 0.12);
     border-radius: 4px;
-    opacity: 0.4;
+    color: #71717a;
+    font-size: 11px;
   }
   table {
     max-width: 100%;
@@ -798,8 +1019,16 @@ export function buildReaderSrcDoc(sanitizedHtml: string, allowRemoteImages: bool
       background: #451a03;
       color: #fcd34d;
     }
-  }
+  }`;
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="${csp}">
+<style>${baseStyles}
 </style>
+${headStylesHtml}
 </head>
 <body>${sanitizedHtml}</body>
 </html>`;

@@ -188,7 +188,10 @@ async function printThreadWindow(threadId: number): Promise<{ ok: boolean }> {
       const to = m.to.map((r) => (r.name ? `${r.name} <${r.address}>` : r.address)).join(', ');
       const dateStr = m.date ? new Date(m.date).toLocaleString() : '';
       const body = m.bodyHtml
-        ? m.bodyHtml.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+        ? m.bodyHtml
+            .replace(/<(script|iframe|object|embed|form)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+            .replace(/<(script|iframe|object|embed|form|link|meta|base)\b[^>]*>/gi, '')
+            .replace(/\s+\bon[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
         : `<pre style="white-space:pre-wrap;font-family:inherit;margin:0">${escapePrintHtml(m.bodyText ?? m.snippet ?? '')}</pre>`;
       return `
         <article class="msg">
@@ -207,6 +210,7 @@ async function printThreadWindow(threadId: number): Promise<{ ok: boolean }> {
 <html>
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;" />
 <title>${escapePrintHtml(detail.subject || '(No subject)')}</title>
 <style>
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #111; margin: 28px; font-size: 13px; line-height: 1.5; }

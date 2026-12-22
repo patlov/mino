@@ -207,4 +207,58 @@ describe('sanitizeEmailHtml', () => {
     ]);
     expect(result.html).toContain('[⚠ goes to phish.test]');
   });
+
+  it('preserves sanitized <head><style> blocks, detects rich HTML, and hides 1x1 tracking pixels', () => {
+    const raw = `<!doctype html>
+<html>
+<head>
+  <style>
+    @import url("https://evil.example/a.css");
+    .btn { background-color: #2563eb; color: #fff; padding: 12px 20px; }
+    .hero { background-image: url("https://tracker.example/bg.png"); }
+  </style>
+</head>
+<body bgcolor="#f4f4f5">
+  <table width="600"><tr><td>
+    <a class="btn" href="https://shop.example/order">Track order</a>
+    <img src="https://tracker.example/open.gif" width="1" height="1">
+    <img src="https://cdn.example/banner.png" width="600" height="200" alt="Banner">
+  </td></tr></table>
+</body>
+</html>`;
+
+    const result = sanitizeEmailHtml(raw, { allowRemoteImages: false, cidMap: {} });
+    expect(result.isRichHtml).toBe(true);
+    expect(result.bodyBackground).toBe('#f4f4f5');
+    expect(result.headStyles?.length).toBe(1);
+    expect(result.headStyles?.[0]).toContain('.btn { background-color: #2563eb;');
+    expect(result.headStyles?.[0]).not.toContain('@import');
+    expect(result.headStyles?.[0]).not.toContain('tracker.example/bg.png');
+    expect(result.html).toContain('data-tracking-pixel="true"');
+
+    const doc = buildReaderSrcDoc(result.html, false, {
+      headStyles: result.headStyles,
+      isRichHtml: result.isRichHtml,
+      bodyBackground: result.bodyBackground,
+    });
+    expect(doc).toContain('color-scheme: light;');
+    expect(doc).toContain('background: #f4f4f5;');
+    expect(doc).toContain('<style>.btn { background-color: #2563eb;');
+    expect(doc).toContain('img[data-tracking-pixel="true"]');
+  });
+
+  it('uses light paper canvas when email sets explicit dark inline text color without a background', () => {
+    const mnetHtml =
+      '<div style="color:#000000"><p>Guten Tag,</p><p>mit dieser E-Mail senden wir Ihnen: M-net FTTH.</p><a href="https://www.m-net.de">www.m-net.de</a></div>';
+    const result = sanitizeEmailHtml(mnetHtml, { allowRemoteImages: false, cidMap: {} });
+    expect(result.isRichHtml).toBe(true);
+
+    const doc = buildReaderSrcDoc(result.html, false, {
+      headStyles: result.headStyles,
+      isRichHtml: result.isRichHtml,
+      bodyBackground: result.bodyBackground,
+    });
+    expect(doc).toContain('color-scheme: light;');
+    expect(doc).toContain('background: #ffffff;');
+  });
 });

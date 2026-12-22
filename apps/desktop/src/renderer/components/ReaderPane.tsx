@@ -483,7 +483,11 @@ function ConversationMessageCard({
     if (!sanitized) {
       return '';
     }
-    return buildReaderSrcDoc(sanitized.html, allowRemoteImages);
+    return buildReaderSrcDoc(sanitized.html, allowRemoteImages, {
+      headStyles: sanitized.headStyles,
+      isRichHtml: sanitized.isRichHtml,
+      bodyBackground: sanitized.bodyBackground,
+    });
   }, [sanitized, allowRemoteImages]);
 
   async function handleOpenAttachment(attachmentId: number) {
@@ -827,7 +831,9 @@ function ConversationMessageCard({
                 ? 'w-full border-0'
                 : fillAvailableHeight
                   ? 'min-h-[360px] w-full flex-1 border-0'
-                  : 'h-[400px] w-full border-0'
+                  : sanitized?.isRichHtml
+                    ? 'h-[640px] w-full border-0'
+                    : 'h-[400px] w-full border-0'
             }
             title={`Email body from ${senderName}`}
           />
