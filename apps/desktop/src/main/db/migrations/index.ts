@@ -329,4 +329,14 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE accounts_new RENAME TO accounts;
     `,
   },
+  {
+    version: 8,
+    name: '0008_daily_driver_features',
+    sql: `
+      ALTER TABLE accounts ADD COLUMN signature TEXT NOT NULL DEFAULT '';
+      ALTER TABLE messages ADD COLUMN bcc_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE threads ADD COLUMN snoozed_until INTEGER;
+      CREATE INDEX idx_threads_snoozed_until ON threads(snoozed_until) WHERE snoozed_until IS NOT NULL;
+    `,
+  },
 ];

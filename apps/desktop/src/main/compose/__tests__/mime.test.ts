@@ -128,6 +128,65 @@ describe('buildRfc2822Mime', () => {
     expect(parsed.text?.trim()).toBe('Plain body');
     expect(parsed.html).toContain('<p>HTML body</p>');
   });
+
+  it('includes Bcc header in RFC 2822 MIME and allows empty To when Bcc is present', async () => {
+    const { mime } = await buildRfc2822Mime({
+      from: { name: 'Patrick', address: 'patrick@example.com' },
+      to: [],
+      cc: [],
+      bcc: ['hidden-1@studio.example', ' hidden-2@studio.example '],
+      subject: 'Blind copy update',
+      bodyText: 'Hello everyone',
+      bodyHtml: '<p>Hello everyone</p>',
+    });
+
+    const rawText = mime.toString('utf8');
+    expect(rawText).toMatch(/^Bcc:/im);
+
+    const parsed = await simpleParser(mime);
+    const bccAddrs = (
+      Array.isArray(parsed.bcc) ? parsed.bcc : parsed.bcc ? [parsed.bcc] : []
+    ).flatMap((a) => a.value.map((v) => v.address));
+    expect(bccAddrs).toEqual(['hidden-1@studio.example', 'hidden-2@studio.example']);
+  });
+
+  it('builds text/calendar; method=REPLY MIME part when icalEvent is provided', async () => {
+    const icsReply = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Mino//Mail//EN',
+      'METHOD:REPLY',
+      'BEGIN:VEVENT',
+      'UID:event-123@example.com',
+      'ATTENDEE;PARTSTAT=ACCEPTED:mailto:patrick@example.com',
+      'SUMMARY:Design Sync',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+
+    const { mime } = await buildRfc2822Mime({
+      from: { name: 'Patrick', address: 'patrick@example.com' },
+      to: ['organizer@example.com'],
+      subject: 'Accepted: Design Sync',
+      bodyText: 'Patrick has accepted this invitation.',
+      bodyHtml: '',
+      inReplyTo: '<invite-1@example.com>',
+      references: ['<invite-1@example.com>'],
+      icalEvent: {
+        method: 'REPLY',
+        content: icsReply,
+      },
+    });
+
+    const rawText = mime.toString('utf8');
+    expect(rawText).toMatch(/Content-Type:\s*text\/calendar;[^\r\n]*method=REPLY/i);
+    expect(rawText).toContain('METHOD:REPLY');
+    expect(rawText).toContain('PARTSTAT=ACCEPTED');
+
+    const parsed = await simpleParser(mime);
+    expect(parsed.inReplyTo).toBe('<invite-1@example.com>');
+    expect(parsed.text).toContain('Patrick has accepted this invitation.');
+  });
 });
 
 describe('buildReplyContext', () => {

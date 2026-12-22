@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import type { ActionResult } from '../../shared/ipc.js';
+import type { ActionResult, EmptyFolderResult } from '../../shared/ipc.js';
 import type { MailDatabase } from '../db/index.js';
 import {
   type ActionMessageSnapshot,
   countPendingOutboxOps,
   deleteOutboxOp,
+  emptyFolderLocal,
   enqueueOutboxOp,
   ensureAccountFolderId,
   getMessagesForThreads,
@@ -15,6 +16,8 @@ import {
   remapMessageRemoteIds,
   resetOutboxAttempts,
   setMessageFolder,
+  snoozeThreadsLocal,
+  unsnoozeThreadsLocal,
 } from '../db/queries.js';
 import type { MailProvider, OutboxOp } from '../providers/types.js';
 
@@ -30,6 +33,7 @@ interface UndoEntry {
   expiresAt: number;
   snapshots: ActionMessageSnapshot[];
   queuedOps: QueuedOpRecord[];
+  snoozeSnapshots?: Array<{ threadId: number; previousUntil: number | null }>;
 }
 
 export interface OutboxServiceOptions {
@@ -68,6 +72,7 @@ function buildInverseOp(op: OutboxOp, restoreInbox?: boolean): OutboxOp | null {
       return { type: 'unspam', remoteIds: op.remoteIds };
     case 'unspam':
       return { type: 'spam', remoteIds: op.remoteIds };
+    case 'delete_permanently':
     case 'move':
       return null;
   }
@@ -300,6 +305,94 @@ export class OutboxActionService {
     return this.markThreadsRead(threadIds, true, `Marked ${title} read`);
   }
 
+  snoozeThreads(threadIds: number[], untilMs: number): ActionResult {
+    const uniqueIds = Array.from(new Set(threadIds));
+    const actionId = randomUUID();
+    if (uniqueIds.length === 0) {
+      return { actionId, label: 'Snoozed', affectedThreads: 0, undoable: false };
+    }
+
+    const placeholders = uniqueIds.map(() => '?').join(',');
+    const prevRows = this.db
+      .prepare(
+        `SELECT id, snoozed_until AS snoozedUntil FROM threads WHERE id IN (${placeholders})`,
+      )
+      .all(...uniqueIds) as Array<{ id: number; snoozedUntil: number | null }>;
+
+    const affected = snoozeThreadsLocal(this.db, uniqueIds, untilMs);
+    const formatted = new Date(untilMs).toLocaleString([], {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+    const label =
+      affected <= 1
+        ? `Snoozed until ${formatted}`
+        : `Snoozed ${affected} conversations until ${formatted}`;
+
+    this.pruneExpiredUndo();
+    this.undoEntries.set(actionId, {
+      actionId,
+      label,
+      expiresAt: Date.now() + this.undoWindowMs,
+      snapshots: [],
+      queuedOps: [],
+      snoozeSnapshots: prevRows.map((r) => ({ threadId: r.id, previousUntil: r.snoozedUntil })),
+    });
+    this.opts.onThreadsChanged?.('*');
+    return { actionId, label, affectedThreads: affected, undoable: affected > 0 };
+  }
+
+  unsnoozeThreads(threadIds: number[]): ActionResult {
+    const uniqueIds = Array.from(new Set(threadIds));
+    const actionId = randomUUID();
+    if (uniqueIds.length === 0) {
+      return { actionId, label: 'Unsnoozed', affectedThreads: 0, undoable: false };
+    }
+
+    const placeholders = uniqueIds.map(() => '?').join(',');
+    const prevRows = this.db
+      .prepare(
+        `SELECT id, snoozed_until AS snoozedUntil FROM threads WHERE id IN (${placeholders})`,
+      )
+      .all(...uniqueIds) as Array<{ id: number; snoozedUntil: number | null }>;
+
+    const affected = unsnoozeThreadsLocal(this.db, uniqueIds);
+    const label =
+      affected <= 1 ? 'Moved back to Inbox' : `Moved ${affected} snoozed conversations to Inbox`;
+
+    this.pruneExpiredUndo();
+    this.undoEntries.set(actionId, {
+      actionId,
+      label,
+      expiresAt: Date.now() + this.undoWindowMs,
+      snapshots: [],
+      queuedOps: [],
+      snoozeSnapshots: prevRows.map((r) => ({ threadId: r.id, previousUntil: r.snoozedUntil })),
+    });
+    this.opts.onThreadsChanged?.('*');
+    return { actionId, label, affectedThreads: affected, undoable: affected > 0 };
+  }
+
+  emptyFolder(folder: 'trash' | 'spam', accountId?: string | null): EmptyFolderResult {
+    const res = emptyFolderLocal(this.db, folder, accountId);
+    if (res.deletedMessages > 0) {
+      for (const [accId, remoteIds] of res.remoteIdsByAccount.entries()) {
+        if (remoteIds.length > 0) {
+          enqueueOutboxOp(this.db, accId, { type: 'delete_permanently', remoteIds });
+          void this.flushAccount(accId);
+        }
+      }
+      this.opts.onThreadsChanged?.(accountId ?? '*');
+    }
+    return {
+      deletedThreads: res.deletedThreads,
+      deletedMessages: res.deletedMessages,
+    };
+  }
+
   undo(actionId: string): { ok: boolean; label?: string } {
     this.pruneExpiredUndo();
     const entry = this.undoEntries.get(actionId);
@@ -312,6 +405,12 @@ export class OutboxActionService {
     const touchedAccounts = new Set<string>();
 
     const tx = this.db.transaction(() => {
+      if (entry.snoozeSnapshots && entry.snoozeSnapshots.length > 0) {
+        const restoreSnooze = this.db.prepare('UPDATE threads SET snoozed_until = ? WHERE id = ?');
+        for (const s of entry.snoozeSnapshots) {
+          restoreSnooze.run(s.previousUntil, s.threadId);
+        }
+      }
       const restore = this.db.prepare(
         'UPDATE messages SET in_inbox = ?, is_read = ?, is_starred = ? WHERE id = ?',
       );

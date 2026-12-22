@@ -4,12 +4,16 @@ import type {
   AgentRule,
   AllowedImageSender,
   AppSettings,
+  CalendarRsvpResult,
+  CalendarRsvpStatus,
   ClassifierProgress,
   ComposeAttachmentInput,
+  ComposeDraftInput,
   ComposeMode,
   DraftRecord,
   HealthResponse,
   MailboxFolderView,
+  MailtoPayload,
   MoveSenderInput,
   PaperCutContext,
   RerunClassifierResult,
@@ -19,6 +23,7 @@ import type {
   TestAiClassifierResult,
   ThreadDetail,
   ThreadListItem,
+  UnsubscribeResult,
   UpdateAppSettingsInput,
   UpdateCheckResult,
   UpdateInstallProgress,
@@ -27,7 +32,13 @@ import type {
 export type ActiveView = 'inbox' | 'starred' | 'search' | MailboxFolderView;
 
 export function isFolderView(view: ActiveView): view is MailboxFolderView {
-  return view === 'sent' || view === 'archive' || view === 'spam' || view === 'trash';
+  return (
+    view === 'sent' ||
+    view === 'archive' ||
+    view === 'spam' ||
+    view === 'trash' ||
+    view === 'snoozed'
+  );
 }
 
 export const EMPTY_FOLDER_THREADS: Record<MailboxFolderView, ThreadListItem[]> = {
@@ -35,6 +46,7 @@ export const EMPTY_FOLDER_THREADS: Record<MailboxFolderView, ThreadListItem[]> =
   archive: [],
   spam: [],
   trash: [],
+  snoozed: [],
 };
 
 export interface ComposerState {
@@ -44,6 +56,7 @@ export interface ComposerState {
   accountId: string;
   to: string[];
   cc: string[];
+  bcc: string[];
   subject: string;
   bodyHtml: string;
   bodyText: string;
@@ -52,6 +65,15 @@ export interface ComposerState {
   quotedText: string;
   quotedHtml: string;
   attachments?: ComposeAttachmentInput[];
+}
+
+export interface PendingSendState {
+  id: string;
+  input: ComposeDraftInput;
+  composerSnapshot: ComposerState;
+  expiresAt: number;
+  delaySec: number;
+  recipientSummary: string;
 }
 
 export interface ToastState {
@@ -101,6 +123,7 @@ export interface MailStoreState {
   showCommandPalette: boolean;
   movePopoverNonce: number;
   toast: ToastState | null;
+  pendingSend: PendingSendState | null;
   outboxCount: number;
   hoveredLinkUrl: string;
   updateInfo: UpdateCheckResult | null;
@@ -132,17 +155,31 @@ export interface MailStoreState {
   showToast: (label: string, actionId?: string, undoable?: boolean) => void;
   dismissToast: () => void;
   openNewComposer: () => void;
+  openMailtoComposer: (payload: MailtoPayload) => void;
   openReplyComposer: (messageId: number, mode: 'reply' | 'reply-all' | 'forward') => Promise<void>;
   openSmartDraftReply: (messageId: number, threadId: number, instruction?: string) => Promise<void>;
   openDraftComposer: (draft: DraftRecord) => Promise<void>;
   closeComposer: () => void;
   setComposerDraftId: (draftId: number) => void;
+  queueSendMail: (input: ComposeDraftInput, composerSnapshot: ComposerState) => Promise<void>;
+  cancelPendingSend: () => void;
+  flushPendingSendNow: () => Promise<void>;
   archiveThreads: (threadIds: number[]) => Promise<void>;
   starThreads: (threadIds: number[], starred: boolean) => Promise<void>;
   markThreadsRead: (threadIds: number[], read: boolean) => Promise<void>;
   trashThreads: (threadIds: number[]) => Promise<void>;
   markThreadsSpam: (threadIds: number[]) => Promise<void>;
   restoreThreadsToInbox: (threadIds: number[]) => Promise<void>;
+  snoozeThreads: (threadIds: number[], untilMs: number) => Promise<void>;
+  unsnoozeThreads: (threadIds: number[]) => Promise<void>;
+  emptyFolder: (folder: 'trash' | 'spam') => Promise<void>;
+  updateAccountSignature: (accountId: string, signature: string) => Promise<void>;
+  unsubscribeMessage: (messageId: number) => Promise<UnsubscribeResult>;
+  respondCalendarInvite: (
+    messageId: number,
+    status: CalendarRsvpStatus,
+  ) => Promise<CalendarRsvpResult>;
+  printThread: (threadId: number) => Promise<void>;
   archiveStack: (stackKey: string) => Promise<void>;
   markStackRead: (stackKey: string) => Promise<void>;
   undoLastAction: () => Promise<void>;
@@ -240,6 +277,7 @@ function applyReadStateToState(
       archive: updateList(state.folderThreads.archive),
       spam: updateList(state.folderThreads.spam),
       trash: updateList(state.folderThreads.trash),
+      snoozed: updateList(state.folderThreads.snoozed),
     },
     searchResults: updateList(state.searchResults),
     threadDetails: nextThreadDetails,
@@ -247,6 +285,24 @@ function applyReadStateToState(
 }
 
 let remoteSearchNonce = 0;
+let pendingSendTimer: ReturnType<typeof setTimeout> | null = null;
+
+function buildInitialSignatureBody(signature: string | undefined): {
+  bodyText: string;
+  bodyHtml: string;
+} {
+  const clean = signature?.trim();
+  if (!clean) return { bodyText: '', bodyHtml: '' };
+  const escaped = clean
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\n/g, '<br>');
+  return {
+    bodyText: `\n\n-- \n${clean}`,
+    bodyHtml: `<p></p><p>-- <br>${escaped}</p>`,
+  };
+}
 
 export const useMailStore = create<MailStoreState>((set, get) => ({
   accounts: [],
@@ -285,6 +341,7 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
   showCommandPalette: false,
   movePopoverNonce: 0,
   toast: null,
+  pendingSend: null,
   outboxCount: 0,
   hoveredLinkUrl: '',
   updateInfo: null,
@@ -364,6 +421,8 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
       archiveThreads,
       spamThreads,
       trashThreads,
+      snoozedThreads,
+      accounts,
       outboxCount,
       drafts,
     ] = await Promise.all([
@@ -373,6 +432,8 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
       window.mail.listFolderThreads('archive', selectedAccountId),
       window.mail.listFolderThreads('spam', selectedAccountId),
       window.mail.listFolderThreads('trash', selectedAccountId),
+      window.mail.listFolderThreads('snoozed', selectedAccountId),
+      window.mail.listAccounts(),
       window.mail.getOutboxCount(),
       window.mail.listDrafts(selectedAccountId),
     ]);
@@ -387,6 +448,7 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
       archive: archiveThreads,
       spam: spamThreads,
       trash: trashThreads,
+      snoozed: snoozedThreads,
     };
 
     const currentSelectedId = get().selectedThreadId;
@@ -425,6 +487,7 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
       }
       const nextSelectedIds = state.selectedThreadIds.filter((id) => visibleIds.has(id));
       return {
+        accounts,
         personalThreads: inbox.personal,
         stackGroups: inbox.stacks,
         starredThreads,
@@ -690,22 +753,62 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
       get().showToast('Connect an account before composing', undefined, false);
       return;
     }
-    const defaultAccountId =
-      selectedAccountId && accounts.some((a) => a.id === selectedAccountId)
-        ? selectedAccountId
-        : (accounts[0]?.id ?? '');
+    const defaultAccount =
+      (selectedAccountId && accounts.find((a) => a.id === selectedAccountId)) || accounts[0];
+    const sig = buildInitialSignatureBody(defaultAccount?.signature);
 
     set((state) => ({
       composerSessionId: state.composerSessionId + 1,
       composer: {
         mode: 'new',
         inlineThreadId: null,
-        accountId: defaultAccountId,
+        accountId: defaultAccount?.id ?? '',
         to: [],
         cc: [],
+        bcc: [],
         subject: '',
-        bodyHtml: '',
-        bodyText: '',
+        bodyHtml: sig.bodyHtml,
+        bodyText: sig.bodyText,
+        inReplyTo: null,
+        references: [],
+        quotedText: '',
+        quotedHtml: '',
+      },
+    }));
+  },
+
+  openMailtoComposer: (payload) => {
+    const { accounts, selectedAccountId } = get();
+    if (accounts.length === 0) {
+      get().showToast('Connect an account before composing', undefined, false);
+      return;
+    }
+    const defaultAccount =
+      (selectedAccountId && accounts.find((a) => a.id === selectedAccountId)) || accounts[0];
+    const sig = buildInitialSignatureBody(defaultAccount?.signature);
+    const bodyText = payload.body
+      ? sig.bodyText
+        ? `${payload.body}${sig.bodyText}`
+        : payload.body
+      : sig.bodyText;
+    const escapeHtml = (str: string) =>
+      str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const bodyHtml = payload.body
+      ? `<p>${escapeHtml(payload.body).replace(/\n/g, '<br>')}</p>${sig.bodyHtml}`
+      : sig.bodyHtml;
+
+    set((state) => ({
+      composerSessionId: state.composerSessionId + 1,
+      composer: {
+        mode: 'new',
+        inlineThreadId: null,
+        accountId: defaultAccount?.id ?? '',
+        to: payload.to,
+        cc: payload.cc,
+        bcc: payload.bcc,
+        subject: payload.subject,
+        bodyHtml,
+        bodyText,
         inReplyTo: null,
         references: [],
         quotedText: '',
@@ -731,17 +834,21 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
     }
 
     const fallbackAccountId = get().selectedAccountId ?? get().accounts[0]?.id ?? '';
+    const resolvedAccountId = ctx.accountId || fallbackAccountId;
+    const acc = get().accounts.find((a) => a.id === resolvedAccountId);
+    const sig = buildInitialSignatureBody(acc?.signature);
     set((state) => ({
       composerSessionId: state.composerSessionId + 1,
       composer: {
         mode,
         inlineThreadId,
-        accountId: ctx.accountId || fallbackAccountId,
+        accountId: resolvedAccountId,
         to: ctx.to,
         cc: ctx.cc,
+        bcc: [],
         subject: ctx.subject,
-        bodyHtml: '',
-        bodyText: '',
+        bodyHtml: sig.bodyHtml,
+        bodyText: sig.bodyText,
         inReplyTo: ctx.inReplyTo,
         references: ctx.references,
         quotedText: ctx.quotedText,
@@ -771,23 +878,29 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
 
       const escapeHtml = (str: string) =>
         str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      const bodyHtml = draft.bodyText
-        .split(/\n{2,}/)
-        .map((para) => `<p>${escapeHtml(para).replace(/\n/g, '<br>')}</p>`)
-        .join('');
-
       const fallbackAccountId = get().selectedAccountId ?? get().accounts[0]?.id ?? '';
+      const resolvedAccountId = ctx.accountId || fallbackAccountId;
+      const acc = get().accounts.find((a) => a.id === resolvedAccountId);
+      const sig = buildInitialSignatureBody(acc?.signature);
+      const bodyHtml =
+        draft.bodyText
+          .split(/\n{2,}/)
+          .map((para) => `<p>${escapeHtml(para).replace(/\n/g, '<br>')}</p>`)
+          .join('') + sig.bodyHtml;
+      const bodyText = draft.bodyText + sig.bodyText;
+
       set((state) => ({
         composerSessionId: state.composerSessionId + 1,
         composer: {
           mode: 'reply',
           inlineThreadId,
-          accountId: ctx.accountId || fallbackAccountId,
+          accountId: resolvedAccountId,
           to: ctx.to,
           cc: ctx.cc,
+          bcc: [],
           subject: ctx.subject,
           bodyHtml,
-          bodyText: draft.bodyText,
+          bodyText,
           inReplyTo: ctx.inReplyTo,
           references: ctx.references,
           quotedText: ctx.quotedText,
@@ -848,6 +961,7 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
         accountId: draft.accountId || fallbackAccountId,
         to: draft.to,
         cc: draft.cc,
+        bcc: draft.bcc ?? [],
         subject: draft.subject,
         bodyHtml: draft.bodyHtml,
         bodyText: draft.bodyText,
@@ -876,6 +990,104 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
         },
       };
     });
+  },
+
+  queueSendMail: async (input, composerSnapshot) => {
+    // If another send is still pending, flush it immediately before queueing the new one.
+    if (get().pendingSend) {
+      await get().flushPendingSendNow();
+    }
+
+    const delaySec = Math.max(0, Math.min(30, get().settings?.undoSendDelaySec ?? 5));
+    const dispatchNow = async (sendInput: ComposeDraftInput, snapshot: ComposerState) => {
+      try {
+        await window.mail.sendMail(sendInput);
+        await get().refreshDrafts();
+        await get().refreshInbox();
+        get().showToast('Message sent', undefined, false);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        set((state) => ({
+          composerSessionId: state.composerSessionId + 1,
+          composer: snapshot,
+        }));
+        get().showToast(`Send failed: ${msg}`, undefined, false);
+      }
+    };
+
+    if (delaySec === 0) {
+      set({ composer: null });
+      await dispatchNow(input, composerSnapshot);
+      return;
+    }
+
+    const recipients = [...input.to, ...input.cc, ...(input.bcc ?? [])];
+    const recipientSummary =
+      recipients.length === 1
+        ? recipients[0]
+        : `${recipients[0] ?? 'recipients'} +${recipients.length - 1}`;
+    const sendId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    set({
+      composer: null,
+      pendingSend: {
+        id: sendId,
+        input,
+        composerSnapshot,
+        expiresAt: Date.now() + delaySec * 1000,
+        delaySec,
+        recipientSummary,
+      },
+    });
+
+    if (pendingSendTimer) {
+      clearTimeout(pendingSendTimer);
+    }
+    pendingSendTimer = setTimeout(() => {
+      pendingSendTimer = null;
+      const current = get().pendingSend;
+      if (!current || current.id !== sendId) return;
+      set({ pendingSend: null });
+      void dispatchNow(current.input, current.composerSnapshot);
+    }, delaySec * 1000);
+  },
+
+  cancelPendingSend: () => {
+    if (pendingSendTimer) {
+      clearTimeout(pendingSendTimer);
+      pendingSendTimer = null;
+    }
+    const current = get().pendingSend;
+    if (!current) return;
+    set((state) => ({
+      pendingSend: null,
+      composerSessionId: state.composerSessionId + 1,
+      composer: current.composerSnapshot,
+    }));
+    get().showToast('Send cancelled — draft restored', undefined, false);
+  },
+
+  flushPendingSendNow: async () => {
+    if (pendingSendTimer) {
+      clearTimeout(pendingSendTimer);
+      pendingSendTimer = null;
+    }
+    const current = get().pendingSend;
+    if (!current) return;
+    set({ pendingSend: null });
+    try {
+      await window.mail.sendMail(current.input);
+      await get().refreshDrafts();
+      await get().refreshInbox();
+      get().showToast('Message sent', undefined, false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set((state) => ({
+        composerSessionId: state.composerSessionId + 1,
+        composer: current.composerSnapshot,
+      }));
+      get().showToast(`Send failed: ${msg}`, undefined, false);
+    }
   },
 
   archiveThreads: async (threadIds) => {
@@ -947,6 +1159,80 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
     }));
     get().showToast(res.label, res.actionId, res.undoable);
     await get().refreshInbox();
+  },
+
+  snoozeThreads: async (threadIds, untilMs) => {
+    if (threadIds.length === 0) {
+      return;
+    }
+    const res = await window.mail.snoozeThreads(threadIds, untilMs);
+    const removedSet = new Set(threadIds);
+    set((state) => ({
+      selectedThreadIds: state.selectedThreadIds.filter((id) => !removedSet.has(id)),
+    }));
+    get().showToast(res.label, res.actionId, res.undoable);
+    await get().refreshInbox();
+  },
+
+  unsnoozeThreads: async (threadIds) => {
+    if (threadIds.length === 0) {
+      return;
+    }
+    const res = await window.mail.unsnoozeThreads(threadIds);
+    const removedSet = new Set(threadIds);
+    set((state) => ({
+      selectedThreadIds: state.selectedThreadIds.filter((id) => !removedSet.has(id)),
+    }));
+    get().showToast(res.label, res.actionId, res.undoable);
+    await get().refreshInbox();
+  },
+
+  emptyFolder: async (folder) => {
+    const selectedAccountId = get().selectedAccountId;
+    const res = await window.mail.emptyFolder(folder, selectedAccountId);
+    const label =
+      res.deletedMessages > 0
+        ? `Permanently deleted ${res.deletedMessages} message${res.deletedMessages === 1 ? '' : 's'} from ${folder === 'trash' ? 'Trash' : 'Junk'}`
+        : `${folder === 'trash' ? 'Trash' : 'Junk'} is already empty`;
+    get().showToast(label, undefined, false);
+    await get().refreshInbox();
+  },
+
+  updateAccountSignature: async (accountId, signature) => {
+    const updated = await window.mail.updateAccountSignature(accountId, signature);
+    if (updated) {
+      set((state) => ({
+        accounts: state.accounts.map((a) => (a.id === updated.id ? updated : a)),
+      }));
+      get().showToast('Saved email signature', undefined, false);
+    }
+  },
+
+  unsubscribeMessage: async (messageId) => {
+    const res = await window.mail.unsubscribeMessage(messageId);
+    if (res.ok && res.method === 'mailto' && res.message.toLowerCase().startsWith('mailto:')) {
+      const addr = res.message.slice(7).split('?')[0] ?? '';
+      get().openMailtoComposer({
+        to: addr ? [addr] : [],
+        cc: [],
+        bcc: [],
+        subject: 'Unsubscribe',
+        body: 'Please unsubscribe me from this mailing list.',
+      });
+      return { ...res, message: `Opened unsubscribe draft to ${addr}` };
+    }
+    get().showToast(res.message, undefined, false);
+    return res;
+  },
+
+  respondCalendarInvite: async (messageId, status) => {
+    const res = await window.mail.respondCalendarInvite({ messageId, status });
+    get().showToast(res.message, undefined, false);
+    return res;
+  },
+
+  printThread: async (threadId) => {
+    await window.mail.printThread(threadId);
   },
 
   archiveStack: async (stackKey) => {

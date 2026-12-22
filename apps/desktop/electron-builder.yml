@@ -18,6 +18,11 @@ mac:
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
   notarize: false
+  extendInfo:
+    CFBundleURLTypes:
+      - CFBundleURLName: Email Address
+        CFBundleURLSchemes:
+          - mailto
   target:
     - target: dmg
       arch:

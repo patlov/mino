@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ThreadListItem } from '../../shared/ipc.js';
+import { getSnoozePresets } from '../lib/snoozePresets.js';
 import { useMailStore } from '../store.js';
 import { buildInboxDisplayRows, getRowStack, getRowThread } from './MessageList.js';
 
@@ -70,6 +71,10 @@ export function CommandPalette() {
   const trashThreads = useMailStore((s) => s.trashThreads);
   const markThreadsSpam = useMailStore((s) => s.markThreadsSpam);
   const restoreThreadsToInbox = useMailStore((s) => s.restoreThreadsToInbox);
+  const snoozeThreads = useMailStore((s) => s.snoozeThreads);
+  const unsnoozeThreads = useMailStore((s) => s.unsnoozeThreads);
+  const emptyFolder = useMailStore((s) => s.emptyFolder);
+  const printThread = useMailStore((s) => s.printThread);
   const archiveStack = useMailStore((s) => s.archiveStack);
   const undoLastAction = useMailStore((s) => s.undoLastAction);
   const rerunClassifier = useMailStore((s) => s.rerunClassifier);
@@ -114,6 +119,7 @@ export function CommandPalette() {
       ...starredThreads,
       ...folderThreads.sent,
       ...folderThreads.archive,
+      ...folderThreads.snoozed,
       ...folderThreads.spam,
       ...folderThreads.trash,
       ...searchResults,
@@ -294,6 +300,42 @@ export function CommandPalette() {
       run: () => markThreadsRead(targetThreadIds, anyUnread),
     });
 
+    if (targetThreadIds.length > 0 && activeView !== 'trash' && activeView !== 'spam') {
+      list.push({
+        id: 'snooze-tomorrow',
+        label: 'Snooze until tomorrow',
+        keywords: 'snooze later remind wake tomorrow morning defer',
+        shortcut: ['H'],
+        run: () => {
+          const tomorrowPreset = getSnoozePresets()[1];
+          if (tomorrowPreset) {
+            return snoozeThreads(targetThreadIds, tomorrowPreset.getTimestamp());
+          }
+          return undefined;
+        },
+      });
+    }
+
+    if (activeView === 'snoozed' && targetThreadIds.length > 0) {
+      list.push({
+        id: 'unsnooze-inbox',
+        label: 'Unsnooze to Inbox',
+        keywords: 'unsnooze wake restore move inbox',
+        run: () => unsnoozeThreads(targetThreadIds),
+      });
+    }
+
+    const printTargetId = singleTargetThread?.id ?? selectedThreadId;
+    if (printTargetId !== null) {
+      list.push({
+        id: 'print-thread',
+        label: 'Print conversation / Save PDF',
+        keywords: 'print pdf save export conversation thread',
+        shortcut: ['⌘', 'P'],
+        run: () => printThread(printTargetId),
+      });
+    }
+
     if (activeView === 'spam') {
       list.push({
         id: 'not-junk',
@@ -368,6 +410,26 @@ export function CommandPalette() {
       });
     }
 
+    if (folderThreads.trash.length > 0) {
+      list.push({
+        id: 'empty-trash',
+        label: 'Empty Trash',
+        keywords: 'empty trash delete permanently purge clear bin',
+        danger: true,
+        run: () => {
+          const count = folderThreads.trash.length;
+          if (
+            window.confirm(
+              `Permanently delete ${count} conversation${count === 1 ? '' : 's'} in Trash? This cannot be undone.`,
+            )
+          ) {
+            return emptyFolder('trash');
+          }
+          return undefined;
+        },
+      });
+    }
+
     list.push(
       {
         id: 'go-inbox',
@@ -396,6 +458,13 @@ export function CommandPalette() {
         keywords: 'navigate view archive all mail archived',
         shortcut: ['G', 'A'],
         run: () => setActiveView('archive'),
+      },
+      {
+        id: 'go-snoozed',
+        label: 'Go to Snoozed',
+        keywords: 'navigate view snoozed later remind wake',
+        shortcut: ['G', 'Z'],
+        run: () => setActiveView('snoozed'),
       },
       {
         id: 'go-junk',
@@ -497,6 +566,10 @@ export function CommandPalette() {
     trashThreads,
     markThreadsSpam,
     restoreThreadsToInbox,
+    snoozeThreads,
+    unsnoozeThreads,
+    emptyFolder,
+    printThread,
     selectThread,
     requestMovePopover,
     undoLastAction,

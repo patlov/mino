@@ -282,6 +282,106 @@ describe('GmailProvider sync, history fallback, MIME body, and unified inbox', (
     ]);
   });
 
+  it('permanently deletes messages via batchDelete (chunked at 500), falls back on 400, and handles 403 gracefully', async () => {
+    const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      calls.push({
+        url,
+        method: init?.method ?? 'GET',
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      });
+      return new Response(null, { status: 204 });
+    }) as unknown as typeof fetch;
+
+    const provider = new GmailProvider({
+      email: 'me@gmail.com',
+      oauth: { clientId: 'cid' },
+      tokens: { accessToken: 'tok', refreshToken: 'ref', expiresAt: Date.now() + 3_600_000 },
+      apiBaseUrl: 'https://mock.local/gmail/v1/users/me',
+      fetchImpl: mockFetch,
+    });
+
+    const largeIds = Array.from({ length: 502 }, (_, i) => `gm-${i + 1}`);
+    await provider.apply({ type: 'delete_permanently', remoteIds: largeIds });
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toEqual({
+      url: 'https://mock.local/gmail/v1/users/me/messages/batchDelete',
+      method: 'POST',
+      body: { ids: largeIds.slice(0, 500) },
+    });
+    expect(calls[1]).toEqual({
+      url: 'https://mock.local/gmail/v1/users/me/messages/batchDelete',
+      method: 'POST',
+      body: { ids: largeIds.slice(500) },
+    });
+
+    // Falls back to individual DELETE when batchDelete fails with 400
+    const fallbackCalls: Array<{ url: string; method: string }> = [];
+    const fallbackFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const method = init?.method ?? 'GET';
+      fallbackCalls.push({ url, method });
+      if (url.endsWith('/messages/batchDelete')) {
+        return new Response('Bad Request', { status: 400 });
+      }
+      if (url.endsWith('/messages/gm-missing')) {
+        return new Response('Not Found', { status: 404 });
+      }
+      return new Response(null, { status: 204 });
+    }) as unknown as typeof fetch;
+
+    const fallbackProvider = new GmailProvider({
+      email: 'me@gmail.com',
+      oauth: { clientId: 'cid' },
+      tokens: { accessToken: 'tok', refreshToken: 'ref', expiresAt: Date.now() + 3_600_000 },
+      apiBaseUrl: 'https://mock.local/gmail/v1/users/me',
+      fetchImpl: fallbackFetch,
+    });
+
+    await expect(
+      fallbackProvider.apply({
+        type: 'delete_permanently',
+        remoteIds: ['gm-ok', 'gm-missing'],
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(fallbackCalls).toEqual([
+      { url: 'https://mock.local/gmail/v1/users/me/messages/batchDelete', method: 'POST' },
+      { url: 'https://mock.local/gmail/v1/users/me/messages/gm-ok', method: 'DELETE' },
+      { url: 'https://mock.local/gmail/v1/users/me/messages/gm-missing', method: 'DELETE' },
+    ]);
+
+    // Handles 403 (e.g. gmail.modify scope without permanent delete) gracefully without throwing
+    const forbiddenCalls: Array<{ url: string; method: string }> = [];
+    const forbiddenFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      forbiddenCalls.push({ url, method: init?.method ?? 'GET' });
+      return new Response('Insufficient Permission', { status: 403 });
+    }) as unknown as typeof fetch;
+
+    const forbiddenProvider = new GmailProvider({
+      email: 'me@gmail.com',
+      oauth: { clientId: 'cid' },
+      tokens: { accessToken: 'tok', refreshToken: 'ref', expiresAt: Date.now() + 3_600_000 },
+      apiBaseUrl: 'https://mock.local/gmail/v1/users/me',
+      fetchImpl: forbiddenFetch,
+    });
+
+    await expect(
+      forbiddenProvider.apply({
+        type: 'delete_permanently',
+        remoteIds: ['gm-1', 'gm-2'],
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(forbiddenCalls).toEqual([
+      { url: 'https://mock.local/gmail/v1/users/me/messages/batchDelete', method: 'POST' },
+      { url: 'https://mock.local/gmail/v1/users/me/messages/gm-1', method: 'DELETE' },
+    ]);
+  });
+
   it('syncs metadata, runs history incremental sync, handles 404 expired historyId, and parses raw MIME', async () => {
     let historyExpired = false;
     const messages = new Map<string, Record<string, unknown>>([

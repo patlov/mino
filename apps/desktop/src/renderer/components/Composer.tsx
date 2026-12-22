@@ -2,10 +2,16 @@ import Link from '@tiptap/extension-link';
 import { EditorContent, useEditor, useEditorState } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { ComposeAttachmentInput, ComposeMode } from '../../shared/ipc.js';
+import type {
+  ComposeAttachmentInput,
+  ComposeDraftInput,
+  ComposeMode,
+  ContactSuggestion,
+} from '../../shared/ipc.js';
 import { type ComposerState, useMailStore } from '../store.js';
 
 const AUTOSAVE_DELAY_MS = 1200;
+const CONTACT_SEARCH_DEBOUNCE_MS = 120;
 
 function parseAddressList(raw: string): string[] {
   return raw
@@ -100,6 +106,19 @@ interface RecipientChipsInputProps {
   onChange: (chips: string[], draft: string) => void;
 }
 
+function formatContactChip(contact: ContactSuggestion): string {
+  const cleanName = contact.name.trim();
+  const cleanAddress = contact.address.trim();
+  if (
+    cleanName &&
+    cleanName.toLowerCase() !== cleanAddress.toLowerCase() &&
+    !/[<>]/.test(cleanName)
+  ) {
+    return `${cleanName} <${cleanAddress}>`;
+  }
+  return cleanAddress;
+}
+
 function RecipientChipsInput({
   id,
   inputRef,
@@ -109,22 +128,86 @@ function RecipientChipsInput({
   placeholder,
   onChange,
 }: RecipientChipsInputProps) {
+  const [suggestions, setSuggestions] = useState<ContactSuggestion[]>([]);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [isFocused, setIsFocused] = useState(false);
+  const [dismissedQuery, setDismissedQuery] = useState<string | null>(null);
+
+  const existingLower = useMemo(
+    () => new Set(chips.map((c) => extractBareEmail(c).toLowerCase())),
+    [chips],
+  );
+
+  useEffect(() => {
+    const query = draft.trim();
+    if (disabled || !isFocused || query.length < 1 || dismissedQuery === query) {
+      setSuggestions([]);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void window.mail
+        .searchContacts(query, 6)
+        .then((results) => {
+          if (cancelled) {
+            return;
+          }
+          const filtered = results.filter(
+            (item) => !existingLower.has(item.address.trim().toLowerCase()),
+          );
+          setSuggestions(filtered);
+          setActiveIndex(0);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setSuggestions([]);
+          }
+        });
+    }, CONTACT_SEARCH_DEBOUNCE_MS);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [draft, existingLower, disabled, isFocused, dismissedQuery]);
+
+  const visibleSuggestions = useMemo(
+    () => suggestions.filter((item) => !existingLower.has(item.address.trim().toLowerCase())),
+    [suggestions, existingLower],
+  );
+
+  const isMenuOpen = !disabled && isFocused && visibleSuggestions.length > 0;
+  const safeActiveIndex = Math.min(activeIndex, Math.max(0, visibleSuggestions.length - 1));
+
   const commitText = (raw: string) => {
     const parsed = parseAddressList(raw);
     if (parsed.length === 0) {
       if (draft !== '') onChange(chips, '');
       return;
     }
-    const existingLower = new Set(chips.map((c) => extractBareEmail(c).toLowerCase()));
+    const nextLower = new Set(existingLower);
     const next = [...chips];
     for (const addr of parsed) {
       const key = extractBareEmail(addr).toLowerCase();
-      if (!existingLower.has(key)) {
-        existingLower.add(key);
+      if (!nextLower.has(key)) {
+        nextLower.add(key);
         next.push(addr);
       }
     }
     onChange(next, '');
+    setSuggestions([]);
+    setDismissedQuery(null);
+  };
+
+  const selectSuggestion = (contact: ContactSuggestion) => {
+    const key = contact.address.trim().toLowerCase();
+    const next = existingLower.has(key) ? chips : [...chips, formatContactChip(contact)];
+    onChange(next, '');
+    setSuggestions([]);
+    setActiveIndex(0);
+    setDismissedQuery(null);
+    inputRef.current?.focus();
   };
 
   const removeChipAt = (index: number) => {
@@ -134,7 +217,7 @@ function RecipientChipsInput({
   };
 
   return (
-    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+    <div className="relative flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
       {chips.map((addr, idx) => {
         const valid = isValidEmailEntry(addr);
         return (
@@ -164,32 +247,69 @@ function RecipientChipsInput({
         ref={inputRef}
         id={id}
         type="text"
+        autoComplete="off"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={isMenuOpen}
         value={draft}
         disabled={disabled}
+        onFocus={() => setIsFocused(true)}
         onChange={(e) => {
           const val = e.target.value;
+          setDismissedQuery(null);
           if (/[,;\n]/.test(val)) {
             const parts = val.split(/[,;\n]+/);
             const endsWithSep = /[,;\n]\s*$/.test(val);
             const toCommit = endsWithSep ? parts : parts.slice(0, -1);
             const remainder = endsWithSep ? '' : (parts[parts.length - 1] ?? '');
-            const existingLower = new Set(chips.map((c) => extractBareEmail(c).toLowerCase()));
+            const nextLower = new Set(existingLower);
             const next = [...chips];
             for (const rawEntry of toCommit) {
               const trimmed = rawEntry.trim();
               if (!trimmed) continue;
               const key = extractBareEmail(trimmed).toLowerCase();
-              if (!existingLower.has(key)) {
-                existingLower.add(key);
+              if (!nextLower.has(key)) {
+                nextLower.add(key);
                 next.push(trimmed);
               }
             }
             onChange(next, remainder);
+            setSuggestions([]);
           } else {
             onChange(chips, val);
           }
         }}
         onKeyDown={(e) => {
+          if (isMenuOpen) {
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              setActiveIndex((prev) => (prev + 1) % visibleSuggestions.length);
+              return;
+            }
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              setActiveIndex(
+                (prev) => (prev - 1 + visibleSuggestions.length) % visibleSuggestions.length,
+              );
+              return;
+            }
+            if (e.key === 'Enter' || e.key === 'Tab') {
+              const picked = visibleSuggestions[safeActiveIndex];
+              if (picked) {
+                e.preventDefault();
+                selectSuggestion(picked);
+                return;
+              }
+            }
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              setDismissedQuery(draft.trim());
+              setSuggestions([]);
+              return;
+            }
+          }
+
           if (e.key === 'Enter' || e.key === ',' || e.key === ';') {
             if (draft.trim()) {
               e.preventDefault();
@@ -205,6 +325,8 @@ function RecipientChipsInput({
           }
         }}
         onBlur={() => {
+          setIsFocused(false);
+          setSuggestions([]);
           if (draft.trim()) {
             commitText(draft);
           }
@@ -212,6 +334,56 @@ function RecipientChipsInput({
         placeholder={chips.length === 0 ? placeholder : 'Add another…'}
         className="min-w-[140px] flex-1 bg-transparent py-0.5 text-[13px] text-neutral-900 placeholder:text-neutral-400 outline-none dark:text-neutral-100 dark:placeholder:text-neutral-500"
       />
+
+      {isMenuOpen && (
+        <div
+          role="listbox"
+          data-testid="contact-autocomplete-menu"
+          className="absolute top-full left-0 z-30 mt-1.5 max-h-56 w-full max-w-[360px] min-w-[240px] overflow-y-auto rounded-[10px] bg-white py-1 shadow-[0_12px_36px_rgba(0,0,0,0.16)] ring-1 ring-black/[0.08] dark:bg-[#1E2027] dark:shadow-[0_16px_44px_rgba(0,0,0,0.55)] dark:ring-white/[0.1]"
+        >
+          {visibleSuggestions.map((contact, idx) => {
+            const isActive = idx === safeActiveIndex;
+            const showName =
+              contact.name.trim().length > 0 &&
+              contact.name.trim().toLowerCase() !== contact.address.trim().toLowerCase();
+            return (
+              <button
+                key={contact.address}
+                type="button"
+                role="option"
+                aria-selected={isActive}
+                onMouseEnter={() => setActiveIndex(idx)}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  selectSuggestion(contact);
+                }}
+                className={`flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left transition-colors ${
+                  isActive
+                    ? 'bg-[#5E6AD2]/10 text-neutral-950 dark:bg-[#717CE6]/18 dark:text-white'
+                    : 'text-neutral-800 hover:bg-black/[0.04] dark:text-[#E4E5E9] dark:hover:bg-white/[0.05]'
+                }`}
+              >
+                <div className="min-w-0 flex-1">
+                  {showName ? (
+                    <>
+                      <p className="truncate text-[12.5px] font-medium leading-snug text-neutral-900 dark:text-[#F2F3F7]">
+                        {contact.name}
+                      </p>
+                      <p className="truncate text-[11.5px] leading-snug text-neutral-500 dark:text-[#8E9099]">
+                        {contact.address}
+                      </p>
+                    </>
+                  ) : (
+                    <p className="truncate text-[12.5px] font-medium leading-snug text-neutral-900 dark:text-[#F2F3F7]">
+                      {contact.address}
+                    </p>
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
@@ -247,13 +419,13 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
   const closeComposer = useMailStore((s) => s.closeComposer);
   const setComposerDraftId = useMailStore((s) => s.setComposerDraftId);
   const refreshDrafts = useMailStore((s) => s.refreshDrafts);
-  const refreshInbox = useMailStore((s) => s.refreshInbox);
-  const showToast = useMailStore((s) => s.showToast);
+  const queueSendMail = useMailStore((s) => s.queueSendMail);
 
   const idPrefix = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const toInputRef = useRef<HTMLInputElement>(null);
   const ccInputRef = useRef<HTMLInputElement>(null);
+  const bccInputRef = useRef<HTMLInputElement>(null);
   const linkInputRef = useRef<HTMLInputElement>(null);
 
   const [accountId, setAccountId] = useState(composer.accountId || accounts[0]?.id || '');
@@ -261,7 +433,10 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
   const [toDraft, setToDraft] = useState('');
   const [ccChips, setCcChips] = useState<string[]>(composer.cc);
   const [ccDraft, setCcDraft] = useState('');
+  const [bccChips, setBccChips] = useState<string[]>(composer.bcc ?? []);
+  const [bccDraft, setBccDraft] = useState('');
   const [showCc, setShowCc] = useState(composer.cc.length > 0);
+  const [showBcc, setShowBcc] = useState(Boolean(composer.bcc?.length));
   const [subject, setSubject] = useState(composer.subject);
   const [bodyHtml, setBodyHtml] = useState(composer.bodyHtml);
   const [bodyText, setBodyText] = useState(composer.bodyText);
@@ -294,6 +469,8 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
     toDraft,
     ccChips,
     ccDraft,
+    bccChips,
+    bccDraft,
     subject,
     bodyHtml,
     bodyText,
@@ -305,6 +482,8 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
     toDraft,
     ccChips,
     ccDraft,
+    bccChips,
+    bccDraft,
     subject,
     bodyHtml,
     bodyText,
@@ -394,12 +573,14 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
     const current = latestRef.current;
     const to = [...current.toChips, ...parseAddressList(current.toDraft)];
     const cc = [...current.ccChips, ...parseAddressList(current.ccDraft)];
+    const bcc = [...current.bccChips, ...parseAddressList(current.bccDraft)];
     const currentHtml = editor ? editor.getHTML() : current.bodyHtml;
     const currentText = editor ? editor.getText() : current.bodyText;
 
     const hasContent =
       to.length > 0 ||
       cc.length > 0 ||
+      bcc.length > 0 ||
       current.subject.trim().length > 0 ||
       currentText.trim().length > 0 ||
       current.attachments.length > 0;
@@ -416,6 +597,7 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
           accountId: current.accountId,
           to,
           cc,
+          bcc,
           subject: current.subject,
           bodyText: currentText,
           bodyHtml: currentHtml,
@@ -470,9 +652,11 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
 
     const to = [...toChips, ...parseAddressList(toDraft)];
     const cc = [...ccChips, ...parseAddressList(ccDraft)];
+    const bcc = [...bccChips, ...parseAddressList(bccDraft)];
     const hasContent =
       to.length > 0 ||
       cc.length > 0 ||
+      bcc.length > 0 ||
       subject.trim().length > 0 ||
       bodyText.trim().length > 0 ||
       attachments.length > 0;
@@ -495,6 +679,8 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
     toDraft,
     ccChips,
     ccDraft,
+    bccChips,
+    bccDraft,
     subject,
     bodyHtml,
     bodyText,
@@ -521,14 +707,23 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
       if (variant === 'inline') {
         rootRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
       }
-      if (composer.to.length === 0 || composer.mode === 'forward') {
+      const hasRecipients =
+        composer.to.length + composer.cc.length + (composer.bcc?.length ?? 0) > 0;
+      if (!hasRecipients || composer.mode === 'forward') {
         toInputRef.current?.focus();
       } else {
         editor?.commands.focus('end');
       }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [variant, composer.to.length, composer.mode, editor]);
+  }, [
+    variant,
+    composer.to.length,
+    composer.cc.length,
+    composer.bcc?.length,
+    composer.mode,
+    editor,
+  ]);
 
   useEffect(() => {
     if (showLinkInput) {
@@ -593,13 +788,14 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
     const current = latestRef.current;
     const to = [...current.toChips, ...parseAddressList(current.toDraft)];
     const cc = [...current.ccChips, ...parseAddressList(current.ccDraft)];
+    const bcc = [...current.bccChips, ...parseAddressList(current.bccDraft)];
 
     if (!current.accountId) {
       setError('Select a sender account before sending.');
       return;
     }
-    if (to.length === 0) {
-      setError('Enter at least one recipient in To.');
+    if (to.length + cc.length + bcc.length === 0) {
+      setError('Enter at least one recipient.');
       toInputRef.current?.focus();
       return;
     }
@@ -615,6 +811,13 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
     if (invalidCc) {
       setError(`Invalid Cc address: ${invalidCc}`);
       ccInputRef.current?.focus();
+      return;
+    }
+
+    const invalidBcc = bcc.find((addr) => !isValidEmailEntry(addr));
+    if (invalidBcc) {
+      setError(`Invalid Bcc address: ${invalidBcc}`);
+      bccInputRef.current?.focus();
       return;
     }
 
@@ -650,11 +853,12 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
         ? `${currentHtml}${currentHtml.trim() ? '<br>' : ''}${quotedHtmlPart}`
         : currentHtml;
 
-      await window.mail.sendMail({
+      const input: ComposeDraftInput = {
         draftId: draftIdRef.current,
         accountId: current.accountId,
         to,
         cc,
+        bcc,
         subject: current.subject.trim(),
         bodyText: finalBodyText,
         bodyHtml: finalBodyHtml,
@@ -662,11 +866,27 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
         references: composer.references,
         threadId: composer.mode === 'forward' ? null : composer.inlineThreadId,
         attachments: current.attachments,
-      });
+      };
 
-      showToast('Message sent', undefined, false);
-      closeComposer();
-      await refreshInbox();
+      const snapshot: ComposerState = {
+        mode: composer.mode,
+        inlineThreadId: composer.inlineThreadId,
+        draftId: draftIdRef.current,
+        accountId: current.accountId,
+        to,
+        cc,
+        bcc,
+        subject: current.subject,
+        bodyHtml: currentHtml,
+        bodyText: currentText,
+        inReplyTo: composer.inReplyTo,
+        references: composer.references,
+        quotedText: composer.quotedText,
+        quotedHtml: composer.quotedHtml,
+        attachments: current.attachments,
+      };
+
+      await queueSendMail(input, snapshot);
     } catch (err) {
       isSendingRef.current = false;
       setIsSending(false);
@@ -674,7 +894,6 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
     }
   }, [
     clearAutosaveTimer,
-    closeComposer,
     composer.inReplyTo,
     composer.inlineThreadId,
     composer.mode,
@@ -682,8 +901,7 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
     composer.quotedText,
     composer.references,
     editor,
-    refreshInbox,
-    showToast,
+    queueSendMail,
   ]);
 
   // Handle Cmd/Ctrl+Enter (send) and Escape (save draft if dirty & close).
@@ -697,6 +915,9 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
       }
       if (event.key === 'Escape') {
         if (event.defaultPrevented) {
+          return;
+        }
+        if (rootRef.current?.querySelector('[data-testid="contact-autocomplete-menu"]')) {
           return;
         }
         event.preventDefault();
@@ -911,7 +1132,7 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
           <div className="flex items-center gap-2 px-4 py-2">
             <label
               htmlFor={`${idPrefix}-from`}
-              className="w-12 shrink-0 text-[12px] font-medium text-neutral-400 dark:text-neutral-500"
+              className="w-14 shrink-0 text-[12px] font-medium text-neutral-400 dark:text-neutral-500"
             >
               From
             </label>
@@ -937,7 +1158,7 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
         <div className="flex items-start gap-2 px-4 py-2">
           <label
             htmlFor={`${idPrefix}-to`}
-            className="w-12 shrink-0 pt-0.5 text-[12px] font-medium text-neutral-500 dark:text-[#8E9099]"
+            className="w-14 shrink-0 pt-0.5 text-[12px] font-medium text-neutral-500 dark:text-[#8E9099]"
           >
             To
           </label>
@@ -954,18 +1175,35 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
               markFieldDirty();
             }}
           />
-          {!showCc && (
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={() => {
-                setShowCc(true);
-                window.requestAnimationFrame(() => ccInputRef.current?.focus());
-              }}
-              className="mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-[11.5px] font-medium text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
-            >
-              Cc
-            </button>
+          {(!showCc || !showBcc) && (
+            <div className="mt-0.5 flex shrink-0 items-center gap-1">
+              {!showCc && (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => {
+                    setShowCc(true);
+                    window.requestAnimationFrame(() => ccInputRef.current?.focus());
+                  }}
+                  className="rounded px-1.5 py-0.5 text-[11.5px] font-medium text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                >
+                  Cc
+                </button>
+              )}
+              {!showBcc && (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => {
+                    setShowBcc(true);
+                    window.requestAnimationFrame(() => bccInputRef.current?.focus());
+                  }}
+                  className="rounded px-1.5 py-0.5 text-[11.5px] font-medium text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                >
+                  Bcc
+                </button>
+              )}
+            </div>
           )}
         </div>
 
@@ -973,7 +1211,7 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
           <div className="flex items-start gap-2 px-4 py-2">
             <label
               htmlFor={`${idPrefix}-cc`}
-              className="w-12 shrink-0 pt-0.5 text-[12px] font-medium text-neutral-400 dark:text-neutral-500"
+              className="w-14 shrink-0 pt-0.5 text-[12px] font-medium text-neutral-400 dark:text-neutral-500"
             >
               Cc
             </label>
@@ -993,11 +1231,35 @@ function ComposerForm({ variant, composer }: ComposerFormProps) {
           </div>
         )}
 
+        {showBcc && (
+          <div className="flex items-start gap-2 px-4 py-2">
+            <label
+              htmlFor={`${idPrefix}-bcc`}
+              className="w-14 shrink-0 pt-0.5 text-[12px] font-medium text-neutral-400 dark:text-neutral-500"
+            >
+              Bcc
+            </label>
+            <RecipientChipsInput
+              id={`${idPrefix}-bcc`}
+              inputRef={bccInputRef}
+              chips={bccChips}
+              draft={bccDraft}
+              disabled={isBusy}
+              placeholder="Type an email and press Enter or comma"
+              onChange={(nextChips, nextDraft) => {
+                setBccChips(nextChips);
+                setBccDraft(nextDraft);
+                markFieldDirty();
+              }}
+            />
+          </div>
+        )}
+
         {showSubjectInput && (
           <div className="flex items-center gap-2 px-4 py-2">
             <label
               htmlFor={`${idPrefix}-subject`}
-              className="w-12 shrink-0 text-[12px] font-medium text-neutral-400 dark:text-neutral-500"
+              className="w-14 shrink-0 text-[12px] font-medium text-neutral-500 dark:text-[#8E9099]"
             >
               Subject
             </label>

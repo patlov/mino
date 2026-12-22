@@ -1,14 +1,15 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, safeStorage, session, shell } from 'electron';
-import { IPC_CHANNELS } from '../shared/ipc.js';
+import { IPC_CHANNELS, type MailtoPayload } from '../shared/ipc.js';
 import { extractAllThreadsIntelligence } from './agent/extractor.js';
 import { runAllEnabledAgentRules } from './agent/rules.js';
 import { runLlmFallbackForAccount } from './classify/llm.js';
 import { ComposeService } from './compose/service.js';
 import { type MailDatabase, openDatabase } from './db/index.js';
-import { classifyAllThreads } from './db/queries.js';
+import { classifyAllThreads, getPersonalUnreadTotal, wakeDueSnoozedThreads } from './db/queries.js';
 import { registerIpcHandlers } from './ipc.js';
+import { parseMailtoUrl } from './mailto.js';
 import { NotificationService } from './notifications.js';
 import { buildPaperCutContext, submitPaperCut } from './papercut.js';
 import { GmailProvider } from './providers/gmail/index.js';
@@ -72,14 +73,128 @@ function loadLocalEnv(): void {
 let db: MailDatabase | null = null;
 let syncManager: SyncManager | null = null;
 let outboxService: OutboxActionService | null = null;
+let snoozeTimer: ReturnType<typeof setInterval> | null = null;
+let pendingMailto: MailtoPayload | null = null;
+
+function updateDockBadge(): void {
+  if (!db) return;
+  try {
+    const unread = getPersonalUnreadTotal(db);
+    if (process.platform === 'darwin' && app.dock) {
+      app.dock.setBadge(unread > 0 ? String(unread) : '');
+    } else if (typeof app.setBadgeCount === 'function') {
+      app.setBadgeCount(unread);
+    }
+  } catch {
+    // Ignore badge errors in headless/test environments.
+  }
+}
 
 function broadcast(channel: string, payload: unknown): void {
+  if (channel === IPC_CHANNELS.threadsChanged) {
+    updateDockBadge();
+  }
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed()) {
       win.webContents.send(channel, payload);
     }
   }
 }
+
+function deliverMailto(rawUrl: string): void {
+  const parsed = parseMailtoUrl(rawUrl);
+  if (!parsed) return;
+  const win = BrowserWindow.getAllWindows()[0];
+  if (win && !win.isDestroyed() && !win.webContents.isLoading()) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    win.webContents.send(IPC_CHANNELS.mailtoRequested, parsed);
+    return;
+  }
+  pendingMailto = parsed;
+}
+
+function escapePrintHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+async function printThreadWindow(threadId: number): Promise<{ ok: boolean }> {
+  if (!syncManager) return { ok: false };
+  const detail = await syncManager.getThreadDetail(threadId);
+  if (!detail) return { ok: false };
+
+  const messagesHtml = detail.messages
+    .map((m) => {
+      const from = m.fromName ? `${m.fromName} <${m.fromAddr}>` : m.fromAddr;
+      const to = m.to.map((r) => (r.name ? `${r.name} <${r.address}>` : r.address)).join(', ');
+      const dateStr = m.date ? new Date(m.date).toLocaleString() : '';
+      const body = m.bodyHtml
+        ? m.bodyHtml.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+        : `<pre style="white-space:pre-wrap;font-family:inherit;margin:0">${escapePrintHtml(m.bodyText ?? m.snippet ?? '')}</pre>`;
+      return `
+        <article class="msg">
+          <header class="msg-head">
+            <div><strong>From:</strong> ${escapePrintHtml(from)}</div>
+            ${to ? `<div><strong>To:</strong> ${escapePrintHtml(to)}</div>` : ''}
+            <div><strong>Date:</strong> ${escapePrintHtml(dateStr)}</div>
+          </header>
+          <div class="msg-body">${body}</div>
+        </article>
+      `;
+    })
+    .join('');
+
+  const html = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>${escapePrintHtml(detail.subject || '(No subject)')}</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #111; margin: 28px; font-size: 13px; line-height: 1.5; }
+  h1 { font-size: 18px; margin: 0 0 18px; padding-bottom: 10px; border-bottom: 1px solid #ddd; }
+  .msg { margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid #eee; page-break-inside: avoid; }
+  .msg-head { font-size: 12px; color: #444; margin-bottom: 10px; line-height: 1.45; }
+  .msg-body img { max-width: 100%; height: auto; }
+</style>
+</head>
+<body>
+  <h1>${escapePrintHtml(detail.subject || '(No subject)')}</h1>
+  ${messagesHtml}
+</body>
+</html>`;
+
+  const printWin = new BrowserWindow({
+    show: false,
+    width: 820,
+    height: 1000,
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      javascript: false,
+    },
+  });
+
+  await printWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+  return new Promise<{ ok: boolean }>((resolve) => {
+    printWin.webContents.print({ silent: false, printBackground: true }, (success) => {
+      if (!printWin.isDestroyed()) {
+        printWin.close();
+      }
+      resolve({ ok: success });
+    });
+  });
+}
+
+app.on('open-url', (event, url) => {
+  event.preventDefault();
+  deliverMailto(url);
+});
 
 async function openExternalSafely(rawUrl: string): Promise<void> {
   const decision = classifyExternalUrl(rawUrl);
@@ -127,6 +242,14 @@ function createMainWindow(): BrowserWindow {
 
   win.once('ready-to-show', () => {
     win.show();
+  });
+
+  win.webContents.on('did-finish-load', () => {
+    if (pendingMailto) {
+      const payload = pendingMailto;
+      pendingMailto = null;
+      win.webContents.send(IPC_CHANNELS.mailtoRequested, payload);
+    }
   });
 
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -421,6 +544,8 @@ app.whenReady().then(() => {
       };
     },
     openPath: (filePath) => shell.openPath(filePath),
+    openExternal: (url) => openExternalSafely(url),
+    printThread: (threadId) => printThreadWindow(threadId),
     capturePaperCutContext: async () => {
       let screenshotDataUrl: string | null = null;
       const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
@@ -491,6 +616,33 @@ app.whenReady().then(() => {
   });
 
   installCspHeader();
+  try {
+    if (app.isPackaged) {
+      app.setAsDefaultProtocolClient('mailto');
+    }
+  } catch {
+    // Best-effort protocol registration.
+  }
+
+  // Handle mailto: URL passed via command line args
+  const argMailto = process.argv.find((arg) => arg.toLowerCase().startsWith('mailto:'));
+  if (argMailto) {
+    deliverMailto(argMailto);
+  }
+
+  // Wake any snoozed threads that are already due and keep checking every 30s
+  if (wakeDueSnoozedThreads(db).length > 0) {
+    broadcast(IPC_CHANNELS.threadsChanged, '*');
+  }
+  updateDockBadge();
+  snoozeTimer = setInterval(() => {
+    if (!db) return;
+    const woken = wakeDueSnoozedThreads(db);
+    if (woken.length > 0) {
+      broadcast(IPC_CHANNELS.threadsChanged, '*');
+    }
+  }, 30_000);
+
   createMainWindow();
   syncManager.startAll();
 
@@ -508,6 +660,10 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  if (snoozeTimer) {
+    clearInterval(snoozeTimer);
+    snoozeTimer = null;
+  }
   outboxService?.stop();
   outboxService = null;
   void syncManager?.stopAll();

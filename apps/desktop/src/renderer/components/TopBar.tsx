@@ -16,6 +16,7 @@ const MORE_FOLDERS: Array<{
 }> = [
   { id: 'sent', label: 'Sent', shortcut: 'G T' },
   { id: 'archive', label: 'Archive', shortcut: 'G A' },
+  { id: 'snoozed', label: 'Snoozed', shortcut: 'G Z' },
   { id: 'spam', label: 'Junk', shortcut: 'G J', dividerBefore: true },
   { id: 'trash', label: 'Trash', shortcut: 'G D' },
 ];
@@ -53,6 +54,23 @@ function FolderIcon({ folder }: { folder: MailboxFolderView }) {
         <rect x="2" y="2.5" width="12" height="3" rx="0.75" />
         <path d="M3 5.5v7a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-7" />
         <path d="M6.25 8.75h3.5" />
+      </svg>
+    );
+  }
+  if (folder === 'snoozed') {
+    return (
+      <svg
+        aria-hidden="true"
+        className="h-3.5 w-3.5 shrink-0"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.45"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <circle cx="8" cy="8" r="5.5" />
+        <path d="M8 5v3.25l2.25 1.5" />
       </svg>
     );
   }
@@ -299,6 +317,7 @@ export function TopBar() {
   }, [drafts.length, showDraftsMenu]);
 
   const personalUnread = personalThreads.reduce((sum, t) => sum + (t.unreadCount > 0 ? 1 : 0), 0);
+  const totalAccountUnread = accounts.reduce((sum, a) => sum + (a.unreadCount ?? 0), 0);
 
   const relevantStatuses = selectedAccountId
     ? syncStatuses[selectedAccountId]
@@ -465,9 +484,9 @@ export function TopBar() {
                 aria-label={
                   activeFolderMeta
                     ? `${activeFolderMeta.label} folder — switch folder`
-                    : 'More folders (Sent, Archive, Junk, Trash)'
+                    : 'More folders (Sent, Archive, Snoozed, Junk, Trash)'
                 }
-                title="Sent, Archive, Junk & Trash"
+                title="Sent, Archive, Snoozed, Junk & Trash"
                 className={`inline-flex h-7 items-center justify-center gap-1 rounded-[7px] transition-all ${
                   activeFolderMeta ? 'px-2' : 'px-1.5'
                 } ${
@@ -849,12 +868,19 @@ export function TopBar() {
                     setShowAccountsMenu(false);
                     void selectAccount(null);
                   }}
-                  className="flex w-full items-center justify-between rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] text-neutral-800 transition-colors hover:bg-black/[0.045] dark:text-[#E4E5E9] dark:hover:bg-white/[0.06]"
+                  className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] text-neutral-800 transition-colors hover:bg-black/[0.045] dark:text-[#E4E5E9] dark:hover:bg-white/[0.06]"
                 >
                   <span>All accounts</span>
-                  {selectedAccountId === null && (
-                    <span className="text-[11px] text-[#5E6AD2] dark:text-[#8B95F6]">✓</span>
-                  )}
+                  <span className="flex shrink-0 items-center gap-1.5">
+                    {totalAccountUnread > 0 && (
+                      <span className="tabular-nums rounded-full bg-black/[0.06] px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-neutral-600 dark:bg-white/[0.08] dark:text-[#B4B6C0]">
+                        {totalAccountUnread}
+                      </span>
+                    )}
+                    {selectedAccountId === null && (
+                      <span className="text-[11px] text-[#5E6AD2] dark:text-[#8B95F6]">✓</span>
+                    )}
+                  </span>
                 </button>
                 {accounts.map((account) => {
                   const isCurrent = selectedAccountId === account.id;
@@ -871,11 +897,19 @@ export function TopBar() {
                       className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] text-neutral-800 transition-colors hover:bg-black/[0.045] dark:text-[#E4E5E9] dark:hover:bg-white/[0.06]"
                     >
                       <span className="truncate">{account.email}</span>
-                      {isCurrent && (
-                        <span className="shrink-0 text-[11px] text-[#5E6AD2] dark:text-[#8B95F6]">
-                          ✓
-                        </span>
-                      )}
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        {account.unreadCount > 0 && (
+                          <span
+                            data-testid="account-unread-badge"
+                            className="tabular-nums rounded-full bg-black/[0.06] px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-neutral-600 dark:bg-white/[0.08] dark:text-[#B4B6C0]"
+                          >
+                            {account.unreadCount}
+                          </span>
+                        )}
+                        {isCurrent && (
+                          <span className="text-[11px] text-[#5E6AD2] dark:text-[#8B95F6]">✓</span>
+                        )}
+                      </span>
                     </button>
                   );
                 })}

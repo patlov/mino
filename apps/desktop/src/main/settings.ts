@@ -73,6 +73,14 @@ export function getAppSettings(db: MailDatabase, secrets?: SecretStore): AppSett
       ? Math.round(parsedWindow)
       : 90;
 
+  const rawUndoDelay = raw.get('undo_send_delay_sec');
+  const parsedUndoDelay =
+    rawUndoDelay !== undefined && rawUndoDelay.trim() !== '' ? Number(rawUndoDelay) : Number.NaN;
+  const undoSendDelaySec =
+    Number.isFinite(parsedUndoDelay) && parsedUndoDelay >= 0 && parsedUndoDelay <= 30
+      ? Math.round(parsedUndoDelay)
+      : 5;
+
   const rawProvider = (raw.get('llm_provider') ?? 'ollama-decision') as LlmProviderKind;
   const llmProvider: LlmProviderKind = VALID_PROVIDERS.has(rawProvider)
     ? rawProvider
@@ -88,6 +96,7 @@ export function getAppSettings(db: MailDatabase, secrets?: SecretStore): AppSett
 
   return {
     syncWindowDays,
+    undoSendDelaySec,
     paperCutRepo: (raw.get('papercut_repo') ?? '').trim(),
     githubUpdateTokenSet,
     llmEnabled: raw.get('llm_enabled') === 'true',
@@ -108,6 +117,10 @@ export function updateAppSettings(
     if (input.syncWindowDays !== undefined && Number.isFinite(input.syncWindowDays)) {
       const clamped = Math.max(7, Math.min(3650, Math.round(input.syncWindowDays)));
       setRawSetting(db, 'sync_window_days', String(clamped));
+    }
+    if (input.undoSendDelaySec !== undefined && Number.isFinite(input.undoSendDelaySec)) {
+      const clamped = Math.max(0, Math.min(30, Math.round(input.undoSendDelaySec)));
+      setRawSetting(db, 'undo_send_delay_sec', String(clamped));
     }
     if (input.paperCutRepo !== undefined) {
       setRawSetting(db, 'papercut_repo', input.paperCutRepo.trim());

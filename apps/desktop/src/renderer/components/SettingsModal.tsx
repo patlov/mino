@@ -3,6 +3,11 @@ import type { LlmProviderKind } from '../../shared/ipc.js';
 import { useMailStore } from '../store.js';
 
 const SYNC_WINDOW_OPTIONS = [30, 60, 90, 180, 365];
+const UNDO_SEND_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
+  { value: 0, label: 'Off' },
+  { value: 5, label: '5s' },
+  { value: 10, label: '10s' },
+];
 
 type SettingsTab = 'accounts' | 'ai' | 'privacy' | 'updates';
 
@@ -59,6 +64,7 @@ export function SettingsModal() {
   const updateSettings = useMailStore((s) => s.updateSettings);
   const accounts = useMailStore((s) => s.accounts);
   const removeAccount = useMailStore((s) => s.removeAccount);
+  const updateAccountSignature = useMailStore((s) => s.updateAccountSignature);
   const setShowAccountModal = useMailStore((s) => s.setShowAccountModal);
   const allowedImageSenders = useMailStore((s) => s.allowedImageSenders);
   const revokeImageSender = useMailStore((s) => s.revokeImageSender);
@@ -75,6 +81,9 @@ export function SettingsModal() {
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('accounts');
   const [syncWindowDays, setSyncWindowDays] = useState(90);
+  const [undoSendDelaySec, setUndoSendDelaySec] = useState(5);
+  const [signatureDrafts, setSignatureDrafts] = useState<Record<string, string>>({});
+  const [savingSignatureId, setSavingSignatureId] = useState<string | null>(null);
   const [paperCutRepo, setPaperCutRepo] = useState('');
   const [githubTokenInput, setGithubTokenInput] = useState('');
   const [llmEnabled, setLlmEnabled] = useState(false);
@@ -94,11 +103,13 @@ export function SettingsModal() {
   useEffect(() => {
     if (!showSettingsModal) {
       initializedForOpenRef.current = false;
+      setSignatureDrafts({});
       return;
     }
     if (!settings || initializedForOpenRef.current) return;
     initializedForOpenRef.current = true;
     setSyncWindowDays(settings.syncWindowDays);
+    setUndoSendDelaySec(settings.undoSendDelaySec ?? 5);
     setPaperCutRepo(settings.paperCutRepo);
     setGithubTokenInput('');
     setLlmEnabled(settings.llmEnabled);
@@ -135,6 +146,7 @@ export function SettingsModal() {
     const tokenChanged = githubTokenInput.trim().length > 0;
     await updateSettings({
       syncWindowDays,
+      undoSendDelaySec,
       paperCutRepo,
       llmEnabled,
       llmProvider,
@@ -148,6 +160,22 @@ export function SettingsModal() {
     setGithubTokenInput('');
     if (tokenChanged) {
       void checkForUpdates();
+    }
+  }
+
+  async function handleSaveSignature(accountId: string, value: string) {
+    setSavingSignatureId(accountId);
+    setSavedNotice(null);
+    try {
+      await updateAccountSignature(accountId, value);
+      setSignatureDrafts((prev) => {
+        const next = { ...prev };
+        delete next[accountId];
+        return next;
+      });
+      setSavedNotice('Email signature saved.');
+    } finally {
+      setSavingSignatureId((curr) => (curr === accountId ? null : curr));
     }
   }
 
@@ -367,26 +395,71 @@ export function SettingsModal() {
                   </p>
                 ) : (
                   <ul className="divide-y divide-black/[0.06] rounded-lg border border-black/[0.08] dark:divide-white/[0.07] dark:border-white/[0.08]">
-                    {accounts.map((acc) => (
-                      <li key={acc.id} className="flex items-center justify-between px-4 py-3">
-                        <div className="min-w-0">
-                          <p className="truncate font-medium text-neutral-900 dark:text-[#EDEDEF]">
-                            {acc.email}
-                          </p>
-                          <p className="mt-0.5 text-[11.5px] text-neutral-500 uppercase dark:text-[#8E9099]">
-                            {acc.kind}
-                            {acc.imapHost ? ` · ${acc.imapHost}` : ''}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => void removeAccount(acc.id)}
-                          className="rounded-[6px] px-2.5 py-1 text-[12px] font-medium text-red-600 transition-colors hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
-                        >
-                          Remove
-                        </button>
-                      </li>
-                    ))}
+                    {accounts.map((acc) => {
+                      const sigValue = signatureDrafts[acc.id] ?? acc.signature ?? '';
+                      const sigDirty = sigValue !== (acc.signature ?? '');
+                      const sigSaving = savingSignatureId === acc.id;
+                      return (
+                        <li key={acc.id} className="space-y-2.5 px-4 py-3">
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <p className="truncate font-medium text-neutral-900 dark:text-[#EDEDEF]">
+                                {acc.email}
+                              </p>
+                              <p className="mt-0.5 text-[11.5px] text-neutral-500 uppercase dark:text-[#8E9099]">
+                                {acc.kind}
+                                {acc.imapHost ? ` · ${acc.imapHost}` : ''}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => void removeAccount(acc.id)}
+                              className="rounded-[6px] px-2.5 py-1 text-[12px] font-medium text-red-600 transition-colors hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
+                            >
+                              Remove
+                            </button>
+                          </div>
+
+                          <div className="space-y-1.5 border-t border-black/[0.05] pt-2.5 dark:border-white/[0.06]">
+                            <div className="flex items-center justify-between gap-2">
+                              <label
+                                htmlFor={`account-signature-${acc.id}`}
+                                className="text-[11.5px] font-medium text-neutral-500 dark:text-[#8E9099]"
+                              >
+                                Email signature
+                              </label>
+                              <button
+                                type="button"
+                                data-testid="account-signature-save"
+                                disabled={sigSaving}
+                                onClick={() => void handleSaveSignature(acc.id, sigValue)}
+                                className={`rounded-[6px] px-2.5 py-0.5 text-[11.5px] font-medium transition-colors disabled:opacity-50 ${
+                                  sigDirty
+                                    ? 'bg-[#5E6AD2] text-white hover:bg-[#525EC4] dark:bg-[#717CE6] dark:hover:bg-[#808BEB]'
+                                    : 'bg-white text-neutral-600 ring-1 ring-black/[0.08] hover:bg-neutral-50 hover:text-neutral-900 dark:bg-white/[0.06] dark:text-[#C5C7D0] dark:ring-white/[0.08] dark:hover:bg-white/[0.1] dark:hover:text-white'
+                                }`}
+                              >
+                                {sigSaving ? 'Saving…' : 'Save'}
+                              </button>
+                            </div>
+                            <textarea
+                              id={`account-signature-${acc.id}`}
+                              data-testid="account-signature-input"
+                              rows={2}
+                              value={sigValue}
+                              onChange={(e) =>
+                                setSignatureDrafts((prev) => ({
+                                  ...prev,
+                                  [acc.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="Optional plain-text signature appended to new emails and replies"
+                              className="w-full resize-y rounded-md border border-neutral-200 bg-white px-2.5 py-1.5 text-[12px] leading-relaxed text-neutral-900 placeholder:text-neutral-400 outline-none focus:border-[#5E6AD2] dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100 dark:placeholder:text-neutral-500"
+                            />
+                          </div>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
 
@@ -411,6 +484,44 @@ export function SettingsModal() {
                       </option>
                     ))}
                   </select>
+                </div>
+
+                <div className="flex items-center justify-between gap-6 rounded-lg border border-black/[0.07] bg-neutral-50/70 px-4 py-3.5 dark:border-white/[0.08] dark:bg-white/[0.025]">
+                  <div>
+                    <span className="font-medium text-neutral-900 dark:text-[#EDEDEF]">
+                      Undo Send
+                    </span>
+                    <p className="mt-0.5 text-[12px] text-neutral-500 dark:text-[#8E9099]">
+                      Brief delay before sending mail so you can cancel and restore the draft.
+                    </p>
+                  </div>
+                  <fieldset
+                    aria-label="Undo Send delay"
+                    className="inline-flex shrink-0 rounded-[7px] border-0 bg-black/[0.05] p-0.5 dark:bg-white/[0.06]"
+                  >
+                    {UNDO_SEND_OPTIONS.map((opt) => {
+                      const active = undoSendDelaySec === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          aria-pressed={active}
+                          data-testid={`undo-send-delay-${opt.value}`}
+                          onClick={() => {
+                            setUndoSendDelaySec(opt.value);
+                            void updateSettings({ undoSendDelaySec: opt.value });
+                          }}
+                          className={`rounded-[5px] px-2.5 py-1 text-[12px] font-medium transition-colors ${
+                            active
+                              ? 'bg-white text-neutral-950 shadow-2xs dark:bg-[#25272F] dark:text-[#F4F5F8]'
+                              : 'text-neutral-600 hover:text-neutral-900 dark:text-[#9A9CA5] dark:hover:text-[#EDEDEF]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </fieldset>
                 </div>
               </section>
             )}

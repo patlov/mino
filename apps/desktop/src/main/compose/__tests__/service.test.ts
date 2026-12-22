@@ -186,4 +186,150 @@ describe('ComposeService (drafts across restart, send, reply promotion)', () => 
       db.close();
     }
   });
+
+  it('supports Bcc in saveDraft and sendMail, allows Bcc-only send, and rejects empty recipients', async () => {
+    const db = openDatabase(':memory:');
+    try {
+      insertAccount(db, {
+        id: 'acc-1',
+        kind: 'imap',
+        email: 'patrick@example.com',
+        displayName: 'Patrick',
+        imapHost: '127.0.0.1',
+        imapPort: 1143,
+        smtpHost: '127.0.0.1',
+        smtpPort: 1025,
+        tlsMode: 'proton-bridge',
+      });
+
+      let draftMime = '';
+      let sentMime = '';
+      const mockProvider: MailProvider = {
+        connect: async () => {},
+        disconnect: async () => {},
+        listFolders: async () => [],
+        initialSync: async () => ({}),
+        incrementalSync: async (s) => ({ changes: [], state: s }),
+        watch: () => () => {},
+        fetchBody: async () => ({ bodyText: '', bodyHtml: null, attachments: [], cidMap: {} }),
+        fetchAttachment: async () => Buffer.alloc(0),
+        apply: async () => undefined,
+        send: vi.fn(async (mime) => {
+          sentMime = mime.toString('utf8');
+          return { remoteId: 'Sent:bcc-1' };
+        }),
+        saveDraft: vi.fn(async (mime) => {
+          draftMime = mime.toString('utf8');
+          return { remoteId: 'Drafts:bcc-1' };
+        }),
+      };
+
+      const service = new ComposeService({ db, getProvider: () => mockProvider });
+
+      await expect(
+        service.sendMail({
+          accountId: 'acc-1',
+          to: [],
+          cc: [],
+          bcc: [],
+          subject: 'No recipients',
+          bodyText: 'Should fail',
+          bodyHtml: '',
+        }),
+      ).rejects.toThrow('At least one recipient is required');
+
+      await service.saveDraft({
+        accountId: 'acc-1',
+        to: [],
+        cc: [],
+        bcc: ['secret@studio.example'],
+        subject: 'Bcc draft',
+        bodyText: 'Draft body',
+        bodyHtml: '<p>Draft body</p>',
+      });
+      expect(draftMime).toContain('Bcc: secret@studio.example');
+
+      const res = await service.sendMail({
+        accountId: 'acc-1',
+        to: [],
+        cc: [],
+        bcc: ['secret@studio.example'],
+        subject: 'Bcc announcement',
+        bodyText: 'Hello Bcc',
+        bodyHtml: '<p>Hello Bcc</p>',
+      });
+
+      expect(res).toEqual({ ok: true, remoteId: 'Sent:bcc-1' });
+      expect(sentMime).toContain('Bcc: secret@studio.example');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('sends calendar RSVP with text/calendar method=REPLY via provider', async () => {
+    const db = openDatabase(':memory:');
+    try {
+      insertAccount(db, {
+        id: 'acc-1',
+        kind: 'imap',
+        email: 'patrick@example.com',
+        displayName: 'Patrick',
+        imapHost: '127.0.0.1',
+        imapPort: 1143,
+        smtpHost: '127.0.0.1',
+        smtpPort: 1025,
+        tlsMode: 'proton-bridge',
+      });
+
+      let sentMime = '';
+      const sendSpy = vi.fn(async (mime: Buffer) => {
+        sentMime = mime.toString('utf8');
+        return { remoteId: 'Sent:rsvp-1' };
+      });
+      const mockProvider: MailProvider = {
+        connect: async () => {},
+        disconnect: async () => {},
+        listFolders: async () => [],
+        initialSync: async () => ({}),
+        incrementalSync: async (s) => ({ changes: [], state: s }),
+        watch: () => () => {},
+        fetchBody: async () => ({ bodyText: '', bodyHtml: null, attachments: [], cidMap: {} }),
+        fetchAttachment: async () => Buffer.alloc(0),
+        apply: async () => undefined,
+        send: sendSpy,
+        saveDraft: async () => ({ remoteId: 'Drafts:1' }),
+      };
+
+      const service = new ComposeService({ db, getProvider: () => mockProvider });
+      const icsReplyContent = [
+        'BEGIN:VCALENDAR',
+        'VERSION:2.0',
+        'METHOD:REPLY',
+        'BEGIN:VEVENT',
+        'UID:meeting-42@example.com',
+        'ATTENDEE;PARTSTAT=TENTATIVE:mailto:patrick@example.com',
+        'END:VEVENT',
+        'END:VCALENDAR',
+      ].join('\r\n');
+
+      const res = await service.sendCalendarRsvp({
+        accountId: 'acc-1',
+        to: 'organizer@example.com',
+        subject: 'Tentative: Sprint Review',
+        bodyText: 'Patrick tentatively accepted.',
+        icsReplyContent,
+        inReplyTo: '<invite-42@example.com>',
+        references: ['<invite-42@example.com>'],
+      });
+
+      expect(res).toEqual({ ok: true, remoteId: 'Sent:rsvp-1' });
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+      expect(sentMime).toContain('To: organizer@example.com');
+      expect(sentMime).toContain('In-Reply-To: <invite-42@example.com>');
+      expect(sentMime).toMatch(/Content-Type:\s*text\/calendar;[^\r\n]*method=REPLY/i);
+      expect(sentMime).toContain('PARTSTAT=TENTATIVE');
+    } finally {
+      db.close();
+    }
+  });
 });

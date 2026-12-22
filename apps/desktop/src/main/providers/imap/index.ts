@@ -1201,6 +1201,22 @@ export class ImapProvider implements MailProvider {
         }
         return Object.keys(remoteIdMap).length > 0 ? { remoteIdMap } : undefined;
       }
+
+      case 'delete_permanently': {
+        for (const [folder, uids] of byFolder) {
+          try {
+            const lock = await client.getMailboxLock(folder);
+            try {
+              await client.messageDelete(uids, { uid: true });
+            } finally {
+              lock.release();
+            }
+          } catch {
+            // Ignore errors on already-missing folders or UIDs.
+          }
+        }
+        return undefined;
+      }
     }
   }
 

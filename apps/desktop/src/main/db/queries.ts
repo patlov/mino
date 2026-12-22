@@ -4,6 +4,7 @@ import type {
   BucketSource,
   ComposeAttachmentInput,
   ComposeDraftInput,
+  ContactSuggestion,
   DraftRecord,
   HealthResponse,
   MailboxFolderView,
@@ -66,6 +67,7 @@ interface AccountDbRow {
   kind: 'gmail' | 'imap' | 'microsoft';
   email: string;
   display_name: string;
+  signature: string;
   imap_host: string | null;
   imap_port: number | null;
   smtp_host: string | null;
@@ -75,7 +77,7 @@ interface AccountDbRow {
   created_at: number;
 }
 
-function mapAccountRow(row: AccountDbRow): StoredAccount {
+function mapAccountRow(row: AccountDbRow, unreadCount = 0): StoredAccount {
   let syncState: SyncState = {};
   try {
     syncState = JSON.parse(row.sync_state) as SyncState;
@@ -87,6 +89,8 @@ function mapAccountRow(row: AccountDbRow): StoredAccount {
     kind: row.kind,
     email: row.email,
     displayName: row.display_name,
+    signature: row.signature ?? '',
+    unreadCount,
     imapHost: row.imap_host,
     imapPort: row.imap_port,
     smtpHost: row.smtp_host,
@@ -97,16 +101,59 @@ function mapAccountRow(row: AccountDbRow): StoredAccount {
   };
 }
 
+function getPersonalUnreadByAccount(db: MailDatabase): Map<string, number> {
+  const now = Date.now();
+  const rows = db
+    .prepare(
+      `SELECT t.account_id AS accountId, COUNT(*) AS cnt
+       FROM threads t
+       WHERE t.bucket = 'personal'
+         AND t.unread_count > 0
+         AND (t.snoozed_until IS NULL OR t.snoozed_until <= ?)
+         AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.in_inbox = 1 AND m.is_draft = 0)
+       GROUP BY t.account_id`,
+    )
+    .all(now) as Array<{ accountId: string; cnt: number }>;
+  return new Map(rows.map((r) => [r.accountId, r.cnt]));
+}
+
+export function getPersonalUnreadTotal(db: MailDatabase): number {
+  const now = Date.now();
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM threads t
+       WHERE t.bucket = 'personal'
+         AND t.unread_count > 0
+         AND (t.snoozed_until IS NULL OR t.snoozed_until <= ?)
+         AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.in_inbox = 1 AND m.is_draft = 0)`,
+    )
+    .get(now) as { cnt: number };
+  return row.cnt;
+}
+
 export function listAccounts(db: MailDatabase): StoredAccount[] {
   const rows = db.prepare('SELECT * FROM accounts ORDER BY created_at ASC').all() as AccountDbRow[];
-  return rows.map(mapAccountRow);
+  const unreadMap = getPersonalUnreadByAccount(db);
+  return rows.map((row) => mapAccountRow(row, unreadMap.get(row.id) ?? 0));
 }
 
 export function getAccount(db: MailDatabase, accountId: string): StoredAccount | null {
   const row = db.prepare('SELECT * FROM accounts WHERE id = ?').get(accountId) as
     | AccountDbRow
     | undefined;
-  return row ? mapAccountRow(row) : null;
+  if (!row) return null;
+  const unreadMap = getPersonalUnreadByAccount(db);
+  return mapAccountRow(row, unreadMap.get(row.id) ?? 0);
+}
+
+export function updateAccountSignature(
+  db: MailDatabase,
+  accountId: string,
+  signature: string,
+): StoredAccount | null {
+  db.prepare('UPDATE accounts SET signature = ? WHERE id = ?').run(signature, accountId);
+  return getAccount(db, accountId);
 }
 
 export function insertAccount(
@@ -145,6 +192,8 @@ export function insertAccount(
     kind: account.kind,
     email: account.email,
     displayName: account.displayName,
+    signature: '',
+    unreadCount: 0,
     imapHost: account.imapHost ?? null,
     imapPort: account.imapPort ?? null,
     smtpHost: account.smtpHost ?? null,
@@ -528,6 +577,9 @@ export interface RawMessageRow {
   is_read: number;
   is_starred: number;
   has_attachments: number;
+  headers_json?: string;
+  rfc_message_id?: string | null;
+  references_json?: string;
 }
 
 export function getMessageRow(db: MailDatabase, messageId: number): RawMessageRow | null {
@@ -1059,13 +1111,14 @@ export interface ThreadMetaRow {
   bucket: string;
   bucket_source: BucketSource;
   bucket_reasons_json: string;
+  snoozed_until: number | null;
 }
 
 export function getThreadRow(db: MailDatabase, threadId: number): ThreadMetaRow | null {
   return (
     (db
       .prepare(
-        'SELECT id, account_id, subject, bucket, bucket_source, bucket_reasons_json FROM threads WHERE id = ?',
+        'SELECT id, account_id, subject, bucket, bucket_source, bucket_reasons_json, snoozed_until FROM threads WHERE id = ?',
       )
       .get(threadId) as ThreadMetaRow | undefined) ?? null
   );
@@ -1081,6 +1134,7 @@ export function listThreadMessageIds(db: MailDatabase, threadId: number): number
 }
 
 export function listInboxThreads(db: MailDatabase, accountId?: string | null): StackedInboxData {
+  const now = Date.now();
   const whereAccount = accountId ? 'AND t.account_id = ?' : '';
   const sql = `
     SELECT
@@ -1094,6 +1148,7 @@ export function listInboxThreads(db: MailDatabase, accountId?: string | null): S
       t.bucket,
       t.bucket_source AS bucketSource,
       t.bucket_reasons_json AS bucketReasonsJson,
+      t.snoozed_until AS snoozedUntil,
       (SELECT MAX(m.is_starred) FROM messages m WHERE m.thread_id = t.id) AS isStarred,
       (SELECT MAX(m.has_attachments) FROM messages m WHERE m.thread_id = t.id) AS hasAttachments,
       (SELECT m.id FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC, m.id DESC LIMIT 1) AS latestMessageId,
@@ -1101,12 +1156,15 @@ export function listInboxThreads(db: MailDatabase, accountId?: string | null): S
       (SELECT m.from_name FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC, m.id DESC LIMIT 1) AS fromName,
       (SELECT m.snippet FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC, m.id DESC LIMIT 1) AS snippet
     FROM threads t
-    WHERE EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.in_inbox = 1)
+    WHERE EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.in_inbox = 1 AND m.is_draft = 0)
+      AND (t.snoozed_until IS NULL OR t.snoozed_until <= ?)
       ${whereAccount}
     ORDER BY t.last_date DESC, t.id DESC
   `;
 
-  const rows = (accountId ? db.prepare(sql).all(accountId) : db.prepare(sql).all()) as Array<{
+  const rows = (
+    accountId ? db.prepare(sql).all(now, accountId) : db.prepare(sql).all(now)
+  ) as Array<{
     id: number;
     accountId: string;
     subject: string;
@@ -1117,6 +1175,7 @@ export function listInboxThreads(db: MailDatabase, accountId?: string | null): S
     bucket: string;
     bucketSource: BucketSource;
     bucketReasonsJson: string;
+    snoozedUntil: number | null;
     isStarred: number | null;
     hasAttachments: number | null;
     latestMessageId: number | null;
@@ -1166,6 +1225,7 @@ export function listInboxThreads(db: MailDatabase, accountId?: string | null): S
       bucketSource: row.bucketSource,
       bucketReasons,
       latestMessageId: row.latestMessageId ?? 0,
+      snoozedUntil: row.snoozedUntil ?? null,
       extraction: extractionsMap.get(row.id) ?? null,
     };
 
@@ -1270,6 +1330,7 @@ interface ThreadListDbRow {
   bucket: string;
   bucketSource: BucketSource;
   bucketReasonsJson: string;
+  snoozedUntil: number | null;
   isStarred: number | null;
   hasAttachments: number | null;
   latestMessageId: number | null;
@@ -1282,6 +1343,7 @@ function queryThreadListItems(
   db: MailDatabase,
   whereClause: string,
   accountId?: string | null,
+  orderBy = 't.last_date DESC, t.id DESC',
 ): ThreadListItem[] {
   const whereAccount = accountId ? 'AND t.account_id = ?' : '';
   const sql = `
@@ -1296,6 +1358,7 @@ function queryThreadListItems(
       t.bucket,
       t.bucket_source AS bucketSource,
       t.bucket_reasons_json AS bucketReasonsJson,
+      t.snoozed_until AS snoozedUntil,
       (SELECT MAX(m.is_starred) FROM messages m WHERE m.thread_id = t.id) AS isStarred,
       (SELECT MAX(m.has_attachments) FROM messages m WHERE m.thread_id = t.id) AS hasAttachments,
       (SELECT m.id FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC, m.id DESC LIMIT 1) AS latestMessageId,
@@ -1305,7 +1368,7 @@ function queryThreadListItems(
     FROM threads t
     WHERE ${whereClause}
       ${whereAccount}
-    ORDER BY t.last_date DESC, t.id DESC
+    ORDER BY ${orderBy}
   `;
 
   const rows = (
@@ -1347,6 +1410,7 @@ function queryThreadListItems(
       bucketSource: row.bucketSource,
       bucketReasons,
       latestMessageId: row.latestMessageId ?? 0,
+      snoozedUntil: row.snoozedUntil ?? null,
       extraction: extractionsMap.get(row.id) ?? null,
     };
   });
@@ -1421,11 +1485,266 @@ export function listFolderThreads(
       ) AND NOT EXISTS (
         SELECT 1 FROM messages m2
         WHERE m2.thread_id = t.id AND m2.in_inbox = 1 AND m2.is_draft = 0
-      )`;
+      ) AND (t.snoozed_until IS NULL OR t.snoozed_until <= ${Date.now()})`;
       break;
+    case 'snoozed':
+      return queryThreadListItems(
+        db,
+        `t.snoozed_until IS NOT NULL AND t.snoozed_until > ${Date.now()} AND EXISTS (
+          SELECT 1 FROM messages m
+          WHERE m.thread_id = t.id
+            AND m.is_draft = 0
+            AND NOT EXISTS (
+              SELECT 1 FROM message_folders mf
+              JOIN folders f ON f.id = mf.folder_id
+              WHERE mf.message_id = m.id AND f.role IN ('trash', 'spam')
+            )
+        )`,
+        accountId,
+        't.snoozed_until ASC, t.id DESC',
+      );
   }
 
   return queryThreadListItems(db, whereClause, accountId);
+}
+
+export function snoozeThreadsLocal(db: MailDatabase, threadIds: number[], untilMs: number): number {
+  if (threadIds.length === 0) return 0;
+  const stmt = db.prepare('UPDATE threads SET snoozed_until = ? WHERE id = ?');
+  let changed = 0;
+  const tx = db.transaction(() => {
+    for (const id of threadIds) {
+      changed += stmt.run(untilMs, id).changes;
+    }
+  });
+  tx();
+  return changed;
+}
+
+export function unsnoozeThreadsLocal(db: MailDatabase, threadIds: number[]): number {
+  if (threadIds.length === 0) return 0;
+  const stmt = db.prepare('UPDATE threads SET snoozed_until = NULL WHERE id = ?');
+  let changed = 0;
+  const tx = db.transaction(() => {
+    for (const id of threadIds) {
+      changed += stmt.run(id).changes;
+    }
+  });
+  tx();
+  return changed;
+}
+
+export function wakeDueSnoozedThreads(db: MailDatabase, now = Date.now()): number[] {
+  const due = db
+    .prepare('SELECT id FROM threads WHERE snoozed_until IS NOT NULL AND snoozed_until <= ?')
+    .all(now) as Array<{ id: number }>;
+  if (due.length === 0) return [];
+
+  const wokenIds = due.map((r) => r.id);
+  const tx = db.transaction(() => {
+    const clearSnooze = db.prepare(
+      'UPDATE threads SET snoozed_until = NULL, last_date = MAX(last_date, ?) WHERE id = ?',
+    );
+    const markLatestUnread = db.prepare(`
+      UPDATE messages
+      SET is_read = 0, in_inbox = 1
+      WHERE id = (
+        SELECT id FROM messages
+        WHERE thread_id = ? AND is_draft = 0
+        ORDER BY date DESC, id DESC
+        LIMIT 1
+      )
+    `);
+    for (const threadId of wokenIds) {
+      clearSnooze.run(now, threadId);
+      markLatestUnread.run(threadId);
+    }
+    recomputeThreadsUnreadCounts(db, wokenIds);
+  });
+  tx();
+  return wokenIds;
+}
+
+export function emptyFolderLocal(
+  db: MailDatabase,
+  folder: 'trash' | 'spam',
+  accountId?: string | null,
+): {
+  deletedThreads: number;
+  deletedMessages: number;
+  remoteIdsByAccount: Map<string, string[]>;
+} {
+  const rows = (
+    accountId
+      ? db
+          .prepare(
+            `SELECT m.id, m.account_id AS accountId, m.remote_id AS remoteId, m.thread_id AS threadId
+             FROM messages m
+             JOIN message_folders mf ON mf.message_id = m.id
+             JOIN folders f ON f.id = mf.folder_id
+             WHERE f.role = ? AND m.is_draft = 0 AND m.account_id = ?`,
+          )
+          .all(folder, accountId)
+      : db
+          .prepare(
+            `SELECT m.id, m.account_id AS accountId, m.remote_id AS remoteId, m.thread_id AS threadId
+             FROM messages m
+             JOIN message_folders mf ON mf.message_id = m.id
+             JOIN folders f ON f.id = mf.folder_id
+             WHERE f.role = ? AND m.is_draft = 0`,
+          )
+          .all(folder)
+  ) as Array<{ id: number; accountId: string; remoteId: string; threadId: number | null }>;
+
+  const remoteIdsByAccount = new Map<string, string[]>();
+  if (rows.length === 0) {
+    return { deletedThreads: 0, deletedMessages: 0, remoteIdsByAccount };
+  }
+
+  const threadIds = new Set<number>();
+  for (const row of rows) {
+    if (row.threadId !== null) threadIds.add(row.threadId);
+    if (row.remoteId && !row.remoteId.startsWith('local-')) {
+      const list = remoteIdsByAccount.get(row.accountId) ?? [];
+      list.push(row.remoteId);
+      remoteIdsByAccount.set(row.accountId, list);
+    }
+  }
+
+  let deletedThreads = 0;
+  const tx = db.transaction(() => {
+    const delMsg = db.prepare('DELETE FROM messages WHERE id = ?');
+    for (const row of rows) {
+      delMsg.run(row.id);
+    }
+    const delEmptyThread = db.prepare(
+      'DELETE FROM threads WHERE id = ? AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = threads.id)',
+    );
+    const remainingThreadIds: number[] = [];
+    for (const tid of threadIds) {
+      const res = delEmptyThread.run(tid);
+      if (res.changes > 0) {
+        deletedThreads += 1;
+      } else {
+        remainingThreadIds.push(tid);
+      }
+    }
+    if (remainingThreadIds.length > 0) {
+      recomputeThreadsUnreadCounts(db, remainingThreadIds);
+    }
+  });
+  tx();
+
+  return {
+    deletedThreads,
+    deletedMessages: rows.length,
+    remoteIdsByAccount,
+  };
+}
+
+export function searchContacts(db: MailDatabase, rawQuery: string, limit = 8): ContactSuggestion[] {
+  const q = rawQuery.trim().toLowerCase();
+  const clampedLimit = Math.max(1, Math.min(25, Math.round(limit)));
+  const candidates = new Map<string, ContactSuggestion>();
+
+  // 1) Primary source: senders table (includes display_name, replied_count, received_count)
+  const senderRows = (
+    q
+      ? db
+          .prepare(
+            `SELECT address, display_name AS displayName, user_replied_count AS repliedCount, received_count AS receivedCount
+             FROM senders
+             WHERE LOWER(address) LIKE ? OR LOWER(display_name) LIKE ?
+             ORDER BY (user_replied_count * 10 + received_count) DESC, last_seen DESC
+             LIMIT ?`,
+          )
+          .all(`%${q}%`, `%${q}%`, clampedLimit * 3)
+      : db
+          .prepare(
+            `SELECT address, display_name AS displayName, user_replied_count AS repliedCount, received_count AS receivedCount
+             FROM senders
+             ORDER BY (user_replied_count * 10 + received_count) DESC, last_seen DESC
+             LIMIT ?`,
+          )
+          .all(clampedLimit * 2)
+  ) as Array<{
+    address: string;
+    displayName: string;
+    repliedCount: number;
+    receivedCount: number;
+  }>;
+
+  for (const row of senderRows) {
+    const addr = row.address.trim().toLowerCase();
+    if (!addr.includes('@')) continue;
+    const name = row.displayName?.trim() ?? '';
+    let score = row.repliedCount * 10 + row.receivedCount;
+    if (q) {
+      if (addr.startsWith(q) || name.toLowerCase().startsWith(q)) score += 100;
+    }
+    candidates.set(addr, { address: addr, name, score });
+  }
+
+  // 2) Supplement from messages (in case senders table hasn't indexed recent recipients/froms)
+  if (candidates.size < clampedLimit) {
+    const msgRows = (
+      q
+        ? db
+            .prepare(
+              `SELECT from_addr AS fromAddr, from_name AS fromName, to_json AS toJson, cc_json AS ccJson
+               FROM messages
+               WHERE LOWER(from_addr) LIKE ? OR LOWER(from_name) LIKE ? OR LOWER(to_text) LIKE ?
+               ORDER BY date DESC
+               LIMIT 60`,
+            )
+            .all(`%${q}%`, `%${q}%`, `%${q}%`)
+        : db
+            .prepare(
+              `SELECT from_addr AS fromAddr, from_name AS fromName, to_json AS toJson, cc_json AS ccJson
+               FROM messages
+               ORDER BY date DESC
+               LIMIT 60`,
+            )
+            .all()
+    ) as Array<{ fromAddr: string; fromName: string; toJson: string; ccJson: string }>;
+
+    const addEntry = (rawAddr: string, rawName: string, weight: number) => {
+      const addr = rawAddr.trim().toLowerCase();
+      if (!addr.includes('@')) return;
+      const name = rawName.trim();
+      if (q && !addr.includes(q) && !name.toLowerCase().includes(q)) return;
+      const existing = candidates.get(addr);
+      const prefixBoost = q && (addr.startsWith(q) || name.toLowerCase().startsWith(q)) ? 80 : 0;
+      if (existing) {
+        if (!existing.name && name) existing.name = name;
+        existing.score += weight;
+      } else {
+        candidates.set(addr, { address: addr, name, score: weight + prefixBoost });
+      }
+    };
+
+    for (const row of msgRows) {
+      addEntry(row.fromAddr ?? '', row.fromName ?? '', 2);
+      for (const jsonStr of [row.toJson, row.ccJson]) {
+        try {
+          const parsed = JSON.parse(jsonStr);
+          if (Array.isArray(parsed)) {
+            for (const entry of parsed) {
+              if (entry && typeof entry.address === 'string') {
+                addEntry(entry.address, typeof entry.name === 'string' ? entry.name : '', 3);
+              }
+            }
+          }
+        } catch {
+          // ignore malformed JSON
+        }
+      }
+    }
+  }
+
+  return Array.from(candidates.values())
+    .sort((a, b) => b.score - a.score || a.address.localeCompare(b.address))
+    .slice(0, clampedLimit);
 }
 
 export function listStackInboxThreadIds(
@@ -1611,6 +1930,7 @@ interface DraftDbRow {
   thread_id: number | null;
   to_json: string;
   cc_json: string;
+  bcc_json: string;
   subject: string;
   body_text: string | null;
   body_html: string | null;
@@ -1665,6 +1985,7 @@ function mapDraftRow(row: DraftDbRow): DraftRecord {
     threadId: row.thread_id,
     to: parseAddressStrings(row.to_json),
     cc: parseAddressStrings(row.cc_json),
+    bcc: parseAddressStrings(row.bcc_json ?? '[]'),
     subject: row.subject,
     bodyText: row.body_text ?? '',
     bodyHtml: row.body_html ?? '',
@@ -1682,7 +2003,7 @@ export function listDrafts(db: MailDatabase, accountId?: string | null): DraftRe
     accountId
       ? db
           .prepare(
-            `SELECT id, account_id, remote_id, thread_id, to_json, cc_json, subject,
+            `SELECT id, account_id, remote_id, thread_id, to_json, cc_json, bcc_json, subject,
                     body_text, body_html, headers_json, in_reply_to, references_json, date
              FROM messages WHERE is_draft = 1 AND account_id = ?
              ORDER BY date DESC, id DESC`,
@@ -1690,7 +2011,7 @@ export function listDrafts(db: MailDatabase, accountId?: string | null): DraftRe
           .all(accountId)
       : db
           .prepare(
-            `SELECT id, account_id, remote_id, thread_id, to_json, cc_json, subject,
+            `SELECT id, account_id, remote_id, thread_id, to_json, cc_json, bcc_json, subject,
                     body_text, body_html, headers_json, in_reply_to, references_json, date
              FROM messages WHERE is_draft = 1
              ORDER BY date DESC, id DESC`,
@@ -1703,7 +2024,7 @@ export function listDrafts(db: MailDatabase, accountId?: string | null): DraftRe
 export function getDraftRow(db: MailDatabase, draftId: number): DraftRecord | null {
   const row = db
     .prepare(
-      `SELECT id, account_id, remote_id, thread_id, to_json, cc_json, subject,
+      `SELECT id, account_id, remote_id, thread_id, to_json, cc_json, bcc_json, subject,
               body_text, body_html, headers_json, in_reply_to, references_json, date
        FROM messages WHERE id = ? AND is_draft = 1`,
     )
@@ -1719,6 +2040,7 @@ export function upsertLocalDraft(
   const now = Date.now();
   const toObjs = input.to.map((address) => ({ name: '', address }));
   const ccObjs = input.cc.map((address) => ({ name: '', address }));
+  const bccObjs = (input.bcc ?? []).map((address) => ({ name: '', address }));
   const snippet = input.bodyText.replace(/\s+/g, ' ').trim().slice(0, 160);
   const refsJson = JSON.stringify(input.references ?? []);
 
@@ -1735,7 +2057,7 @@ export function upsertLocalDraft(
       });
       db.prepare(`
         UPDATE messages
-        SET account_id = ?, thread_id = ?, to_json = ?, to_text = ?, cc_json = ?,
+        SET account_id = ?, thread_id = ?, to_json = ?, to_text = ?, cc_json = ?, bcc_json = ?,
             subject = ?, snippet = ?, body_text = ?, body_html = ?, headers_json = ?,
             has_attachments = ?, in_reply_to = ?, references_json = ?, date = ?
         WHERE id = ? AND is_draft = 1
@@ -1745,6 +2067,7 @@ export function upsertLocalDraft(
         JSON.stringify(toObjs),
         input.to.join(', '),
         JSON.stringify(ccObjs),
+        JSON.stringify(bccObjs),
         input.subject,
         snippet,
         input.bodyText,
@@ -1774,10 +2097,10 @@ export function upsertLocalDraft(
     .prepare(`
       INSERT INTO messages (
         account_id, remote_id, thread_id, in_reply_to, references_json,
-        from_addr, from_name, to_json, to_text, cc_json, subject, snippet,
+        from_addr, from_name, to_json, to_text, cc_json, bcc_json, subject, snippet,
         date, size, flags_json, has_attachments, headers_json,
         body_text, body_html, is_read, is_starred, in_inbox, is_draft, is_sent
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '["\\\\Draft"]', ?, ?, ?, ?, 1, 0, 0, 1, 0)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '["\\\\Draft"]', ?, ?, ?, ?, 1, 0, 0, 1, 0)
     `)
     .run(
       input.accountId,
@@ -1790,6 +2113,7 @@ export function upsertLocalDraft(
       JSON.stringify(toObjs),
       input.to.join(', '),
       JSON.stringify(ccObjs),
+      JSON.stringify(bccObjs),
       input.subject,
       snippet,
       now,

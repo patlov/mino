@@ -13,12 +13,14 @@ export interface MimeBuildInput {
   from: { name: string; address: string };
   to: string[];
   cc?: string[];
+  bcc?: string[];
   subject: string;
   bodyText: string;
   bodyHtml: string;
   inReplyTo?: string | null;
   references?: string[];
   attachments?: MimeAttachmentInput[];
+  icalEvent?: { method: string; content: string };
   messageId?: string;
 }
 
@@ -173,10 +175,15 @@ export async function buildRfc2822Mime(
         }))
       : undefined;
 
+  const to = input.to.map((a) => a.trim()).filter(Boolean);
+  const cc = input.cc?.map((a) => a.trim()).filter(Boolean);
+  const bcc = input.bcc?.map((a) => a.trim()).filter(Boolean);
+
   const composer = new MailComposer({
     from,
-    to: input.to,
-    ...(input.cc && input.cc.length > 0 ? { cc: input.cc } : {}),
+    ...(to.length > 0 ? { to } : {}),
+    ...(cc && cc.length > 0 ? { cc } : {}),
+    ...(bcc && bcc.length > 0 ? { bcc } : {}),
     subject: input.subject,
     text: textBody,
     html: htmlBody,
@@ -184,9 +191,19 @@ export async function buildRfc2822Mime(
     ...(input.inReplyTo?.trim() ? { inReplyTo: input.inReplyTo.trim() } : {}),
     ...(references && references.length > 0 ? { references } : {}),
     ...(attachments ? { attachments } : {}),
+    ...(input.icalEvent
+      ? {
+          icalEvent: {
+            method: input.icalEvent.method,
+            content: input.icalEvent.content,
+          },
+        }
+      : {}),
   });
 
-  const mime = await composer.compile().build();
+  const compiled = composer.compile();
+  compiled.keepBcc = true;
+  const mime = await compiled.build();
   return { mime, messageId };
 }
 

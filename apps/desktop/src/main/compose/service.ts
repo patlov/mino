@@ -104,14 +104,19 @@ export class ComposeService {
     const existingBefore = input.draftId ? getDraftRow(this.deps.db, input.draftId) : null;
     const localDraft = upsertLocalDraft(this.deps.db, input, `local-draft:${randomUUID()}`);
 
+    const cleanTo = input.to.map((a) => a.trim()).filter(Boolean);
+    const cleanCc = input.cc.map((a) => a.trim()).filter(Boolean);
+    const cleanBcc = (input.bcc ?? []).map((a) => a.trim()).filter(Boolean);
+
     // Best-effort sync to provider so offline draft editing still succeeds locally.
     const provider = this.deps.getProvider(account.id);
     if (provider) {
       try {
         const { mime } = await buildRfc2822Mime({
           from: { name: account.displayName, address: account.email },
-          to: input.to,
-          cc: input.cc,
+          to: cleanTo,
+          cc: cleanCc,
+          bcc: cleanBcc,
           subject: input.subject,
           bodyText: input.bodyText,
           bodyHtml: input.bodyHtml,
@@ -187,8 +192,9 @@ export class ComposeService {
     }
     const cleanTo = input.to.map((a) => a.trim()).filter(Boolean);
     const cleanCc = input.cc.map((a) => a.trim()).filter(Boolean);
-    if (cleanTo.length === 0) {
-      throw new Error('At least one recipient in To is required');
+    const cleanBcc = (input.bcc ?? []).map((a) => a.trim()).filter(Boolean);
+    if (cleanTo.length + cleanCc.length + cleanBcc.length === 0) {
+      throw new Error('At least one recipient is required');
     }
 
     const provider = this.deps.getProvider(account.id);
@@ -200,6 +206,7 @@ export class ComposeService {
       from: { name: account.displayName, address: account.email },
       to: cleanTo,
       cc: cleanCc,
+      bcc: cleanBcc,
       subject: input.subject,
       bodyText: input.bodyText,
       bodyHtml: input.bodyHtml,
@@ -242,10 +249,61 @@ export class ComposeService {
     });
 
     // Replying promotes the recipient sender to personal for future and existing threads.
-    incrementSenderRepliedCounts(this.deps.db, [...cleanTo, ...cleanCc], account.email);
+    incrementSenderRepliedCounts(
+      this.deps.db,
+      [...cleanTo, ...cleanCc, ...cleanBcc],
+      account.email,
+    );
     classifyAccountThreads(this.deps.db, account.id);
     this.deps.onThreadsChanged?.(account.id);
 
+    return { ok: true, remoteId: sent.remoteId };
+  }
+
+  async sendCalendarRsvp(input: {
+    accountId: string;
+    to: string;
+    subject: string;
+    bodyText: string;
+    icsReplyContent: string;
+    inReplyTo?: string | null;
+    references?: string[];
+    threadId?: number | null;
+  }): Promise<{ ok: true; remoteId: string }> {
+    const account = getAccount(this.deps.db, input.accountId);
+    if (!account) {
+      throw new Error('Account not found');
+    }
+    const recipient = input.to.trim();
+    if (!recipient) {
+      throw new Error('Calendar organizer recipient is required');
+    }
+    const provider = this.deps.getProvider(account.id);
+    if (!provider) {
+      throw new Error('Mail provider is not available for this account');
+    }
+
+    const { mime } = await buildRfc2822Mime({
+      from: { name: account.displayName, address: account.email },
+      to: [recipient],
+      subject: input.subject,
+      bodyText: input.bodyText,
+      bodyHtml: '',
+      inReplyTo: input.inReplyTo,
+      references: input.references,
+      icalEvent: {
+        method: 'REPLY',
+        content: input.icsReplyContent,
+      },
+    });
+
+    const remoteThreadId =
+      account.kind === 'gmail' && input.threadId
+        ? (getThreadRemoteId(this.deps.db, input.threadId) ?? undefined)
+        : undefined;
+
+    await provider.connect();
+    const sent = await provider.send(mime, { threadId: remoteThreadId });
     return { ok: true, remoteId: sent.remoteId };
   }
 }

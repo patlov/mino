@@ -430,6 +430,44 @@ describe('ImapProvider.apply', () => {
     ]);
   });
 
+  it('permanently deletes messages grouped by folder with uid: true and ignores missing folders/UIDs', async () => {
+    const { provider, client, lockReleases } = createMockImapClient();
+
+    await provider.apply({
+      type: 'delete_permanently',
+      remoteIds: ['Trash:10', 'Junk:20', 'Trash:11', 'Junk:21'],
+    });
+
+    expect(client.getMailboxLock).toHaveBeenCalledTimes(2);
+    expect(client.getMailboxLock).toHaveBeenNthCalledWith(1, 'Trash');
+    expect(client.getMailboxLock).toHaveBeenNthCalledWith(2, 'Junk');
+    expect(client.messageDelete).toHaveBeenCalledTimes(2);
+    expect(client.messageDelete).toHaveBeenNthCalledWith(1, [10, 11], { uid: true });
+    expect(client.messageDelete).toHaveBeenNthCalledWith(2, [20, 21], { uid: true });
+    expect(lockReleases).toHaveLength(2);
+    for (const release of lockReleases) {
+      expect(release).toHaveBeenCalledTimes(1);
+    }
+
+    // Missing folder or already-deleted UID errors are ignored gracefully and lock is released
+    const failing = createMockImapClient();
+    failing.client.getMailboxLock.mockRejectedValueOnce(new Error('Mailbox does not exist'));
+    failing.client.messageDelete.mockRejectedValueOnce(new Error('UID not found'));
+
+    await expect(
+      failing.provider.apply({
+        type: 'delete_permanently',
+        remoteIds: ['MissingFolder:1', 'Trash:99'],
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(failing.client.getMailboxLock).toHaveBeenCalledTimes(2);
+    expect(failing.client.messageDelete).toHaveBeenCalledTimes(1);
+    expect(failing.client.messageDelete).toHaveBeenCalledWith([99], { uid: true });
+    expect(failing.lockReleases).toHaveLength(1);
+    expect(failing.lockReleases[0]).toHaveBeenCalledTimes(1);
+  });
+
   it('is a no-op for empty remoteIds and rejects malformed remoteIds before locking', async () => {
     const { provider, client } = createMockImapClient();
 

@@ -85,6 +85,7 @@ export type OutboxOp =
   | { type: 'untrash'; remoteIds: string[]; restoreInbox?: boolean }
   | { type: 'spam'; remoteIds: string[] }
   | { type: 'unspam'; remoteIds: string[] }
+  | { type: 'delete_permanently'; remoteIds: string[] }
   | { type: 'move'; remoteIds: string[]; folderRemoteId: string };
 
 export interface ApplyResult {

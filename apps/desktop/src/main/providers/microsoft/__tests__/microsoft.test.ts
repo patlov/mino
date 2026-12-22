@@ -776,6 +776,38 @@ describe('MicrosoftProvider (Graph v1.0)', () => {
     });
   });
 
+  it('permanently deletes messages via DELETE /me/messages/:id and ignores 404 cleanly', async () => {
+    const calls: Array<{ method: string; url: string }> = [];
+
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      calls.push({ method: init?.method ?? 'GET', url });
+      if (url.endsWith('/me/messages/missing-msg')) {
+        return new Response('Not Found', { status: 404 });
+      }
+      return new Response(null, { status: 204 });
+    }) as unknown as typeof fetch;
+
+    const provider = new MicrosoftProvider({
+      clientId: 'cid',
+      tokens: makeValidTokens(),
+      graphBaseUrl: 'https://graph.mock/v1.0',
+      fetchImpl: mockFetch,
+    });
+
+    const result = await provider.apply({
+      type: 'delete_permanently',
+      remoteIds: ['msg-1', 'missing-msg', 'msg/with+chars='],
+    });
+
+    expect(result).toBeUndefined();
+    expect(calls).toEqual([
+      { method: 'DELETE', url: 'https://graph.mock/v1.0/me/messages/msg-1' },
+      { method: 'DELETE', url: 'https://graph.mock/v1.0/me/messages/missing-msg' },
+      { method: 'DELETE', url: 'https://graph.mock/v1.0/me/messages/msg%2Fwith%2Bchars%3D' },
+    ]);
+  });
+
   it('sends MIME email as base64 text/plain, saves/deletes drafts, and searches remote with ConsistencyLevel', async () => {
     const mime = Buffer.from(
       [

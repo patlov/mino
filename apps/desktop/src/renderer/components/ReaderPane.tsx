@@ -1,6 +1,9 @@
 import { type MutableRefObject, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   BucketSource,
+  CalendarInviteInfo,
+  CalendarRsvpResult,
+  CalendarRsvpStatus,
   MessageDetail,
   MoveSenderInput,
   StackRow,
@@ -9,6 +12,7 @@ import type {
   ThreadListItem,
 } from '../../shared/ipc.js';
 import { buildReaderSrcDoc, sanitizeEmailHtml } from '../lib/sanitizeHtml.js';
+import { formatSnoozeUntil, getSnoozePresets } from '../lib/snoozePresets.js';
 import { useMailStore } from '../store.js';
 import { Composer } from './Composer.js';
 
@@ -154,6 +158,274 @@ function getAvatarTone(seed: string): string {
   return AVATAR_TONES[Math.abs(hash) % AVATAR_TONES.length] ?? AVATAR_TONES[0];
 }
 
+function parseCalendarDate(iso: string): Date | null {
+  if (!iso) {
+    return null;
+  }
+  const trimmed = iso.trim();
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (dateOnly) {
+    const d = new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]));
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  const d = new Date(trimmed);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function formatCalendarRange(invite: CalendarInviteInfo): string {
+  const start = parseCalendarDate(invite.startIso);
+  if (!start) {
+    return invite.allDay ? 'All day' : invite.startIso;
+  }
+  const now = new Date();
+  const datePart = start.toLocaleDateString([], {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: start.getFullYear() !== now.getFullYear() ? 'numeric' : undefined,
+  });
+  if (invite.allDay) {
+    return `${datePart} · All day`;
+  }
+  const startTime = start.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const end = invite.endIso ? parseCalendarDate(invite.endIso) : null;
+  if (!end) {
+    return `${datePart}, ${startTime}`;
+  }
+  const sameDay =
+    start.getFullYear() === end.getFullYear() &&
+    start.getMonth() === end.getMonth() &&
+    start.getDate() === end.getDate();
+  const endTime = end.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (sameDay) {
+    return `${datePart}, ${startTime} – ${endTime}`;
+  }
+  const endDatePart = end.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return `${datePart}, ${startTime} – ${endDatePart}, ${endTime}`;
+}
+
+function toLocalDateTimeInputValue(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+interface CalendarInviteCardProps {
+  messageId: number;
+  invite: CalendarInviteInfo;
+  onRespond: (messageId: number, status: CalendarRsvpStatus) => Promise<CalendarRsvpResult>;
+  onOpenAttachment: (attachmentId: number) => Promise<void>;
+}
+
+function CalendarInviteCard({
+  messageId,
+  invite,
+  onRespond,
+  onOpenAttachment,
+}: CalendarInviteCardProps) {
+  const [rsvpStatus, setRsvpStatus] = useState<CalendarRsvpStatus | 'NEEDS-ACTION' | null>(
+    invite.myStatus ?? null,
+  );
+  const [submittingStatus, setSubmittingStatus] = useState<CalendarRsvpStatus | null>(null);
+
+  useEffect(() => {
+    setRsvpStatus(invite.myStatus ?? null);
+  }, [invite.myStatus]);
+
+  const startDate = parseCalendarDate(invite.startIso);
+  const monthShort = startDate
+    ? startDate.toLocaleDateString([], { month: 'short' }).toUpperCase()
+    : 'CAL';
+  const dayNumber = startDate ? String(startDate.getDate()) : '–';
+  const rangeLabel = formatCalendarRange(invite);
+  const location = invite.location?.trim() || null;
+  const organizer = invite.organizerName?.trim() || invite.organizerEmail?.trim() || null;
+  const attendeeCount = invite.attendees.length;
+  const safeMeetingUrl =
+    invite.meetingUrl && /^https?:\/\//i.test(invite.meetingUrl.trim())
+      ? invite.meetingUrl.trim()
+      : null;
+
+  async function handleRsvp(status: CalendarRsvpStatus) {
+    if (submittingStatus !== null) {
+      return;
+    }
+    setSubmittingStatus(status);
+    try {
+      const res = await onRespond(messageId, status);
+      if (res.ok) {
+        setRsvpStatus(status);
+      }
+    } finally {
+      setSubmittingStatus(null);
+    }
+  }
+
+  const baseRsvpBtnClass =
+    'inline-flex h-7 items-center gap-1 rounded-[6px] px-2.5 text-[12px] font-medium ring-1 ring-inset transition-colors disabled:cursor-default disabled:opacity-55';
+  const neutralRsvpBtnClass =
+    'bg-white text-neutral-700 shadow-2xs ring-black/[0.08] hover:bg-neutral-50 hover:text-neutral-950 dark:bg-white/[0.05] dark:text-[#D5D7DE] dark:shadow-none dark:ring-white/[0.09] dark:hover:bg-white/[0.09] dark:hover:text-white';
+
+  return (
+    <div
+      data-testid="calendar-invite-card"
+      className="max-w-[680px] rounded-[10px] border border-black/[0.08] bg-[#FAFAFB] p-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] dark:border-white/[0.08] dark:bg-[#191A1F] dark:shadow-none"
+    >
+      <div className="flex items-start gap-3.5">
+        <div
+          aria-hidden="true"
+          className="flex h-12 w-11 shrink-0 flex-col items-center justify-center overflow-hidden rounded-[8px] border border-black/[0.08] bg-white shadow-2xs dark:border-white/[0.09] dark:bg-[#22242B] dark:shadow-none"
+        >
+          <span className="w-full bg-[#5E6AD2]/12 py-[2px] text-center text-[9.5px] font-semibold tracking-[0.06em] text-[#4752B8] dark:bg-[#717CE6]/20 dark:text-[#A9B1FA]">
+            {monthShort}
+          </span>
+          <span className="flex flex-1 items-center justify-center tabular-nums text-[17px] font-semibold leading-none text-neutral-900 dark:text-[#F4F5F8]">
+            {dayNumber}
+          </span>
+        </div>
+
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <h3 className="min-w-0 text-[13.5px] font-semibold leading-snug tracking-[-0.01em] text-neutral-950 dark:text-[#F4F5F8]">
+              {invite.summary || 'Calendar invitation'}
+            </h3>
+            {safeMeetingUrl && (
+              <a
+                href={safeMeetingUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-[#5E6AD2]/10 px-2.5 text-[11.5px] font-medium text-[#4752B8] ring-1 ring-inset ring-[#5E6AD2]/20 transition-colors hover:bg-[#5E6AD2]/18 dark:bg-[#717CE6]/18 dark:text-[#A9B1FA] dark:ring-[#717CE6]/28 dark:hover:bg-[#717CE6]/26"
+              >
+                Join meeting ↗
+              </a>
+            )}
+          </div>
+
+          <div className="mt-0.5 tabular-nums text-[12px] text-neutral-600 dark:text-[#B4B7C2]">
+            {rangeLabel}
+          </div>
+
+          {(location || organizer || attendeeCount > 0) && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-neutral-500 dark:text-[#8E9099]">
+              {location && <span className="truncate">{location}</span>}
+              {organizer && <span className="truncate">Organizer: {organizer}</span>}
+              {attendeeCount > 0 && (
+                <span className="shrink-0 tabular-nums">
+                  {attendeeCount === 1 ? '1 attendee' : `${attendeeCount} attendees`}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.06] pt-2.5 dark:border-white/[0.07]">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="calendar-rsvp-accept"
+            aria-pressed={rsvpStatus === 'ACCEPTED'}
+            disabled={submittingStatus !== null}
+            onClick={() => void handleRsvp('ACCEPTED')}
+            className={`${baseRsvpBtnClass} ${
+              rsvpStatus === 'ACCEPTED'
+                ? 'bg-emerald-500/[0.12] text-emerald-700 ring-emerald-500/30 dark:bg-emerald-400/[0.16] dark:text-emerald-300 dark:ring-emerald-400/30'
+                : neutralRsvpBtnClass
+            }`}
+          >
+            {rsvpStatus === 'ACCEPTED' && (
+              <svg
+                aria-hidden="true"
+                className="h-3 w-3"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="m3.5 8.25 3 3 6-6.5" />
+              </svg>
+            )}
+            <span>{submittingStatus === 'ACCEPTED' ? 'Sending…' : 'Accept'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="calendar-rsvp-maybe"
+            aria-pressed={rsvpStatus === 'TENTATIVE'}
+            disabled={submittingStatus !== null}
+            onClick={() => void handleRsvp('TENTATIVE')}
+            className={`${baseRsvpBtnClass} ${
+              rsvpStatus === 'TENTATIVE'
+                ? 'bg-amber-500/[0.13] text-amber-800 ring-amber-500/30 dark:bg-amber-400/[0.16] dark:text-amber-300 dark:ring-amber-400/30'
+                : neutralRsvpBtnClass
+            }`}
+          >
+            {rsvpStatus === 'TENTATIVE' && (
+              <svg
+                aria-hidden="true"
+                className="h-3 w-3"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="m3.5 8.25 3 3 6-6.5" />
+              </svg>
+            )}
+            <span>{submittingStatus === 'TENTATIVE' ? 'Sending…' : 'Maybe'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="calendar-rsvp-decline"
+            aria-pressed={rsvpStatus === 'DECLINED'}
+            disabled={submittingStatus !== null}
+            onClick={() => void handleRsvp('DECLINED')}
+            className={`${baseRsvpBtnClass} ${
+              rsvpStatus === 'DECLINED'
+                ? 'bg-rose-500/[0.11] text-rose-700 ring-rose-500/25 dark:bg-rose-400/[0.15] dark:text-rose-300 dark:ring-rose-400/30'
+                : neutralRsvpBtnClass
+            }`}
+          >
+            {rsvpStatus === 'DECLINED' && (
+              <svg
+                aria-hidden="true"
+                className="h-3 w-3"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="m3.5 8.25 3 3 6-6.5" />
+              </svg>
+            )}
+            <span>{submittingStatus === 'DECLINED' ? 'Sending…' : 'Decline'}</span>
+          </button>
+        </div>
+
+        {invite.attachmentId !== null && (
+          <button
+            type="button"
+            onClick={() => {
+              if (invite.attachmentId !== null) {
+                void onOpenAttachment(invite.attachmentId);
+              }
+            }}
+            className="inline-flex h-7 items-center gap-1 rounded-[6px] px-2 text-[11.5px] font-medium text-neutral-500 transition-colors hover:bg-black/[0.05] hover:text-neutral-900 dark:text-[#8E9099] dark:hover:bg-white/[0.07] dark:hover:text-white"
+          >
+            Open .ics
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 interface MessageCardProps {
   message: MessageDetail;
   isExpanded: boolean;
@@ -174,10 +446,16 @@ function ConversationMessageCard({
   const [viewMode, setViewMode] = useState<'html' | 'text'>('html');
   const [allowRemoteImagesOnce, setAllowRemoteImagesOnce] = useState(false);
   const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
+  const [unsubscribing, setUnsubscribing] = useState(false);
+  const [unsubscribed, setUnsubscribed] = useState(false);
   const activeView = useMailStore((s) => s.activeView);
   const allowedImageSenders = useMailStore((s) => s.allowedImageSenders);
   const allowImageSender = useMailStore((s) => s.allowImageSender);
+  const unsubscribeMessage = useMailStore((s) => s.unsubscribeMessage);
+  const respondCalendarInvite = useMailStore((s) => s.respondCalendarInvite);
   const isJunkView = activeView === 'spam';
+  const showUnsubscribeBanner =
+    Boolean(message.unsubscribe) && activeView !== 'spam' && activeView !== 'trash';
 
   const senderName = message.fromName.trim() || message.fromAddr || '(Unknown sender)';
   const senderAddress = message.fromAddr || '';
@@ -223,6 +501,21 @@ function ConversationMessageCard({
       setAttachmentNotice(res.error);
     } else if (res.ok && res.path) {
       setAttachmentNotice(`Saved to ${res.path}`);
+    }
+  }
+
+  async function handleUnsubscribe() {
+    if (unsubscribing || unsubscribed) {
+      return;
+    }
+    setUnsubscribing(true);
+    try {
+      const res = await unsubscribeMessage(message.id);
+      if (res.ok) {
+        setUnsubscribed(true);
+      }
+    } finally {
+      setUnsubscribing(false);
     }
   }
 
@@ -392,6 +685,66 @@ function ConversationMessageCard({
         </div>
       </div>
 
+      {showUnsubscribeBanner && message.unsubscribe && (
+        <div
+          data-testid="unsubscribe-banner"
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-black/[0.05] bg-[#FAFAFB] px-7 py-1.5 text-[12px] dark:border-white/[0.06] dark:bg-[#18191D]"
+        >
+          <div className="flex min-w-0 items-center gap-2 text-neutral-500 dark:text-[#8E9099]">
+            <svg
+              aria-hidden="true"
+              className="h-3.5 w-3.5 shrink-0 text-neutral-400 dark:text-[#6B6E78]"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.45"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <rect x="2" y="3.25" width="12" height="9.5" rx="1.5" />
+              <path d="m2.75 4.5 5.25 3.75 5.25-3.75" />
+            </svg>
+            <span className="truncate">
+              {message.unsubscribe.oneClick ? 'One-click unsubscribe available' : 'Mailing list'}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            data-testid="unsubscribe-btn"
+            disabled={unsubscribing || unsubscribed}
+            onClick={() => void handleUnsubscribe()}
+            className={
+              unsubscribed
+                ? 'inline-flex h-6 shrink-0 items-center gap-1 rounded-[5px] bg-emerald-500/[0.1] px-2 text-[11.5px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-500/20 dark:bg-emerald-400/[0.12] dark:text-emerald-300 dark:ring-emerald-400/25'
+                : 'inline-flex h-6 shrink-0 items-center rounded-[5px] bg-white px-2.5 text-[11.5px] font-medium text-neutral-700 shadow-2xs ring-1 ring-black/[0.08] transition-colors hover:bg-neutral-50 hover:text-neutral-950 disabled:cursor-default disabled:opacity-55 dark:bg-white/[0.06] dark:text-[#D5D7DE] dark:shadow-none dark:ring-white/[0.1] dark:hover:bg-white/[0.1] dark:hover:text-white'
+            }
+          >
+            {unsubscribed ? (
+              <>
+                <svg
+                  aria-hidden="true"
+                  className="h-3 w-3"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="m3.5 8.25 3 3 6-6.5" />
+                </svg>
+                <span>Unsubscribed</span>
+              </>
+            ) : unsubscribing ? (
+              'Unsubscribing…'
+            ) : (
+              'Unsubscribe'
+            )}
+          </button>
+        </div>
+      )}
+
       {showingHtml && sanitized && !allowRemoteImages && sanitized.blockedRemoteImages > 0 && (
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-neutral-200 bg-neutral-50 px-6 py-2 text-[12.5px] text-neutral-600 dark:border-neutral-800 dark:bg-neutral-900/70 dark:text-neutral-300">
           <span>
@@ -434,6 +787,17 @@ function ConversationMessageCard({
               ? 'Suspicious link detected: visible link text does not match its real destination.'
               : `${sanitized.deceptiveLinks.length} suspicious links detected: visible link text does not match their real destinations.`}
           </span>
+        </div>
+      )}
+
+      {message.calendarInvite && (
+        <div className="shrink-0 px-7 pt-4 pb-1">
+          <CalendarInviteCard
+            messageId={message.id}
+            invite={message.calendarInvite}
+            onRespond={respondCalendarInvite}
+            onOpenAttachment={handleOpenAttachment}
+          />
         </div>
       )}
 
@@ -799,9 +1163,11 @@ function ThreadView({
   lastHandledMoveNonceRef,
   onMoveSender,
 }: ThreadViewProps) {
-  const [openPopover, setOpenPopover] = useState<'why' | 'move' | null>(null);
+  const [openPopover, setOpenPopover] = useState<'why' | 'move' | 'snooze' | null>(null);
   const [moveScope, setMoveScope] = useState<'address' | 'domain'>('address');
   const [isMoving, setIsMoving] = useState(false);
+  const [customSnoozeValue, setCustomSnoozeValue] = useState('');
+  const [isSnoozing, setIsSnoozing] = useState(false);
   const [expandedOverrides, setExpandedOverrides] = useState<Record<number, boolean>>({});
 
   const activeView = useMailStore((s) => s.activeView);
@@ -811,6 +1177,9 @@ function ThreadView({
   const trashThreads = useMailStore((s) => s.trashThreads);
   const markThreadsSpam = useMailStore((s) => s.markThreadsSpam);
   const restoreThreadsToInbox = useMailStore((s) => s.restoreThreadsToInbox);
+  const snoozeThreads = useMailStore((s) => s.snoozeThreads);
+  const unsnoozeThreads = useMailStore((s) => s.unsnoozeThreads);
+  const printThread = useMailStore((s) => s.printThread);
   const composer = useMailStore((s) => s.composer);
   const openReplyComposer = useMailStore((s) => s.openReplyComposer);
   const openSmartDraftReply = useMailStore((s) => s.openSmartDraftReply);
@@ -910,6 +1279,43 @@ function ThreadView({
   const showInlineComposer = Boolean(composer && composer.inlineThreadId === threadId);
   const isDraftingReply = detail !== null && draftingReplyThreadId === detail.id;
 
+  const snoozedUntil = detail?.snoozedUntil ?? summary?.snoozedUntil ?? null;
+  const isSnoozed = activeView === 'snoozed' || Boolean(snoozedUntil && snoozedUntil > Date.now());
+  const snoozePresets = openPopover === 'snooze' ? getSnoozePresets() : [];
+  const customSnoozeParsed = customSnoozeValue ? new Date(customSnoozeValue).getTime() : Number.NaN;
+  const customSnoozeTimestamp =
+    Number.isFinite(customSnoozeParsed) && customSnoozeParsed > Date.now()
+      ? customSnoozeParsed
+      : null;
+
+  function handleToggleSnoozePopover() {
+    setOpenPopover((prev) => {
+      if (prev === 'snooze') {
+        return null;
+      }
+      if (!customSnoozeValue) {
+        const defaultTarget = new Date();
+        defaultTarget.setDate(defaultTarget.getDate() + 1);
+        defaultTarget.setHours(9, 0, 0, 0);
+        setCustomSnoozeValue(toLocalDateTimeInputValue(defaultTarget));
+      }
+      return 'snooze';
+    });
+  }
+
+  async function handleSnoozeUntil(timestampMs: number) {
+    if (isSnoozing || !Number.isFinite(timestampMs) || timestampMs <= Date.now()) {
+      return;
+    }
+    setIsSnoozing(true);
+    try {
+      await snoozeThreads([threadId], timestampMs);
+      setOpenPopover(null);
+    } finally {
+      setIsSnoozing(false);
+    }
+  }
+
   function handleCopyText(value: string, toastLabel: string) {
     void navigator.clipboard?.writeText(value).catch(() => {});
     showToast(toastLabel, undefined, false);
@@ -935,6 +1341,32 @@ function ThreadView({
     }
   }
 
+  const unsnoozeButton = (
+    <button
+      type="button"
+      data-testid="reader-unsnooze"
+      onClick={() => void unsnoozeThreads([threadId])}
+      aria-label="Unsnooze"
+      title="Unsnooze — move back to Inbox"
+      className="inline-flex h-7 items-center gap-1.5 rounded-[6px] bg-[#5E6AD2]/10 px-2.5 text-[12px] font-medium text-[#4752B8] transition-colors hover:bg-[#5E6AD2]/18 dark:bg-[#717CE6]/18 dark:text-[#A9B1FA] dark:hover:bg-[#717CE6]/28"
+    >
+      <svg
+        aria-hidden="true"
+        className="h-3.5 w-3.5"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <circle cx="8" cy="8" r="5.75" />
+        <path d="M8 4.75V8l2.25 1.5" />
+      </svg>
+      <span>Unsnooze</span>
+    </button>
+  );
+
   return (
     <>
       <header className="shrink-0 border-b border-black/[0.06] bg-white px-7 py-4 dark:border-white/[0.07] dark:bg-[#141518]">
@@ -953,6 +1385,24 @@ function ThreadView({
               >
                 {bucketTitle}
               </span>
+              {isSnoozed && snoozedUntil && (
+                <span className="inline-flex items-center gap-1 rounded-[5px] bg-amber-500/[0.1] px-1.5 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-inset ring-amber-500/20 dark:bg-amber-400/[0.12] dark:text-amber-300 dark:ring-amber-400/22">
+                  <svg
+                    aria-hidden="true"
+                    className="h-3 w-3 shrink-0"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <circle cx="8" cy="8" r="5.75" />
+                    <path d="M8 4.75V8l2.25 1.5" />
+                  </svg>
+                  <span>Snoozed until {formatSnoozeUntil(snoozedUntil)}</span>
+                </span>
+              )}
               {messages.length > 1 && (
                 <span className="tabular-nums text-[11.5px] text-neutral-400 dark:text-[#6B6E78]">
                   {messages.length} messages
@@ -988,6 +1438,8 @@ function ThreadView({
               >
                 <span>{activeView === 'trash' ? 'Restore to Inbox' : 'Move to Inbox'}</span>
               </button>
+            ) : activeView === 'snoozed' ? (
+              unsnoozeButton
             ) : (
               <button
                 type="button"
@@ -1013,6 +1465,39 @@ function ThreadView({
                 <span>Archive</span>
               </button>
             )}
+
+            {isSnoozed && activeView !== 'snoozed' ? (
+              unsnoozeButton
+            ) : !isSnoozed && activeView !== 'trash' && activeView !== 'spam' ? (
+              <button
+                type="button"
+                data-testid="reader-snooze-trigger"
+                onClick={handleToggleSnoozePopover}
+                aria-expanded={openPopover === 'snooze'}
+                aria-haspopup="dialog"
+                aria-label="Snooze"
+                title="Snooze / Remind me later (H)"
+                className={`inline-flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors ${
+                  openPopover === 'snooze'
+                    ? 'bg-black/[0.08] text-neutral-950 dark:bg-white/[0.12] dark:text-white'
+                    : 'text-neutral-500 hover:bg-black/[0.05] hover:text-neutral-900 dark:text-[#8E9099] dark:hover:bg-white/[0.07] dark:hover:text-white'
+                }`}
+              >
+                <svg
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <circle cx="8" cy="8" r="5.75" />
+                  <path d="M8 4.75V8l2.25 1.5" />
+                </svg>
+              </button>
+            ) : null}
 
             <button
               type="button"
@@ -1122,6 +1607,30 @@ function ThreadView({
               </button>
             )}
 
+            <button
+              type="button"
+              data-testid="reader-print-btn"
+              onClick={() => void printThread(threadId)}
+              aria-label="Print conversation"
+              title="Print / Save PDF (⌘P)"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-neutral-500 transition-colors hover:bg-black/[0.05] hover:text-neutral-900 dark:text-[#8E9099] dark:hover:bg-white/[0.07] dark:hover:text-white"
+            >
+              <svg
+                aria-hidden="true"
+                className="h-3.5 w-3.5"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M4.5 5.5V2.75a.5.5 0 0 1 .5-.5h6a.5.5 0 0 1 .5.5V5.5" />
+                <path d="M4.5 11.25H3a1 1 0 0 1-1-1v-3.5A1.25 1.25 0 0 1 3.25 5.5h9.5A1.25 1.25 0 0 1 14 6.75v3.5a1 1 0 0 1-1 1h-1.5" />
+                <rect x="4.5" y="9.25" width="7" height="4.5" rx="0.5" />
+              </svg>
+            </button>
+
             <span
               aria-hidden="true"
               className="mx-1 h-4 w-px bg-black/[0.08] dark:bg-white/[0.09]"
@@ -1169,6 +1678,64 @@ function ThreadView({
                 <path d="m4 6 4 4 4-4" />
               </svg>
             </button>
+
+            {openPopover === 'snooze' && (
+              <div
+                role="dialog"
+                aria-label="Snooze conversation"
+                className="animate-modal-in absolute top-9 right-0 z-30 w-72 rounded-[10px] bg-white p-2.5 text-left shadow-[0_12px_36px_rgba(0,0,0,0.14)] ring-1 ring-black/[0.08] dark:bg-[#1C1D21] dark:shadow-[0_16px_44px_rgba(0,0,0,0.6)] dark:ring-white/[0.1]"
+              >
+                <div className="px-2 pt-0.5 pb-1.5 text-[11.5px] font-semibold text-neutral-900 dark:text-neutral-100">
+                  Snooze until…
+                </div>
+                <div className="space-y-0.5">
+                  {snoozePresets.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={isSnoozing}
+                      onClick={() => void handleSnoozeUntil(preset.getTimestamp())}
+                      className="flex w-full items-center justify-between gap-3 rounded-[6px] px-2 py-1.5 text-left text-[12.5px] text-neutral-800 transition-colors hover:bg-black/[0.045] disabled:opacity-55 dark:text-neutral-200 dark:hover:bg-white/[0.07]"
+                    >
+                      <span className="font-medium">{preset.label}</span>
+                      <span className="tabular-nums text-[11.5px] text-neutral-400 dark:text-[#7E818B]">
+                        {preset.sublabel}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (customSnoozeTimestamp !== null) {
+                      void handleSnoozeUntil(customSnoozeTimestamp);
+                    }
+                  }}
+                  className="mt-2 border-t border-black/[0.06] pt-2 dark:border-white/[0.07]"
+                >
+                  <div className="mb-1.5 px-0.5 text-[11px] font-medium text-neutral-400 dark:text-[#7E818B]">
+                    Pick date &amp; time
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="datetime-local"
+                      aria-label="Custom snooze date and time"
+                      value={customSnoozeValue}
+                      min={toLocalDateTimeInputValue(new Date())}
+                      onChange={(event) => setCustomSnoozeValue(event.target.value)}
+                      className="h-7 min-w-0 flex-1 rounded-[6px] border border-black/[0.1] bg-white px-2 text-[11.5px] tabular-nums text-neutral-800 outline-none transition-colors focus:border-[#5E6AD2] dark:border-white/[0.12] dark:bg-[#141518] dark:text-[#E4E5E9] dark:focus:border-[#717CE6]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={isSnoozing || customSnoozeTimestamp === null}
+                      className="inline-flex h-7 shrink-0 items-center rounded-[6px] bg-[#5E6AD2] px-2.5 text-[11.5px] font-medium text-white transition-colors hover:bg-[#4F5BC3] disabled:cursor-default disabled:opacity-45 dark:bg-[#6672E2] dark:hover:bg-[#7480EA]"
+                    >
+                      Set
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
 
             {openPopover === 'why' && (
               <div
@@ -1443,6 +2010,7 @@ export function ReaderPane() {
   const personalThreads = useMailStore((s) => s.personalThreads);
   const stackGroups = useMailStore((s) => s.stackGroups);
   const starredThreads = useMailStore((s) => s.starredThreads);
+  const folderThreads = useMailStore((s) => s.folderThreads);
   const searchResults = useMailStore((s) => s.searchResults);
   const stacksMeta = useMailStore((s) => s.stacksMeta);
   const threadDetails = useMailStore((s) => s.threadDetails);
@@ -1471,12 +2039,25 @@ export function ReaderPane() {
     if (starred) {
       return starred;
     }
+    for (const list of Object.values(folderThreads)) {
+      const found = list.find((t) => t.id === selectedThreadId);
+      if (found) {
+        return found;
+      }
+    }
     const fromSearch = searchResults.find((t) => t.id === selectedThreadId);
     if (fromSearch) {
       return fromSearch;
     }
     return null;
-  }, [personalThreads, stackGroups, starredThreads, searchResults, selectedThreadId]);
+  }, [
+    personalThreads,
+    stackGroups,
+    starredThreads,
+    folderThreads,
+    searchResults,
+    selectedThreadId,
+  ]);
 
   const detail = selectedThreadId !== null ? (threadDetails[selectedThreadId] ?? null) : null;
   const isLoading = selectedThreadId !== null && loadingThreadId === selectedThreadId && !detail;

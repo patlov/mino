@@ -552,6 +552,49 @@ export class GmailProvider implements MailProvider {
   }
 
   async apply(op: OutboxOp): Promise<undefined> {
+    if (op.type === 'delete_permanently') {
+      if (op.remoteIds.length === 0) {
+        return undefined;
+      }
+      const chunkSize = 500;
+      for (let i = 0; i < op.remoteIds.length; i += chunkSize) {
+        const chunk = op.remoteIds.slice(i, i + chunkSize);
+        try {
+          await this.requestJson('/messages/batchDelete', {
+            method: 'POST',
+            body: JSON.stringify({ ids: chunk }),
+          });
+        } catch (err) {
+          if (err instanceof GmailHttpError && err.status === 404) {
+            continue;
+          }
+          if (err instanceof GmailHttpError && (err.status === 403 || err.status === 400)) {
+            for (const remoteId of chunk) {
+              const encoded = encodeURIComponent(remoteId);
+              try {
+                await this.requestJson(`/messages/${encoded}`, { method: 'DELETE' });
+              } catch (delErr) {
+                if (delErr instanceof GmailHttpError && delErr.status === 403) {
+                  // Insufficient scope (e.g. gmail.modify) does not allow permanent delete.
+                  return undefined;
+                }
+                if (
+                  delErr instanceof GmailHttpError &&
+                  (delErr.status === 404 || delErr.status === 400)
+                ) {
+                  continue;
+                }
+                throw delErr;
+              }
+            }
+            continue;
+          }
+          throw err;
+        }
+      }
+      return undefined;
+    }
+
     for (const remoteId of op.remoteIds) {
       const encoded = encodeURIComponent(remoteId);
       if (op.type === 'archive') {

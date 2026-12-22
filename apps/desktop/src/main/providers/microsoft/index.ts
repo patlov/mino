@@ -703,6 +703,16 @@ export class MicrosoftProvider implements MailProvider {
         await moveMessage(remoteId, 'inbox');
       } else if (op.type === 'move') {
         await moveMessage(remoteId, op.folderRemoteId);
+      } else if (op.type === 'delete_permanently') {
+        try {
+          await this.requestJson(`/me/messages/${encoded}`, {
+            method: 'DELETE',
+          });
+        } catch (err) {
+          if (!(err instanceof MicrosoftGraphError && err.status === 404)) {
+            throw err;
+          }
+        }
       }
     }
 

@@ -8,6 +8,7 @@ import type {
   ThreadExtraction,
   ThreadListItem,
 } from '../../shared/ipc.js';
+import { formatSnoozeUntil, getSnoozePresets } from '../lib/snoozePresets.js';
 import { type ActiveView, isFolderView, useMailStore } from '../store.js';
 
 export type DisplayRow =
@@ -509,6 +510,7 @@ interface ThreadRowContentProps {
   hasAnyMultiSelect: boolean;
   indented?: boolean;
   bucketLabel?: string;
+  snoozedUntilLabel?: string;
   onSelect: (threadId: number, event: React.MouseEvent) => void;
   onToggleMultiSelect: (threadId: number, shiftKey: boolean) => void;
   onContextMenu: (thread: ThreadListItem, event: React.MouseEvent) => void;
@@ -525,6 +527,7 @@ function ThreadRowButton({
   hasAnyMultiSelect,
   indented = false,
   bucketLabel,
+  snoozedUntilLabel,
   onSelect,
   onToggleMultiSelect,
   onContextMenu,
@@ -641,6 +644,15 @@ function ThreadRowButton({
                 {bucketLabel && (
                   <span className="shrink-0 rounded bg-black/[0.055] px-1.5 text-[10px] font-medium leading-[15px] text-neutral-600 dark:bg-white/[0.08] dark:text-[#9A9CA5]">
                     {bucketLabel}
+                  </span>
+                )}
+                {snoozedUntilLabel && (
+                  <span
+                    data-testid="snooze-until-badge"
+                    title={`Snoozed until ${snoozedUntilLabel}`}
+                    className="inline-flex shrink-0 items-center gap-1 rounded bg-amber-500/[0.11] px-1.5 text-[10px] font-medium leading-[15px] text-amber-800 ring-1 ring-inset ring-amber-500/20 dark:bg-amber-400/[0.14] dark:text-amber-300 dark:ring-amber-400/25"
+                  >
+                    {snoozedUntilLabel}
                   </span>
                 )}
               </div>
@@ -783,6 +795,9 @@ export function MessageList({ width = 390 }: MessageListProps) {
   const trashThreads = useMailStore((s) => s.trashThreads);
   const markThreadsSpam = useMailStore((s) => s.markThreadsSpam);
   const restoreThreadsToInbox = useMailStore((s) => s.restoreThreadsToInbox);
+  const snoozeThreads = useMailStore((s) => s.snoozeThreads);
+  const unsnoozeThreads = useMailStore((s) => s.unsnoozeThreads);
+  const emptyFolder = useMailStore((s) => s.emptyFolder);
   const moveSenderToBucket = useMailStore((s) => s.moveSenderToBucket);
   const openReplyComposer = useMailStore((s) => s.openReplyComposer);
   const archiveStack = useMailStore((s) => s.archiveStack);
@@ -802,11 +817,18 @@ export function MessageList({ width = 390 }: MessageListProps) {
   const batchMoveMenuRef = useRef<HTMLDivElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const [showBatchMoveMenu, setShowBatchMoveMenu] = useState(false);
+  const [confirmingEmptyView, setConfirmingEmptyView] = useState<'trash' | 'spam' | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
     thread: ThreadListItem;
   } | null>(null);
+
+  useEffect(() => {
+    if (confirmingEmptyView !== null && confirmingEmptyView !== activeView) {
+      setConfirmingEmptyView(null);
+    }
+  }, [activeView, confirmingEmptyView]);
 
   const displayRows = useMemo<DisplayRow[]>(
     () =>
@@ -1143,6 +1165,15 @@ export function MessageList({ width = 390 }: MessageListProps) {
               >
                 Not junk
               </button>
+            ) : activeView === 'snoozed' ? (
+              <button
+                type="button"
+                onClick={() => void unsnoozeThreads(selectedThreadIds)}
+                title="Unsnooze selected to Inbox"
+                className="rounded-[5px] px-1.5 py-0.5 font-medium text-neutral-700 transition-colors hover:bg-black/[0.06] hover:text-neutral-950 dark:text-[#E4E5E9] dark:hover:bg-white/[0.09] dark:hover:text-white"
+              >
+                Unsnooze
+              </button>
             ) : activeView === 'trash' || activeView === 'archive' ? (
               <button
                 type="button"
@@ -1229,31 +1260,79 @@ export function MessageList({ width = 390 }: MessageListProps) {
       {isFolderView(activeView) && (
         <div
           data-testid={`folder-banner-${activeView}`}
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-black/[0.065] px-3.5 py-2 dark:border-white/[0.07]"
+          className="flex shrink-0 flex-col gap-2 border-b border-black/[0.065] px-3.5 py-2 dark:border-white/[0.07]"
         >
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="text-[12.5px] font-semibold text-neutral-900 dark:text-[#EDEDEF]">
-                {activeView === 'sent'
-                  ? 'Sent'
-                  : activeView === 'archive'
-                    ? 'Archive'
-                    : activeView === 'spam'
-                      ? 'Junk'
-                      : 'Trash'}
-              </span>
-              <span className="tabular-nums text-[11px] text-neutral-400 dark:text-[#7E818B]">
-                {folderThreads[activeView].length}
-              </span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="text-[12.5px] font-semibold text-neutral-900 dark:text-[#EDEDEF]">
+                  {activeView === 'sent'
+                    ? 'Sent'
+                    : activeView === 'archive'
+                      ? 'Archive'
+                      : activeView === 'snoozed'
+                        ? 'Snoozed'
+                        : activeView === 'spam'
+                          ? 'Junk'
+                          : 'Trash'}
+                </span>
+                <span className="tabular-nums text-[11px] text-neutral-400 dark:text-[#7E818B]">
+                  {folderThreads[activeView].length}
+                </span>
+              </div>
+              {(activeView === 'spam' || activeView === 'trash' || activeView === 'snoozed') && (
+                <p className="mt-0.5 truncate text-[11px] text-neutral-500 dark:text-[#8E9099]">
+                  {activeView === 'spam'
+                    ? 'Remote images stay blocked · excluded from Inbox & Search'
+                    : activeView === 'snoozed'
+                      ? 'Returns to Inbox automatically when due'
+                      : 'Deleted mail · restore any conversation back to Inbox'}
+                </p>
+              )}
             </div>
-            {(activeView === 'spam' || activeView === 'trash') && (
-              <p className="mt-0.5 truncate text-[11px] text-neutral-500 dark:text-[#8E9099]">
-                {activeView === 'spam'
-                  ? 'Remote images stay blocked · excluded from Inbox & Search'
-                  : 'Deleted mail · restore any conversation back to Inbox'}
-              </p>
-            )}
+            {(activeView === 'trash' || activeView === 'spam') &&
+              folderThreads[activeView].length > 0 &&
+              confirmingEmptyView !== activeView && (
+                <button
+                  type="button"
+                  data-testid="empty-folder-btn"
+                  onClick={() => setConfirmingEmptyView(activeView)}
+                  className="shrink-0 rounded-[5px] px-2 py-1 text-[11.5px] font-medium text-red-600 transition-colors hover:bg-red-500/10 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-500/15 dark:hover:text-red-300"
+                >
+                  {activeView === 'trash' ? 'Empty Trash' : 'Empty Junk'}
+                </button>
+              )}
           </div>
+          {(activeView === 'trash' || activeView === 'spam') &&
+            folderThreads[activeView].length > 0 &&
+            confirmingEmptyView === activeView && (
+              <div className="flex items-center justify-between gap-2 rounded-[6px] bg-red-500/[0.08] px-2.5 py-1.5 ring-1 ring-red-500/20 dark:bg-red-500/[0.12] dark:ring-red-500/25">
+                <span className="tabular-nums text-[11.5px] font-medium text-red-600 dark:text-red-300">
+                  Delete {folderThreads[activeView].length} permanently?
+                </span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingEmptyView(null)}
+                    className="rounded-[5px] px-2 py-0.5 text-[11px] font-medium text-neutral-600 transition-colors hover:bg-black/[0.06] hover:text-neutral-900 dark:text-[#B4B6C0] dark:hover:bg-white/[0.08] dark:hover:text-white"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="empty-folder-confirm"
+                    onClick={() => {
+                      const targetFolder = activeView;
+                      setConfirmingEmptyView(null);
+                      void emptyFolder(targetFolder);
+                    }}
+                    className="rounded-[5px] bg-red-600 px-2.5 py-0.5 text-[11px] font-medium text-white transition-colors hover:bg-red-700 dark:bg-red-500 dark:hover:bg-red-400"
+                  >
+                    Confirm
+                  </button>
+                </div>
+              </div>
+            )}
         </div>
       )}
 
@@ -1363,28 +1442,32 @@ export function MessageList({ width = 390 }: MessageListProps) {
                 ? 'No sent conversations'
                 : activeView === 'archive'
                   ? 'Archive is empty'
-                  : activeView === 'spam'
-                    ? 'Junk is empty'
-                    : activeView === 'trash'
-                      ? 'Trash is empty'
-                      : activeView === 'search' && searchQuery.trim()
-                        ? searchLoading
-                          ? 'Searching…'
-                          : 'No local matches'
-                        : 'Your inbox is empty'}
+                  : activeView === 'snoozed'
+                    ? 'No snoozed conversations'
+                    : activeView === 'spam'
+                      ? 'Junk is empty'
+                      : activeView === 'trash'
+                        ? 'Trash is empty'
+                        : activeView === 'search' && searchQuery.trim()
+                          ? searchLoading
+                            ? 'Searching…'
+                            : 'No local matches'
+                          : 'Your inbox is empty'}
           </p>
           <p className="mt-1 text-[13px] text-neutral-500 dark:text-neutral-400">
             {activeView === 'search' && searchQuery.trim()
               ? 'Try another keyword, operator, or search mail older than your local sync window.'
-              : activeView === 'spam'
-                ? 'Messages marked as junk or synced from your provider’s spam folder appear here.'
-                : activeView === 'trash'
-                  ? 'Deleted conversations appear here so you can review or restore them.'
-                  : activeView === 'sent'
-                    ? 'Messages you send will appear here.'
-                    : activeView === 'archive'
-                      ? 'Archived conversations are tucked away here out of your inbox.'
-                      : 'New mail will appear here automatically.'}
+              : activeView === 'snoozed'
+                ? "Snooze a thread to hide it until you're ready to deal with it."
+                : activeView === 'spam'
+                  ? 'Messages marked as junk or synced from your provider’s spam folder appear here.'
+                  : activeView === 'trash'
+                    ? 'Deleted conversations appear here so you can review or restore them.'
+                    : activeView === 'sent'
+                      ? 'Messages you send will appear here.'
+                      : activeView === 'archive'
+                        ? 'Archived conversations are tucked away here out of your inbox.'
+                        : 'New mail will appear here automatically.'}
           </p>
           {activeView === 'search' && searchQuery.trim() && !searchLoading && (
             <button
@@ -1630,6 +1713,11 @@ export function MessageList({ width = 390 }: MessageListProps) {
                     isMultiSelected={selectedIdSet.has(row.thread.id)}
                     hasAnyMultiSelect={selectedThreadIds.length > 0}
                     bucketLabel={row.bucketLabel}
+                    snoozedUntilLabel={
+                      activeView === 'snoozed' && row.thread.snoozedUntil
+                        ? formatSnoozeUntil(row.thread.snoozedUntil)
+                        : undefined
+                    }
                     onSelect={(id, ev) => handleThreadClick(row.key, id, ev)}
                     onToggleMultiSelect={(id, shiftKey) =>
                       handleCheckboxToggle(row.key, id, shiftKey)
@@ -1763,9 +1851,9 @@ export function MessageList({ width = 390 }: MessageListProps) {
           aria-label="Thread actions"
           style={{
             left: Math.max(8, Math.min(contextMenu.x, window.innerWidth - 228)),
-            top: Math.max(8, Math.min(contextMenu.y, window.innerHeight - 390)),
+            top: Math.max(8, Math.min(contextMenu.y, Math.max(8, window.innerHeight - 490))),
           }}
-          className="fixed z-50 w-52 rounded-[9px] bg-white p-1 text-[12.5px] shadow-[0_12px_36px_rgba(0,0,0,0.18)] ring-1 ring-black/[0.08] dark:bg-[#1E2026] dark:shadow-[0_16px_44px_rgba(0,0,0,0.65)] dark:ring-white/[0.12]"
+          className="fixed z-50 max-h-[calc(100vh-16px)] w-52 overflow-y-auto rounded-[9px] bg-white p-1 text-[12.5px] shadow-[0_12px_36px_rgba(0,0,0,0.18)] ring-1 ring-black/[0.08] dark:bg-[#1E2026] dark:shadow-[0_16px_44px_rgba(0,0,0,0.65)] dark:ring-white/[0.12]"
         >
           {contextCount === 1 && (
             <>
@@ -1848,6 +1936,18 @@ export function MessageList({ width = 390 }: MessageListProps) {
                   : 'Not junk → Move to Inbox'}
               </span>
             </button>
+          ) : activeView === 'snoozed' ? (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setContextMenu(null);
+                void unsnoozeThreads(contextTargetIds);
+              }}
+              className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left font-medium text-[#4752B8] transition-colors hover:bg-[#5E6AD2]/10 dark:text-[#9CA5FA] dark:hover:bg-[#717CE6]/15"
+            >
+              <span>{contextCount > 1 ? `Unsnooze ${contextCount} to Inbox` : 'Unsnooze'}</span>
+            </button>
           ) : activeView === 'trash' || activeView === 'archive' ? (
             <button
               type="button"
@@ -1875,6 +1975,39 @@ export function MessageList({ width = 390 }: MessageListProps) {
               <span>{contextCount > 1 ? `Archive ${contextCount}` : 'Archive'}</span>
               <kbd className="font-mono text-[10.5px] text-neutral-400">E</kbd>
             </button>
+          )}
+
+          {activeView !== 'trash' && activeView !== 'spam' && activeView !== 'snoozed' && (
+            <>
+              <div className="my-1 border-t border-black/[0.06] dark:border-white/[0.08]" />
+              <div className="px-2.5 py-1 text-[10.5px] font-medium tracking-wide text-neutral-400 uppercase dark:text-[#7E818B]">
+                Snooze
+              </div>
+              {getSnoozePresets()
+                .filter(
+                  (preset) =>
+                    preset.id === 'later-today' ||
+                    preset.id === 'tomorrow' ||
+                    preset.id === 'next-week',
+                )
+                .map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setContextMenu(null);
+                      void snoozeThreads(contextTargetIds, preset.getTimestamp());
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-[5px] px-2.5 py-1 text-left text-[12px] text-neutral-700 transition-colors hover:bg-black/[0.05] hover:text-neutral-950 dark:text-[#D5D7DE] dark:hover:bg-white/[0.08] dark:hover:text-white"
+                  >
+                    <span className="truncate">{preset.label}</span>
+                    <span className="shrink-0 tabular-nums text-[10.5px] text-neutral-400 dark:text-[#7E818B]">
+                      {preset.sublabel}
+                    </span>
+                  </button>
+                ))}
+            </>
           )}
 
           {activeView !== 'spam' && activeView !== 'trash' && (

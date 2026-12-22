@@ -7,11 +7,11 @@ describe('SQLite database and migrations', () => {
   it('applies initial schema idempotently and seeds default stacks', () => {
     const db = openDatabase(':memory:');
     try {
-      expect(runMigrations(db)).toBe(7);
+      expect(runMigrations(db)).toBe(8);
 
       const health = getHealth(db);
       expect(health.ok).toBe(true);
-      expect(health.schemaVersion).toBe(7);
+      expect(health.schemaVersion).toBe(8);
       expect(health.stackCount).toBe(6);
 
       const stacks = listStacks(db);
@@ -105,7 +105,7 @@ describe('SQLite database and migrations', () => {
         "INSERT INTO messages (account_id, remote_id, from_addr, from_name, to_text, subject, date) VALUES ('acc-old', 'INBOX:1', 'a@b.com', 'A', 'old@example.com', 'Keep me', 2000)",
       ).run();
 
-      expect(runMigrations(db, MIGRATIONS)).toBe(7);
+      expect(runMigrations(db, MIGRATIONS)).toBe(8);
 
       const preserved = db
         .prepare("SELECT subject FROM messages WHERE account_id = 'acc-old'")

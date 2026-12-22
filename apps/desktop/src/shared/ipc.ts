@@ -25,6 +25,9 @@ export const IPC_CHANNELS = {
   trashThreads: 'mail:trash-threads',
   markThreadsSpam: 'mail:mark-threads-spam',
   restoreThreadsToInbox: 'mail:restore-threads-to-inbox',
+  snoozeThreads: 'mail:snooze-threads',
+  unsnoozeThreads: 'mail:unsnooze-threads',
+  emptyFolder: 'mail:empty-folder',
   archiveStack: 'mail:archive-stack',
   markStackRead: 'mail:mark-stack-read',
   undoAction: 'mail:undo-action',
@@ -35,6 +38,11 @@ export const IPC_CHANNELS = {
   sendMail: 'mail:send-mail',
   pickAttachments: 'mail:pick-attachments',
   getReplyContext: 'mail:get-reply-context',
+  searchContacts: 'mail:search-contacts',
+  updateAccountSignature: 'mail:update-account-signature',
+  unsubscribeMessage: 'mail:unsubscribe-message',
+  respondCalendarInvite: 'mail:respond-calendar-invite',
+  printThread: 'mail:print-thread',
   searchThreads: 'mail:search-threads',
   searchRemoteThreads: 'mail:search-remote-threads',
   getSettings: 'mail:get-settings',
@@ -67,6 +75,7 @@ export const IPC_CHANNELS = {
   updateProgress: 'mail:update-progress',
   linkHoverChanged: 'mail:link-hover-changed',
   focusThreadRequested: 'mail:focus-thread-requested',
+  mailtoRequested: 'mail:mailto-requested',
 } as const;
 
 export type TlsMode = 'tls' | 'starttls' | 'proton-bridge';
@@ -90,6 +99,8 @@ export interface AccountSummary {
   kind: 'gmail' | 'imap' | 'microsoft';
   email: string;
   displayName: string;
+  signature: string;
+  unreadCount: number;
   imapHost: string | null;
   imapPort: number | null;
   smtpHost: string | null;
@@ -157,6 +168,37 @@ export interface AttachmentInfo {
   partId: string;
 }
 
+export interface UnsubscribeInfo {
+  url: string | null;
+  mailto: string | null;
+  oneClick: boolean;
+}
+
+export type CalendarRsvpStatus = 'ACCEPTED' | 'TENTATIVE' | 'DECLINED';
+
+export interface CalendarAttendee {
+  name: string | null;
+  email: string;
+  partstat: string | null;
+}
+
+export interface CalendarInviteInfo {
+  uid: string;
+  summary: string;
+  description: string | null;
+  location: string | null;
+  startIso: string;
+  endIso: string | null;
+  allDay: boolean;
+  organizerName: string | null;
+  organizerEmail: string | null;
+  attendees: CalendarAttendee[];
+  meetingUrl: string | null;
+  method: string | null;
+  attachmentId: number | null;
+  myStatus: CalendarRsvpStatus | 'NEEDS-ACTION' | null;
+}
+
 export interface MessageDetail extends MessageListItem {
   to: Array<{ name: string; address: string }>;
   cc: Array<{ name: string; address: string }>;
@@ -164,6 +206,8 @@ export interface MessageDetail extends MessageListItem {
   bodyHtml: string | null;
   attachments: AttachmentInfo[];
   cidMap: Record<string, string>;
+  unsubscribe?: UnsubscribeInfo | null;
+  calendarInvite?: CalendarInviteInfo | null;
 }
 
 export type BucketSource = 'rule' | 'header' | 'llm' | 'user';
@@ -210,6 +254,7 @@ export interface ThreadListItem {
   bucketSource: BucketSource;
   bucketReasons: string[];
   latestMessageId: number;
+  snoozedUntil?: number | null;
   extraction?: ThreadExtraction | null;
 }
 
@@ -239,6 +284,7 @@ export interface ThreadDetail {
   bucketSource: BucketSource;
   bucketReasons: string[];
   messages: MessageDetail[];
+  snoozedUntil?: number | null;
   extraction?: ThreadExtraction | null;
 }
 
@@ -343,6 +389,7 @@ export interface ComposeDraftInput {
   accountId: string;
   to: string[];
   cc: string[];
+  bcc?: string[];
   subject: string;
   bodyText: string;
   bodyHtml: string;
@@ -362,6 +409,7 @@ export interface DraftRecord {
   threadId: number | null;
   to: string[];
   cc: string[];
+  bcc: string[];
   subject: string;
   bodyText: string;
   bodyHtml: string;
@@ -391,6 +439,7 @@ export type LlmProviderKind =
 
 export interface AppSettings {
   syncWindowDays: number;
+  undoSendDelaySec: number;
   paperCutRepo: string;
   githubUpdateTokenSet: boolean;
   llmEnabled: boolean;
@@ -403,6 +452,7 @@ export interface AppSettings {
 
 export interface UpdateAppSettingsInput {
   syncWindowDays?: number;
+  undoSendDelaySec?: number;
   paperCutRepo?: string;
   githubUpdateToken?: string | null;
   llmEnabled?: boolean;
@@ -411,6 +461,36 @@ export interface UpdateAppSettingsInput {
   llmModel?: string;
   llmApiKey?: string | null;
   llmClassifyUnknownPersonal?: boolean;
+}
+
+export interface ContactSuggestion {
+  address: string;
+  name: string;
+  score: number;
+}
+
+export interface MailtoPayload {
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  body: string;
+}
+
+export interface UnsubscribeResult {
+  ok: boolean;
+  method: 'one-click' | 'url' | 'mailto' | 'none';
+  message: string;
+}
+
+export interface CalendarRsvpResult {
+  ok: boolean;
+  message: string;
+}
+
+export interface EmptyFolderResult {
+  deletedThreads: number;
+  deletedMessages: number;
 }
 
 export interface AllowedImageSender {
@@ -509,7 +589,7 @@ export interface ClassifierProgress {
   cancelled?: boolean;
 }
 
-export type MailboxFolderView = 'sent' | 'archive' | 'spam' | 'trash';
+export type MailboxFolderView = 'sent' | 'archive' | 'spam' | 'trash' | 'snoozed';
 
 export interface MailApi {
   getHealth(): Promise<HealthResponse>;
@@ -521,6 +601,7 @@ export interface MailApi {
   connectGmailAccount(clientIdOverride?: string): Promise<AccountSummary>;
   connectMicrosoftAccount(clientIdOverride?: string): Promise<AccountSummary>;
   removeAccount(accountId: string): Promise<void>;
+  updateAccountSignature(accountId: string, signature: string): Promise<AccountSummary | null>;
   triggerSync(accountId?: string): Promise<void>;
   getSyncStatus(): Promise<SyncStatus[]>;
   listInboxMessages(accountId?: string | null): Promise<MessageListItem[]>;
@@ -541,6 +622,9 @@ export interface MailApi {
   trashThreads(threadIds: number[]): Promise<ActionResult>;
   markThreadsSpam(threadIds: number[]): Promise<ActionResult>;
   restoreThreadsToInbox(threadIds: number[]): Promise<ActionResult>;
+  snoozeThreads(threadIds: number[], untilMs: number): Promise<ActionResult>;
+  unsnoozeThreads(threadIds: number[]): Promise<ActionResult>;
+  emptyFolder(folder: 'trash' | 'spam', accountId?: string | null): Promise<EmptyFolderResult>;
   archiveStack(stackKey: string, accountId?: string | null): Promise<ActionResult>;
   markStackRead(stackKey: string, accountId?: string | null): Promise<ActionResult>;
   undoAction(actionId: string): Promise<{ ok: boolean; label?: string }>;
@@ -554,6 +638,13 @@ export interface MailApi {
     messageId: number,
     mode: 'reply' | 'reply-all' | 'forward',
   ): Promise<ReplyContext | null>;
+  searchContacts(query: string, limit?: number): Promise<ContactSuggestion[]>;
+  unsubscribeMessage(messageId: number): Promise<UnsubscribeResult>;
+  respondCalendarInvite(input: {
+    messageId: number;
+    status: CalendarRsvpStatus;
+  }): Promise<CalendarRsvpResult>;
+  printThread(threadId: number): Promise<{ ok: boolean }>;
   searchThreads(query: string, accountId?: string | null): Promise<ThreadListItem[]>;
   searchRemoteThreads(
     query: string,
@@ -587,4 +678,5 @@ export interface MailApi {
   onUpdateProgress(listener: (progress: UpdateInstallProgress) => void): () => void;
   onLinkHoverChanged(listener: (url: string) => void): () => void;
   onFocusThreadRequested(listener: (threadId: number) => void): () => void;
+  onMailtoRequested(listener: (payload: MailtoPayload) => void): () => void;
 }

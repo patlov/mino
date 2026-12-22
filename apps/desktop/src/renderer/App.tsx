@@ -16,6 +16,7 @@ import { ReaderPane } from './components/ReaderPane.js';
 import { SettingsModal } from './components/SettingsModal.js';
 import { TopBar } from './components/TopBar.js';
 import { UndoToast } from './components/UndoToast.js';
+import { getSnoozePresets } from './lib/snoozePresets.js';
 import { type MailStoreState, useMailStore } from './store.js';
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -159,6 +160,10 @@ export function App() {
       })();
     });
 
+    const unsubMailto = window.mail.onMailtoRequested((payload) => {
+      useMailStore.getState().openMailtoComposer(payload);
+    });
+
     const updateTimer = window.setTimeout(() => {
       void useMailStore.getState().checkForUpdates();
     }, 4000);
@@ -178,6 +183,7 @@ export function App() {
       unsubUpdateProgress();
       unsubLinkHover();
       unsubFocusThread();
+      unsubMailto();
     };
   }, [
     bootstrap,
@@ -213,6 +219,29 @@ export function App() {
         event.preventDefault();
         gPrefixUntilRef.current = 0;
         state.setShowSettingsModal(!state.showSettingsModal);
+        return;
+      }
+
+      // Cmd+P / Ctrl+P prints the currently selected conversation when no modal is blocking.
+      const isModalComposerOpen = state.composer !== null && state.composer.inlineThreadId === null;
+      const isModalBlocking =
+        state.showCommandPalette ||
+        state.showAccountModal ||
+        state.showSettingsModal ||
+        state.showAgentModal ||
+        state.showPaperCutModal ||
+        isModalComposerOpen;
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === 'p' &&
+        state.selectedThreadId !== null &&
+        !isModalBlocking
+      ) {
+        event.preventDefault();
+        gPrefixUntilRef.current = 0;
+        void state.printThread(state.selectedThreadId);
         return;
       }
 
@@ -255,16 +284,7 @@ export function App() {
       }
 
       // Do not process single-key shortcuts while modals are open or while typing in an editable element.
-      const isModalComposerOpen = state.composer !== null && state.composer.inlineThreadId === null;
-      if (
-        state.showCommandPalette ||
-        state.showAccountModal ||
-        state.showSettingsModal ||
-        state.showAgentModal ||
-        state.showPaperCutModal ||
-        isModalComposerOpen ||
-        isEditableTarget(event.target)
-      ) {
+      if (isModalBlocking || isEditableTarget(event.target)) {
         return;
       }
 
@@ -298,6 +318,11 @@ export function App() {
         if (!event.shiftKey && lower === 'a') {
           event.preventDefault();
           state.setActiveView('archive');
+          return;
+        }
+        if (!event.shiftKey && lower === 'z') {
+          event.preventDefault();
+          state.setActiveView('snoozed');
           return;
         }
         if (!event.shiftKey && lower === 'j') {
@@ -463,6 +488,26 @@ export function App() {
               state.setFocusedRowKey(getNextFocusKeyAfterRemoval());
             }
             void state.archiveThreads([singleTargetThread.id]);
+          }
+          return;
+        }
+
+        case 'h': {
+          if (
+            state.activeView === 'trash' ||
+            state.activeView === 'spam' ||
+            state.activeView === 'snoozed' ||
+            targetThreadIds.length === 0
+          ) {
+            return;
+          }
+          event.preventDefault();
+          if (state.selectedThreadIds.length === 0 && focusedThread) {
+            state.setFocusedRowKey(getNextFocusKeyAfterRemoval());
+          }
+          const tomorrowPreset = getSnoozePresets()[1];
+          if (tomorrowPreset) {
+            void state.snoozeThreads(targetThreadIds, tomorrowPreset.getTimestamp());
           }
           return;
         }

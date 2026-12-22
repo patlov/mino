@@ -3,6 +3,7 @@ import {
   type ClassifierProgress,
   IPC_CHANNELS,
   type MailApi,
+  type MailtoPayload,
   type SyncStatus,
   type UpdateInstallProgress,
 } from '../shared/ipc.js';
@@ -30,6 +31,8 @@ const mailApi: MailApi = {
   connectMicrosoftAccount: (clientIdOverride) =>
     ipcRenderer.invoke(IPC_CHANNELS.connectMicrosoftAccount, clientIdOverride),
   removeAccount: (accountId) => ipcRenderer.invoke(IPC_CHANNELS.removeAccount, accountId),
+  updateAccountSignature: (accountId, signature) =>
+    ipcRenderer.invoke(IPC_CHANNELS.updateAccountSignature, accountId, signature),
   triggerSync: (accountId) => ipcRenderer.invoke(IPC_CHANNELS.triggerSync, accountId),
   getSyncStatus: () => ipcRenderer.invoke(IPC_CHANNELS.getSyncStatus),
   listInboxMessages: (accountId) => ipcRenderer.invoke(IPC_CHANNELS.listInboxMessages, accountId),
@@ -51,6 +54,11 @@ const mailApi: MailApi = {
   markThreadsSpam: (threadIds) => ipcRenderer.invoke(IPC_CHANNELS.markThreadsSpam, threadIds),
   restoreThreadsToInbox: (threadIds) =>
     ipcRenderer.invoke(IPC_CHANNELS.restoreThreadsToInbox, threadIds),
+  snoozeThreads: (threadIds, untilMs) =>
+    ipcRenderer.invoke(IPC_CHANNELS.snoozeThreads, threadIds, untilMs),
+  unsnoozeThreads: (threadIds) => ipcRenderer.invoke(IPC_CHANNELS.unsnoozeThreads, threadIds),
+  emptyFolder: (folder, accountId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.emptyFolder, folder, accountId),
   archiveStack: (stackKey, accountId) =>
     ipcRenderer.invoke(IPC_CHANNELS.archiveStack, stackKey, accountId),
   markStackRead: (stackKey, accountId) =>
@@ -64,6 +72,10 @@ const mailApi: MailApi = {
   pickAttachments: () => ipcRenderer.invoke(IPC_CHANNELS.pickAttachments),
   getReplyContext: (messageId, mode) =>
     ipcRenderer.invoke(IPC_CHANNELS.getReplyContext, messageId, mode),
+  searchContacts: (query, limit) => ipcRenderer.invoke(IPC_CHANNELS.searchContacts, query, limit),
+  unsubscribeMessage: (messageId) => ipcRenderer.invoke(IPC_CHANNELS.unsubscribeMessage, messageId),
+  respondCalendarInvite: (input) => ipcRenderer.invoke(IPC_CHANNELS.respondCalendarInvite, input),
+  printThread: (threadId) => ipcRenderer.invoke(IPC_CHANNELS.printThread, threadId),
   searchThreads: (query, accountId) =>
     ipcRenderer.invoke(IPC_CHANNELS.searchThreads, query, accountId),
   searchRemoteThreads: (query, accountId) =>
@@ -102,6 +114,7 @@ const mailApi: MailApi = {
   onLinkHoverChanged: (listener) => subscribe<string>(IPC_CHANNELS.linkHoverChanged, listener),
   onFocusThreadRequested: (listener) =>
     subscribe<number>(IPC_CHANNELS.focusThreadRequested, listener),
+  onMailtoRequested: (listener) => subscribe<MailtoPayload>(IPC_CHANNELS.mailtoRequested, listener),
 };
 
 contextBridge.exposeInMainWorld('mail', mailApi);

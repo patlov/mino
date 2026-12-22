@@ -4,6 +4,7 @@ import type { IpcMain } from 'electron';
 import {
   type AccountSummary,
   type AutodiscoverResult,
+  type CalendarRsvpStatus,
   type ClassifierProgress,
   type ComposeAttachmentInput,
   type ComposeDraftInput,
@@ -30,13 +31,16 @@ import {
   toggleAgentRule,
 } from './agent/rules.js';
 import { isExecutableAttachment } from './attachments.js';
+import { buildIcsReply } from './calendar/ics.js';
 import { runLlmFallbackForAccount, testLlmClassifierConnection } from './classify/llm.js';
 import type { ComposeService } from './compose/service.js';
 import type { MailDatabase } from './db/index.js';
 import {
   classifyAllThreads,
   deleteAccount,
+  getAccount,
   getHealth,
+  getMessageRow,
   insertAccount,
   listAccounts,
   listFolderThreads,
@@ -44,6 +48,8 @@ import {
   listInboxThreads,
   listStacks,
   listStarredThreads,
+  searchContacts,
+  updateAccountSignature,
   upsertStackOverride,
 } from './db/queries.js';
 import { searchLocalThreads } from './search/index.js';
@@ -57,6 +63,7 @@ import {
 } from './settings.js';
 import type { SyncManager } from './sync/manager.js';
 import type { OutboxActionService } from './sync/outbox.js';
+import { executeUnsubscribe, parseUnsubscribeHeaders } from './unsubscribe.js';
 
 export interface IpcDependencies {
   db: MailDatabase;
@@ -78,6 +85,8 @@ export interface IpcDependencies {
     secretPayload: string;
   }>;
   openPath?: (filePath: string) => Promise<string>;
+  openExternal?: (url: string) => Promise<void>;
+  printThread?: (threadId: number) => Promise<{ ok: boolean }>;
   showSaveDialog?: (defaultFilename: string) => Promise<string | null>;
   capturePaperCutContext?: () => Promise<PaperCutContext>;
   submitPaperCutReport?: (input: SubmitPaperCutInput) => Promise<SubmitPaperCutResult>;
@@ -94,6 +103,8 @@ function toAccountSummary(account: AccountSummary): AccountSummary {
     kind: account.kind,
     email: account.email,
     displayName: account.displayName,
+    signature: account.signature ?? '',
+    unreadCount: account.unreadCount ?? 0,
     imapHost: account.imapHost,
     imapPort: account.imapPort,
     smtpHost: account.smtpHost,
@@ -394,6 +405,125 @@ export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDepen
   ipc.handle(IPC_CHANNELS.restoreThreadsToInbox, (_event, threadIds: number[]) => {
     if (!deps.outbox) throw new Error('Outbox service unavailable');
     return deps.outbox.restoreThreadsToInbox(threadIds);
+  });
+
+  ipc.handle(IPC_CHANNELS.snoozeThreads, (_event, threadIds: number[], untilMs: number) => {
+    if (!deps.outbox) throw new Error('Outbox service unavailable');
+    return deps.outbox.snoozeThreads(threadIds, untilMs);
+  });
+
+  ipc.handle(IPC_CHANNELS.unsnoozeThreads, (_event, threadIds: number[]) => {
+    if (!deps.outbox) throw new Error('Outbox service unavailable');
+    return deps.outbox.unsnoozeThreads(threadIds);
+  });
+
+  ipc.handle(
+    IPC_CHANNELS.emptyFolder,
+    (_event, folder: 'trash' | 'spam', accountId?: string | null) => {
+      if (!deps.outbox) throw new Error('Outbox service unavailable');
+      return deps.outbox.emptyFolder(folder, accountId);
+    },
+  );
+
+  ipc.handle(
+    IPC_CHANNELS.updateAccountSignature,
+    (_event, accountId: string, signature: string) => {
+      const updated = updateAccountSignature(db, accountId, signature);
+      return updated ? toAccountSummary(updated) : null;
+    },
+  );
+
+  ipc.handle(IPC_CHANNELS.searchContacts, (_event, query: string, limit?: number) => {
+    return searchContacts(db, query ?? '', limit ?? 8);
+  });
+
+  ipc.handle(IPC_CHANNELS.unsubscribeMessage, async (_event, messageId: number) => {
+    const row = getMessageRow(db, messageId);
+    if (!row?.headers_json) {
+      return { ok: false, method: 'none' as const, message: 'No unsubscribe header found' };
+    }
+    let headers: Record<string, string | string[]> = {};
+    try {
+      headers = JSON.parse(row.headers_json) as Record<string, string | string[]>;
+    } catch {
+      return { ok: false, method: 'none' as const, message: 'Invalid message headers' };
+    }
+    const info = parseUnsubscribeHeaders(headers);
+    if (!info) {
+      return { ok: false, method: 'none' as const, message: 'No unsubscribe link available' };
+    }
+    return executeUnsubscribe(info, {
+      openExternal: async (url) => {
+        if (deps.openExternal) {
+          await deps.openExternal(url);
+        }
+      },
+    });
+  });
+
+  ipc.handle(
+    IPC_CHANNELS.respondCalendarInvite,
+    async (_event, input: { messageId: number; status: CalendarRsvpStatus }) => {
+      if (!deps.syncManager || !deps.compose) {
+        return { ok: false, message: 'Calendar RSVP service unavailable' };
+      }
+      const detail = await deps.syncManager.getMessageDetail(input.messageId);
+      const invite = detail?.calendarInvite;
+      if (!detail || !invite) {
+        return { ok: false, message: 'No calendar invite found in this message' };
+      }
+      const account = getAccount(db, detail.accountId);
+      if (!account) {
+        return { ok: false, message: 'Account not found' };
+      }
+      const organizerEmail = invite.organizerEmail || detail.fromAddr;
+      if (!organizerEmail) {
+        return { ok: false, message: 'Organizer email address is missing' };
+      }
+      const statusLabel =
+        input.status === 'ACCEPTED'
+          ? 'Accepted'
+          : input.status === 'TENTATIVE'
+            ? 'Tentative'
+            : 'Declined';
+      const icsReplyContent = buildIcsReply({
+        invite,
+        attendeeEmail: account.email,
+        attendeeName: account.displayName || undefined,
+        status: input.status,
+      });
+      const rawRow = getMessageRow(db, input.messageId);
+      let references: string[] = [];
+      if (rawRow?.references_json) {
+        try {
+          const parsed = JSON.parse(rawRow.references_json);
+          if (Array.isArray(parsed)) references = parsed as string[];
+        } catch {
+          references = [];
+        }
+      }
+      if (rawRow?.rfc_message_id && !references.includes(rawRow.rfc_message_id)) {
+        references = [...references, rawRow.rfc_message_id];
+      }
+      await deps.compose.sendCalendarRsvp({
+        accountId: account.id,
+        to: organizerEmail,
+        subject: `${statusLabel}: ${invite.summary}`,
+        bodyText: `${account.displayName || account.email} ${statusLabel.toLowerCase()} your invitation to "${invite.summary}".`,
+        icsReplyContent,
+        inReplyTo: rawRow?.rfc_message_id ?? null,
+        references,
+        threadId: detail.threadId,
+      });
+      return { ok: true, message: `Sent ${statusLabel} RSVP to ${organizerEmail}` };
+    },
+  );
+
+  ipc.handle(IPC_CHANNELS.printThread, async (_event, threadId: number) => {
+    if (!deps.printThread) {
+      return { ok: false };
+    }
+    return deps.printThread(threadId);
   });
 
   ipc.handle(IPC_CHANNELS.archiveStack, (_event, stackKey: string, accountId?: string | null) => {

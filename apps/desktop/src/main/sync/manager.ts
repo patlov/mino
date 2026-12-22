@@ -1,7 +1,15 @@
 import { existsSync, readFileSync } from 'node:fs';
-import type { MessageDetail, SyncStatus, ThreadDetail, ThreadListItem } from '../../shared/ipc.js';
+import type {
+  CalendarInviteInfo,
+  MessageDetail,
+  SyncStatus,
+  ThreadDetail,
+  ThreadListItem,
+  UnsubscribeInfo,
+} from '../../shared/ipc.js';
 import { getThreadExtraction } from '../agent/extractor.js';
 import { writeAttachmentToCache } from '../attachments.js';
+import { parseIcsInvite } from '../calendar/ics.js';
 import type { MailDatabase } from '../db/index.js';
 import {
   classifyAccountThreads,
@@ -35,6 +43,7 @@ import {
   searchLocalThreads,
 } from '../search/index.js';
 import { getStoredSyncWindowDays } from '../settings.js';
+import { parseUnsubscribeHeaders } from '../unsubscribe.js';
 
 export type ProviderFactory = (account: StoredAccount) => MailProvider | null;
 
@@ -318,6 +327,7 @@ export class SyncManager {
       bucketSource: thread.bucket_source,
       bucketReasons,
       messages,
+      snoozedUntil: thread.snoozed_until ?? null,
       extraction: getThreadExtraction(this.db, thread.id),
     };
   }
@@ -360,7 +370,10 @@ export class SyncManager {
         const parsed = await provider.fetchBody(row.remote_id);
         const localPathsByPartId: Record<string, string> = {};
         for (const att of parsed.attachments) {
-          if (att.contentId && att.content) {
+          const isIcs =
+            att.mime.toLowerCase().includes('text/calendar') ||
+            att.filename.toLowerCase().endsWith('.ics');
+          if ((att.contentId || isIcs) && att.content) {
             localPathsByPartId[att.partId] = writeAttachmentToCache(
               this.attachmentCacheRoot,
               row.account_id,
@@ -382,7 +395,48 @@ export class SyncManager {
       cidMap = this.loadCachedCidMap(attachments);
     }
 
-    return toMessageDetail(row, attachments, cidMap);
+    let unsubscribe: UnsubscribeInfo | null = null;
+    if (row.headers_json) {
+      try {
+        const parsedHeaders = JSON.parse(row.headers_json) as Record<string, string | string[]>;
+        unsubscribe = parseUnsubscribeHeaders(parsedHeaders);
+      } catch {
+        unsubscribe = null;
+      }
+    }
+
+    let calendarInvite: CalendarInviteInfo | null = null;
+    const icsAttachment = attachments.find(
+      (a) =>
+        a.mime.toLowerCase().includes('text/calendar') || a.filename.toLowerCase().endsWith('.ics'),
+    );
+    if (icsAttachment && icsAttachment.size < 256 * 1024) {
+      try {
+        const storedAtt = getAttachmentWithMessage(this.db, icsAttachment.id);
+        let icsPath =
+          storedAtt?.localPath && existsSync(storedAtt.localPath) ? storedAtt.localPath : null;
+        if (!icsPath) {
+          const cached = await this.ensureAttachmentCached(icsAttachment.id);
+          icsPath = cached.path;
+        }
+        if (icsPath && existsSync(icsPath)) {
+          const rawIcs = readFileSync(icsPath, 'utf8');
+          const account = getAccount(this.db, row.account_id);
+          calendarInvite = parseIcsInvite(rawIcs, {
+            selfEmail: account?.email ?? null,
+            attachmentId: icsAttachment.id,
+          });
+        }
+      } catch {
+        calendarInvite = null;
+      }
+    }
+
+    return {
+      ...toMessageDetail(row, attachments, cidMap),
+      unsubscribe,
+      calendarInvite,
+    };
   }
 
   async ensureAttachmentCached(attachmentId: number): Promise<{ path: string; filename: string }> {
