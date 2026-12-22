@@ -972,6 +972,18 @@ export async function askInbox(
   const ftsRankByThread = new Map<number, number>();
   const matchedMessageTextByThread = new Map<number, string>();
 
+  const excludeTrashSpamThreadSql = `
+    AND EXISTS (
+      SELECT 1 FROM messages m_ok
+      WHERE m_ok.thread_id = t.id
+        AND NOT EXISTS (
+          SELECT 1 FROM message_folders mf_ok
+          JOIN folders f_ok ON f_ok.id = mf_ok.folder_id
+          WHERE mf_ok.message_id = m_ok.id AND f_ok.role IN ('trash', 'spam')
+        )
+    )
+  `;
+
   // 1) Structured intent retrieval from thread_extractions
   if (intents.length > 0) {
     const kindPlaceholders = intents.map(() => '?').join(', ');
@@ -985,6 +997,7 @@ export async function askInbox(
         JOIN threads t ON t.id = te.thread_id
         WHERE te.kind IN (${kindPlaceholders})
           ${accountClause}
+          ${excludeTrashSpamThreadSql}
         ORDER BY t.last_date DESC, t.id DESC
         LIMIT ?
       `,
@@ -1006,6 +1019,7 @@ export async function askInbox(
           WHERE t.bucket = 'personal'
             AND t.unread_count > 0
             ${accountId ? 'AND t.account_id = ?' : ''}
+            ${excludeTrashSpamThreadSql}
           ORDER BY t.last_date DESC, t.id DESC
           LIMIT ?
         `,
@@ -1032,6 +1046,11 @@ export async function askInbox(
       JOIN threads t ON t.id = m.thread_id
       WHERE messages_fts MATCH ?
         ${accountId ? 'AND t.account_id = ?' : ''}
+        AND NOT EXISTS (
+          SELECT 1 FROM message_folders mf_ex
+          JOIN folders f_ex ON f_ex.id = mf_ex.folder_id
+          WHERE mf_ex.message_id = m.id AND f_ex.role IN ('trash', 'spam')
+        )
       ORDER BY rank ASC, t.last_date DESC, t.id DESC
       LIMIT ?
     `;

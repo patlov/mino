@@ -234,6 +234,96 @@ describe('searchLocalThreads', () => {
     }
   });
 
+  it('excludes trash and spam from default search unless explicitly queried with in:trash or in:spam/in:junk', () => {
+    const { db } = createTempDb();
+    try {
+      const accountId = 'acc-search-isolation';
+      insertAccount(db, {
+        id: accountId,
+        kind: 'imap',
+        email: 'me@example.com',
+        displayName: 'Me',
+      });
+      const folderMap = upsertFolders(db, accountId, [
+        { remoteId: 'INBOX', name: 'Inbox', role: 'inbox' },
+        { remoteId: 'Trash', name: 'Trash', role: 'trash' },
+        { remoteId: 'Junk', name: 'Junk', role: 'spam' },
+      ]);
+
+      const now = Date.now();
+      upsertMessagesBatch(
+        db,
+        accountId,
+        [
+          makeRaw({
+            remoteId: 'INBOX:10',
+            rfcMessageId: '<keep@example.com>',
+            folderRemoteId: 'INBOX',
+            folderRole: 'inbox',
+            subject: 'Quarterly bonus details',
+            snippet: 'Confidential bonus payout schedule',
+            date: now - 1000,
+            hasAttachments: true,
+          }),
+          makeRaw({
+            remoteId: 'Trash:11',
+            rfcMessageId: '<trash@example.com>',
+            folderRemoteId: 'Trash',
+            folderRole: 'trash',
+            subject: 'Deleted bonus draft',
+            snippet: 'Old bonus draft in trash',
+            date: now - 2000,
+            inInbox: false,
+            hasAttachments: true,
+          }),
+          makeRaw({
+            remoteId: 'Junk:12',
+            rfcMessageId: '<spam@example.com>',
+            folderRemoteId: 'Junk',
+            folderRole: 'spam',
+            subject: 'Claim your huge bonus prize now',
+            snippet: 'Click to claim bonus prize',
+            date: now - 3000,
+            inInbox: false,
+            hasAttachments: true,
+          }),
+        ],
+        folderMap,
+      );
+      rebuildImapThreads(db, accountId);
+      classifyAccountThreads(db, accountId);
+
+      // Default free-text search and structured search exclude Trash & Spam!
+      expect(searchLocalThreads(db, 'bonus').map((t) => t.subject)).toEqual([
+        'Quarterly bonus details',
+      ]);
+      expect(searchLocalThreads(db, 'has:attachment').map((t) => t.subject)).toEqual([
+        'Quarterly bonus details',
+      ]);
+
+      // Explicit in:trash finds only trashed mail
+      expect(searchLocalThreads(db, 'in:trash').map((t) => t.subject)).toEqual([
+        'Deleted bonus draft',
+      ]);
+      expect(searchLocalThreads(db, 'bonus in:trash').map((t) => t.subject)).toEqual([
+        'Deleted bonus draft',
+      ]);
+
+      // Explicit in:spam and in:junk find only spam/junk mail
+      expect(searchLocalThreads(db, 'in:spam').map((t) => t.subject)).toEqual([
+        'Claim your huge bonus prize now',
+      ]);
+      expect(searchLocalThreads(db, 'in:junk').map((t) => t.subject)).toEqual([
+        'Claim your huge bonus prize now',
+      ]);
+      expect(searchLocalThreads(db, 'bonus in:junk').map((t) => t.subject)).toEqual([
+        'Claim your huge bonus prize now',
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+
   it('searches 50,000 local messages via FTS5 in under 150ms', () => {
     const { db } = createTempDb();
     try {

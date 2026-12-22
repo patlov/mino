@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { openDatabase } from '../../db/index.js';
 import {
+  getMessagesForThreads,
   insertAccount,
+  listFolderThreads,
   listInboxThreads,
   listPendingOutboxOps,
   listStarredThreads,
   rebuildImapThreads,
+  upsertFolders,
   upsertMessagesBatch,
 } from '../../db/queries.js';
 import type { MailProvider, OutboxOp, RawMessage } from '../../providers/types.js';
@@ -124,6 +127,168 @@ describe('OutboxActionService (offline queue, retries, reconnect replay, and und
       await new Promise((r) => setTimeout(r, 20));
       expect(listInboxThreads(db, 'acc-1').personal).toHaveLength(2);
       expect(appliedOps.map((o) => o.type)).toEqual(['star', 'read', 'archive', 'unarchive']);
+
+      service.stop();
+    } finally {
+      db.close();
+    }
+  });
+
+  it('tracks Trash/Spam/Archive folder transitions, restoreThreadsToInbox ops, and Undo folder restoration', async () => {
+    const db = openDatabase(':memory:');
+    try {
+      insertAccount(db, {
+        id: 'acc-1',
+        kind: 'imap',
+        email: 'me@example.com',
+        displayName: 'Me',
+        imapHost: '127.0.0.1',
+        imapPort: 1143,
+        smtpHost: '127.0.0.1',
+        smtpPort: 1025,
+        tlsMode: 'proton-bridge',
+      });
+      const folderMap = upsertFolders(db, 'acc-1', [
+        { remoteId: 'INBOX', name: 'Inbox', role: 'inbox' },
+        { remoteId: 'Sent', name: 'Sent', role: 'sent' },
+        { remoteId: 'Archive', name: 'Archive', role: 'archive' },
+        { remoteId: 'Trash', name: 'Trash', role: 'trash' },
+        { remoteId: 'Junk', name: 'Junk', role: 'spam' },
+      ]);
+      upsertMessagesBatch(
+        db,
+        'acc-1',
+        [
+          makeRaw(1, { isStarred: true }),
+          makeRaw(2),
+          makeRaw(3, {
+            remoteId: 'Sent:3',
+            folderRemoteId: 'Sent',
+            folderRole: 'sent',
+            inInbox: false,
+            isSent: true,
+            isRead: true,
+          }),
+        ],
+        folderMap,
+      );
+      rebuildImapThreads(db, 'acc-1');
+
+      const inboxThreads = listInboxThreads(db, 'acc-1').personal;
+      const t1 = inboxThreads.find((t) => t.subject === 'Subject 1');
+      const t2 = inboxThreads.find((t) => t.subject === 'Subject 2');
+      const sentThreads = listFolderThreads(db, 'sent', 'acc-1');
+      expect(sentThreads).toHaveLength(1);
+      if (!t1 || !t2) throw new Error('Expected two inbox threads');
+
+      const inboxFolderId = folderMap.get('INBOX');
+      expect(getMessagesForThreads(db, [t1.id])[0]?.folderId).toBe(inboxFolderId);
+
+      const appliedOps: OutboxOp[] = [];
+      const provider: MailProvider = {
+        connect: vi.fn(async () => {}),
+        disconnect: async () => {},
+        listFolders: async () => [],
+        initialSync: async () => ({}),
+        incrementalSync: async (s) => ({ changes: [], state: s }),
+        watch: () => () => {},
+        fetchBody: async () => ({ bodyText: '', bodyHtml: null, attachments: [], cidMap: {} }),
+        fetchAttachment: async () => Buffer.alloc(0),
+        apply: vi.fn(async (op) => {
+          appliedOps.push(op);
+          return undefined;
+        }),
+        send: async () => ({ remoteId: 's1' }),
+        saveDraft: async () => ({ remoteId: 'd1' }),
+      };
+
+      const service = new OutboxActionService(db, () => provider, {
+        retryBaseMs: 60_000,
+      });
+
+      // 1. Trash t1 -> immediately appears in Trash view, removed from Inbox & Starred.
+      const trashRes = service.trashThreads([t1.id]);
+      expect(trashRes.undoable).toBe(true);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(listFolderThreads(db, 'trash', 'acc-1').map((t) => t.id)).toEqual([t1.id]);
+      expect(listInboxThreads(db, 'acc-1').personal.map((t) => t.id)).toEqual([t2.id]);
+      expect(listStarredThreads(db, 'acc-1')).toEqual([]);
+      expect(getMessagesForThreads(db, [t1.id])[0]?.folderRole).toBe('trash');
+
+      // 2. Undo trash -> restores original inbox folder_id, in_inbox, and is_starred!
+      const undoTrash = service.undo(trashRes.actionId);
+      expect(undoTrash.ok).toBe(true);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(listFolderThreads(db, 'trash', 'acc-1')).toEqual([]);
+      expect(listInboxThreads(db, 'acc-1').personal.map((t) => t.id)).toContain(t1.id);
+      expect(listStarredThreads(db, 'acc-1').map((t) => t.id)).toEqual([t1.id]);
+      expect(getMessagesForThreads(db, [t1.id])[0]?.folderId).toBe(inboxFolderId);
+
+      // 3. Trash t1 again, then restoreThreadsToInbox -> moves back to Inbox with 'untrash' op!
+      appliedOps.length = 0;
+      service.trashThreads([t1.id]);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(listFolderThreads(db, 'trash', 'acc-1').map((t) => t.id)).toEqual([t1.id]);
+
+      const restoreTrash = service.restoreThreadsToInbox([t1.id]);
+      expect(restoreTrash.undoable).toBe(true);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(listFolderThreads(db, 'trash', 'acc-1')).toEqual([]);
+      expect(listInboxThreads(db, 'acc-1').personal.map((t) => t.id)).toContain(t1.id);
+      expect(getMessagesForThreads(db, [t1.id])[0]?.folderId).toBe(inboxFolderId);
+      expect(appliedOps).toContainEqual({
+        type: 'untrash',
+        remoteIds: ['INBOX:1'],
+        restoreInbox: true,
+      });
+
+      // 4. Mark t2 as spam -> moves to Spam view, excluded from Inbox/Archive; restore sends 'unspam'!
+      appliedOps.length = 0;
+      const spamRes = service.markThreadsSpam([t2.id]);
+      expect(spamRes.label).toBe('Marked as junk');
+      expect(spamRes.undoable).toBe(true);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(listFolderThreads(db, 'spam', 'acc-1').map((t) => t.id)).toEqual([t2.id]);
+      expect(listFolderThreads(db, 'archive', 'acc-1')).toEqual([]);
+      expect(getMessagesForThreads(db, [t2.id])[0]?.folderRole).toBe('spam');
+      expect(appliedOps.map((o) => o.type)).toEqual(['spam']);
+
+      // Undo spam restores original folder_id and sends inverse 'unspam'
+      const undoSpam = service.undo(spamRes.actionId);
+      expect(undoSpam.ok).toBe(true);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(listFolderThreads(db, 'spam', 'acc-1')).toEqual([]);
+      expect(getMessagesForThreads(db, [t2.id])[0]?.folderId).toBe(inboxFolderId);
+      expect(appliedOps.map((o) => o.type)).toEqual(['spam', 'unspam']);
+
+      // Mark spam again, then restoreThreadsToInbox -> brings back to Inbox with 'unspam' op
+      appliedOps.length = 0;
+      service.markThreadsSpam([t2.id]);
+      await new Promise((r) => setTimeout(r, 20));
+      service.restoreThreadsToInbox([t2.id]);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(listFolderThreads(db, 'spam', 'acc-1')).toEqual([]);
+      expect(listInboxThreads(db, 'acc-1').personal.map((t) => t.id)).toContain(t2.id);
+      expect(appliedOps).toEqual([
+        { type: 'spam', remoteIds: ['INBOX:2'] },
+        { type: 'unspam', remoteIds: ['INBOX:2'] },
+      ]);
+
+      // 5. Archive t2 -> appears in Archive view; restoreThreadsToInbox sends 'unarchive'
+      appliedOps.length = 0;
+      service.archiveThreads([t2.id]);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(listFolderThreads(db, 'archive', 'acc-1').map((t) => t.id)).toEqual([t2.id]);
+      expect(getMessagesForThreads(db, [t2.id])[0]?.folderRole).toBe('archive');
+
+      service.restoreThreadsToInbox([t2.id]);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(listFolderThreads(db, 'archive', 'acc-1')).toEqual([]);
+      expect(listInboxThreads(db, 'acc-1').personal.map((t) => t.id)).toContain(t2.id);
+      expect(appliedOps).toEqual([
+        { type: 'archive', remoteIds: ['INBOX:2'] },
+        { type: 'unarchive', remoteIds: ['INBOX:2'] },
+      ]);
 
       service.stop();
     } finally {

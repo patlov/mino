@@ -49,6 +49,7 @@ export function CommandPalette() {
   const personalThreads = useMailStore((s) => s.personalThreads);
   const stackGroups = useMailStore((s) => s.stackGroups);
   const starredThreads = useMailStore((s) => s.starredThreads);
+  const folderThreads = useMailStore((s) => s.folderThreads);
   const stacksMeta = useMailStore((s) => s.stacksMeta);
   const expandedStackKey = useMailStore((s) => s.expandedStackKey);
   const focusedRowKey = useMailStore((s) => s.focusedRowKey);
@@ -67,6 +68,8 @@ export function CommandPalette() {
   const starThreads = useMailStore((s) => s.starThreads);
   const markThreadsRead = useMailStore((s) => s.markThreadsRead);
   const trashThreads = useMailStore((s) => s.trashThreads);
+  const markThreadsSpam = useMailStore((s) => s.markThreadsSpam);
+  const restoreThreadsToInbox = useMailStore((s) => s.restoreThreadsToInbox);
   const archiveStack = useMailStore((s) => s.archiveStack);
   const undoLastAction = useMailStore((s) => s.undoLastAction);
   const rerunClassifier = useMailStore((s) => s.rerunClassifier);
@@ -109,6 +112,10 @@ export function CommandPalette() {
       ...personalThreads,
       ...stackGroups.flatMap((g) => g.threads),
       ...starredThreads,
+      ...folderThreads.sent,
+      ...folderThreads.archive,
+      ...folderThreads.spam,
+      ...folderThreads.trash,
       ...searchResults,
     ];
     const match = all.find((t) => t.id === lookupId);
@@ -119,6 +126,7 @@ export function CommandPalette() {
     personalThreads,
     stackGroups,
     starredThreads,
+    folderThreads,
     searchResults,
   ]);
 
@@ -130,6 +138,7 @@ export function CommandPalette() {
       personalThreads,
       stackGroups,
       starredThreads,
+      folderThreads,
       expandedStackKey,
       stacksMeta,
     });
@@ -150,6 +159,14 @@ export function CommandPalette() {
       }
     }
     for (const thread of starredThreads) {
+      byId.set(thread.id, thread);
+    }
+    for (const list of Object.values(folderThreads)) {
+      for (const thread of list) {
+        byId.set(thread.id, thread);
+      }
+    }
+    for (const thread of searchResults) {
       byId.set(thread.id, thread);
     }
 
@@ -277,6 +294,43 @@ export function CommandPalette() {
       run: () => markThreadsRead(targetThreadIds, anyUnread),
     });
 
+    if (activeView === 'spam') {
+      list.push({
+        id: 'not-junk',
+        label:
+          selectedThreadIds.length > 1
+            ? `Not junk — move ${selectedThreadIds.length} threads to Inbox`
+            : 'Not junk — move to Inbox',
+        keywords: 'not junk spam unspam restore inbox',
+        disabled: targetThreadIds.length === 0,
+        run: () => restoreThreadsToInbox(targetThreadIds),
+      });
+    } else if (activeView === 'trash' || activeView === 'archive') {
+      list.push({
+        id: 'restore-inbox',
+        label:
+          selectedThreadIds.length > 1
+            ? `Restore ${selectedThreadIds.length} threads to Inbox`
+            : 'Restore to Inbox',
+        keywords: 'restore untrash unarchive move back inbox',
+        disabled: targetThreadIds.length === 0,
+        run: () => restoreThreadsToInbox(targetThreadIds),
+      });
+    }
+
+    if (activeView !== 'spam' && activeView !== 'trash') {
+      list.push({
+        id: 'mark-junk',
+        label:
+          selectedThreadIds.length > 1
+            ? `Mark ${selectedThreadIds.length} threads as junk`
+            : 'Mark as junk',
+        keywords: 'junk spam report phishing unsolicited',
+        disabled: targetThreadIds.length === 0,
+        run: () => markThreadsSpam(targetThreadIds),
+      });
+    }
+
     list.push({
       id: 'trash',
       label:
@@ -285,7 +339,7 @@ export function CommandPalette() {
           : 'Delete selected thread',
       keywords: 'delete trash remove bin',
       shortcut: ['#'],
-      disabled: targetThreadIds.length === 0,
+      disabled: targetThreadIds.length === 0 || activeView === 'trash',
       danger: true,
       run: () => trashThreads(targetThreadIds),
     });
@@ -328,6 +382,34 @@ export function CommandPalette() {
         keywords: 'navigate view starred favorites',
         shortcut: ['G', 'S'],
         run: () => setActiveView('starred'),
+      },
+      {
+        id: 'go-sent',
+        label: 'Go to Sent',
+        keywords: 'navigate view sent outbox outgoing mail',
+        shortcut: ['G', 'T'],
+        run: () => setActiveView('sent'),
+      },
+      {
+        id: 'go-archive',
+        label: 'Go to Archive',
+        keywords: 'navigate view archive all mail archived',
+        shortcut: ['G', 'A'],
+        run: () => setActiveView('archive'),
+      },
+      {
+        id: 'go-junk',
+        label: 'Go to Junk',
+        keywords: 'navigate view junk spam bulk',
+        shortcut: ['G', 'J'],
+        run: () => setActiveView('spam'),
+      },
+      {
+        id: 'go-trash',
+        label: 'Go to Trash',
+        keywords: 'navigate view trash deleted bin papierkorb',
+        shortcut: ['G', 'D'],
+        run: () => setActiveView('trash'),
       },
       {
         id: 'search-mail',
@@ -398,6 +480,7 @@ export function CommandPalette() {
     personalThreads,
     stackGroups,
     starredThreads,
+    folderThreads,
     stacksMeta,
     expandedStackKey,
     focusedRowKey,
@@ -412,6 +495,8 @@ export function CommandPalette() {
     starThreads,
     markThreadsRead,
     trashThreads,
+    markThreadsSpam,
+    restoreThreadsToInbox,
     selectThread,
     requestMovePopover,
     undoLastAction,

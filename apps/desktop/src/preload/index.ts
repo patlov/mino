@@ -35,6 +35,8 @@ const mailApi: MailApi = {
   listInboxMessages: (accountId) => ipcRenderer.invoke(IPC_CHANNELS.listInboxMessages, accountId),
   listInboxThreads: (accountId) => ipcRenderer.invoke(IPC_CHANNELS.listInboxThreads, accountId),
   listStarredThreads: (accountId) => ipcRenderer.invoke(IPC_CHANNELS.listStarredThreads, accountId),
+  listFolderThreads: (folder, accountId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.listFolderThreads, folder, accountId),
   getThreadDetail: (threadId) => ipcRenderer.invoke(IPC_CHANNELS.getThreadDetail, threadId),
   moveSenderToBucket: (input) => ipcRenderer.invoke(IPC_CHANNELS.moveSenderToBucket, input),
   rerunClassifier: () => ipcRenderer.invoke(IPC_CHANNELS.rerunClassifier),
@@ -46,6 +48,9 @@ const mailApi: MailApi = {
   markThreadsRead: (threadIds, read) =>
     ipcRenderer.invoke(IPC_CHANNELS.markThreadsRead, threadIds, read),
   trashThreads: (threadIds) => ipcRenderer.invoke(IPC_CHANNELS.trashThreads, threadIds),
+  markThreadsSpam: (threadIds) => ipcRenderer.invoke(IPC_CHANNELS.markThreadsSpam, threadIds),
+  restoreThreadsToInbox: (threadIds) =>
+    ipcRenderer.invoke(IPC_CHANNELS.restoreThreadsToInbox, threadIds),
   archiveStack: (stackKey, accountId) =>
     ipcRenderer.invoke(IPC_CHANNELS.archiveStack, stackKey, accountId),
   markStackRead: (stackKey, accountId) =>

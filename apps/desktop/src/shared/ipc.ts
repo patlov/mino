@@ -13,6 +13,7 @@ export const IPC_CHANNELS = {
   listInboxMessages: 'mail:list-inbox-messages',
   listInboxThreads: 'mail:list-inbox-threads',
   listStarredThreads: 'mail:list-starred-threads',
+  listFolderThreads: 'mail:list-folder-threads',
   getThreadDetail: 'mail:get-thread-detail',
   moveSenderToBucket: 'mail:move-sender-to-bucket',
   rerunClassifier: 'mail:rerun-classifier',
@@ -22,6 +23,8 @@ export const IPC_CHANNELS = {
   starThreads: 'mail:star-threads',
   markThreadsRead: 'mail:mark-threads-read',
   trashThreads: 'mail:trash-threads',
+  markThreadsSpam: 'mail:mark-threads-spam',
+  restoreThreadsToInbox: 'mail:restore-threads-to-inbox',
   archiveStack: 'mail:archive-stack',
   markStackRead: 'mail:mark-stack-read',
   undoAction: 'mail:undo-action',
@@ -506,6 +509,8 @@ export interface ClassifierProgress {
   cancelled?: boolean;
 }
 
+export type MailboxFolderView = 'sent' | 'archive' | 'spam' | 'trash';
+
 export interface MailApi {
   getHealth(): Promise<HealthResponse>;
   listStacks(): Promise<StackRow[]>;
@@ -521,6 +526,10 @@ export interface MailApi {
   listInboxMessages(accountId?: string | null): Promise<MessageListItem[]>;
   listInboxThreads(accountId?: string | null): Promise<StackedInboxData>;
   listStarredThreads(accountId?: string | null): Promise<ThreadListItem[]>;
+  listFolderThreads(
+    folder: MailboxFolderView,
+    accountId?: string | null,
+  ): Promise<ThreadListItem[]>;
   getThreadDetail(threadId: number): Promise<ThreadDetail | null>;
   moveSenderToBucket(input: MoveSenderInput): Promise<{ updatedThreads: number }>;
   rerunClassifier(): Promise<RerunClassifierResult>;
@@ -530,6 +539,8 @@ export interface MailApi {
   starThreads(threadIds: number[], starred: boolean): Promise<ActionResult>;
   markThreadsRead(threadIds: number[], read: boolean): Promise<ActionResult>;
   trashThreads(threadIds: number[]): Promise<ActionResult>;
+  markThreadsSpam(threadIds: number[]): Promise<ActionResult>;
+  restoreThreadsToInbox(threadIds: number[]): Promise<ActionResult>;
   archiveStack(stackKey: string, accountId?: string | null): Promise<ActionResult>;
   markStackRead(stackKey: string, accountId?: string | null): Promise<ActionResult>;
   undoAction(actionId: string): Promise<{ ok: boolean; label?: string }>;

@@ -49,6 +49,14 @@ function buildThreadMap(state: MailStoreState): Map<number, ThreadListItem> {
   for (const thread of state.starredThreads) {
     byId.set(thread.id, thread);
   }
+  for (const list of Object.values(state.folderThreads)) {
+    for (const thread of list) {
+      byId.set(thread.id, thread);
+    }
+  }
+  for (const thread of state.searchResults) {
+    byId.set(thread.id, thread);
+  }
   return byId;
 }
 
@@ -282,6 +290,26 @@ export function App() {
           state.setActiveView('starred');
           return;
         }
+        if (!event.shiftKey && lower === 't') {
+          event.preventDefault();
+          state.setActiveView('sent');
+          return;
+        }
+        if (!event.shiftKey && lower === 'a') {
+          event.preventDefault();
+          state.setActiveView('archive');
+          return;
+        }
+        if (!event.shiftKey && lower === 'j') {
+          event.preventDefault();
+          state.setActiveView('spam');
+          return;
+        }
+        if (!event.shiftKey && lower === 'd') {
+          event.preventDefault();
+          state.setActiveView('trash');
+          return;
+        }
       }
 
       // Start 'g' navigation chord (1000ms window).
@@ -300,6 +328,7 @@ export function App() {
         personalThreads: state.personalThreads,
         stackGroups: state.stackGroups,
         starredThreads: state.starredThreads,
+        folderThreads: state.folderThreads,
         expandedStackKey: state.expandedStackKey,
         stacksMeta: state.stacksMeta,
       });
@@ -332,7 +361,7 @@ export function App() {
 
       // Trash: '#' or Shift+3
       if (event.key === '#' || (event.shiftKey && event.code === 'Digit3')) {
-        if (targetThreadIds.length === 0) {
+        if (targetThreadIds.length === 0 || state.activeView === 'trash') {
           return;
         }
         event.preventDefault();
@@ -414,6 +443,9 @@ export function App() {
         }
 
         case 'e': {
+          if (state.activeView === 'trash' || state.activeView === 'archive') {
+            return;
+          }
           if (state.selectedThreadIds.length > 0) {
             event.preventDefault();
             void state.archiveThreads(state.selectedThreadIds);

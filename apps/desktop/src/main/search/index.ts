@@ -37,6 +37,9 @@ const STACK_ALIASES: Record<string, string> = {
   social: 'social',
   other: 'other',
   automated: 'other',
+  trash: 'trash',
+  spam: 'spam',
+  junk: 'spam',
 };
 
 /**
@@ -182,6 +185,8 @@ export interface ResolvedInFilters {
   bucket: string | null;
   requireInbox: boolean;
   requireStarred: boolean;
+  requireTrash: boolean;
+  requireSpam: boolean;
   unknownBucket: boolean;
 }
 
@@ -190,6 +195,8 @@ export function resolveInFilters(db: MailDatabase, inFilters: string[]): Resolve
     bucket: null,
     requireInbox: false,
     requireStarred: false,
+    requireTrash: false,
+    requireSpam: false,
     unknownBucket: false,
   };
   if (inFilters.length === 0) return result;
@@ -213,6 +220,14 @@ export function resolveInFilters(db: MailDatabase, inFilters: string[]): Resolve
       result.requireStarred = true;
       continue;
     }
+    if (normalized === 'trash') {
+      result.requireTrash = true;
+      continue;
+    }
+    if (normalized === 'spam' || normalized === 'junk') {
+      result.requireSpam = true;
+      continue;
+    }
     if (normalized === 'personal') {
       if (result.bucket && result.bucket !== 'personal') {
         result.unknownBucket = true;
@@ -225,7 +240,13 @@ export function resolveInFilters(db: MailDatabase, inFilters: string[]): Resolve
     const fromAlias = STACK_ALIASES[normalized];
     const resolved =
       fromStacks ??
-      (fromAlias && fromAlias !== 'inbox' && fromAlias !== 'starred' ? fromAlias : null);
+      (fromAlias &&
+      fromAlias !== 'inbox' &&
+      fromAlias !== 'starred' &&
+      fromAlias !== 'trash' &&
+      fromAlias !== 'spam'
+        ? fromAlias
+        : null);
     if (resolved) {
       if (result.bucket && result.bucket !== resolved) {
         result.unknownBucket = true;
@@ -355,10 +376,18 @@ export function searchLocalThreads(
     !parsed.hasAttachment &&
     !inResolved.bucket &&
     !inResolved.requireInbox &&
-    !inResolved.requireStarred
+    !inResolved.requireStarred &&
+    !inResolved.requireTrash &&
+    !inResolved.requireSpam
   ) {
     return [];
   }
+
+  const excludeTrashSpamSql = `NOT EXISTS (
+    SELECT 1 FROM message_folders mf
+    JOIN folders f ON f.id = mf.folder_id
+    WHERE mf.message_id = m.id AND f.role IN ('trash', 'spam')
+  )`;
 
   let matchedThreadIds: number[] = [];
 
@@ -383,6 +412,19 @@ export function searchLocalThreads(
     if (inResolved.requireStarred) {
       clauses.push('m.is_starred = 1');
     }
+    if (inResolved.requireTrash) {
+      clauses.push(
+        `EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id WHERE mf.message_id = m.id AND f.role = 'trash')`,
+      );
+    }
+    if (inResolved.requireSpam) {
+      clauses.push(
+        `EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id WHERE mf.message_id = m.id AND f.role = 'spam')`,
+      );
+    }
+    if (!inResolved.requireTrash && !inResolved.requireSpam) {
+      clauses.push(excludeTrashSpamSql);
+    }
 
     params.push(limit);
 
@@ -406,6 +448,8 @@ export function searchLocalThreads(
   } else {
     const clauses: string[] = [];
     const params: unknown[] = [];
+    const folderGuard =
+      !inResolved.requireTrash && !inResolved.requireSpam ? ` AND ${excludeTrashSpamSql}` : '';
 
     if (opts.accountId) {
       clauses.push('t.account_id = ?');
@@ -417,15 +461,32 @@ export function searchLocalThreads(
     }
     if (parsed.hasAttachment) {
       clauses.push(
-        'EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.has_attachments = 1)',
+        `EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.has_attachments = 1${folderGuard})`,
       );
     }
     if (inResolved.requireInbox) {
-      clauses.push('EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.in_inbox = 1)');
+      clauses.push(
+        `EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.in_inbox = 1${folderGuard})`,
+      );
     }
     if (inResolved.requireStarred) {
       clauses.push(
-        'EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.is_starred = 1)',
+        `EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.is_starred = 1${folderGuard})`,
+      );
+    }
+    if (inResolved.requireTrash) {
+      clauses.push(
+        `EXISTS (SELECT 1 FROM messages m JOIN message_folders mf ON mf.message_id = m.id JOIN folders f ON f.id = mf.folder_id WHERE m.thread_id = t.id AND f.role = 'trash')`,
+      );
+    }
+    if (inResolved.requireSpam) {
+      clauses.push(
+        `EXISTS (SELECT 1 FROM messages m JOIN message_folders mf ON mf.message_id = m.id JOIN folders f ON f.id = mf.folder_id WHERE m.thread_id = t.id AND f.role = 'spam')`,
+      );
+    }
+    if (!inResolved.requireTrash && !inResolved.requireSpam) {
+      clauses.push(
+        `EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND ${excludeTrashSpamSql})`,
       );
     }
 
@@ -478,6 +539,8 @@ export function buildGmailSearchQuery(rawQuery: string): string {
   for (const f of parsed.inFilters) {
     if (f === 'inbox') parts.push('in:inbox');
     else if (f === 'starred' || f === 'star') parts.push('is:starred');
+    else if (f === 'trash') parts.push('in:trash');
+    else if (f === 'spam' || f === 'junk') parts.push('in:spam');
   }
   for (const term of parsed.terms) {
     parts.push(term.quoted ? `"${term.value.replace(/"/g, '')}"` : term.value);

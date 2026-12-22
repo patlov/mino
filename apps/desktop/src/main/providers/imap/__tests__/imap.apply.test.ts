@@ -1,6 +1,6 @@
 import type { ImapFlow, ListResponse, MailboxLockObject } from 'imapflow';
 import { describe, expect, it, vi } from 'vitest';
-import { ImapProvider, type ImapProviderConfig } from '../index.js';
+import { detectFolderRole, ImapProvider, type ImapProviderConfig } from '../index.js';
 
 const BASE_CONFIG: ImapProviderConfig = {
   email: 'user@example.com',
@@ -264,6 +264,170 @@ describe('ImapProvider.apply', () => {
     ).rejects.toThrow('IMAP STORE failed');
 
     expect(lockReleases[0]).toHaveBeenCalledTimes(1);
+  });
+
+  it('moves messages to existing spam folder, creates Junk fallback when missing, and records remoteIdMap', async () => {
+    const existingSpam = createMockImapClient([
+      { path: 'INBOX', name: 'INBOX' },
+      { path: 'Junk-E-Mail', name: 'Junk-E-Mail' },
+    ]);
+    existingSpam.client.messageMove.mockResolvedValueOnce({
+      path: 'Junk-E-Mail',
+      uidMap: new Map([
+        [10, 501],
+        [11, 502],
+      ]),
+    });
+
+    const res = await existingSpam.provider.apply({
+      type: 'spam',
+      remoteIds: ['INBOX:10', 'INBOX:11', 'Junk-E-Mail:99'],
+    });
+
+    expect(existingSpam.client.mailboxCreate).not.toHaveBeenCalled();
+    expect(existingSpam.client.getMailboxLock).toHaveBeenCalledTimes(1);
+    expect(existingSpam.client.getMailboxLock).toHaveBeenCalledWith('INBOX');
+    expect(existingSpam.client.messageMove).toHaveBeenCalledWith([10, 11], 'Junk-E-Mail', {
+      uid: true,
+    });
+    expect(res).toEqual({
+      remoteIdMap: {
+        'INBOX:10': 'Junk-E-Mail:501',
+        'INBOX:11': 'Junk-E-Mail:502',
+      },
+    });
+    expect(existingSpam.lockReleases[0]).toHaveBeenCalledTimes(1);
+
+    const noSpam = createMockImapClient([{ path: 'INBOX', name: 'INBOX' }]);
+    noSpam.client.messageMove.mockResolvedValueOnce({
+      path: 'Junk',
+      uidMap: new Map([[7, 200]]),
+    });
+
+    const fallbackRes = await noSpam.provider.apply({
+      type: 'spam',
+      remoteIds: ['INBOX:7'],
+    });
+
+    expect(noSpam.client.mailboxCreate).toHaveBeenCalledWith('Junk');
+    expect(noSpam.client.messageMove).toHaveBeenCalledWith([7], 'Junk', { uid: true });
+    expect(fallbackRes).toEqual({ remoteIdMap: { 'INBOX:7': 'Junk:200' } });
+    expect(noSpam.lockReleases[0]).toHaveBeenCalledTimes(1);
+  });
+
+  it('unspams messages back to INBOX, skips messages already in INBOX, and records remoteIdMap', async () => {
+    const { provider, client, lockReleases } = createMockImapClient();
+    client.messageMove.mockResolvedValueOnce({
+      path: 'INBOX',
+      uidMap: new Map([
+        [41, 801],
+        [42, 802],
+      ]),
+    });
+
+    const res = await provider.apply({
+      type: 'unspam',
+      remoteIds: ['Junk:41', 'Junk:42', 'INBOX:3'],
+    });
+
+    expect(client.getMailboxLock).toHaveBeenCalledTimes(1);
+    expect(client.getMailboxLock).toHaveBeenCalledWith('Junk');
+    expect(client.messageMove).toHaveBeenCalledTimes(1);
+    expect(client.messageMove).toHaveBeenCalledWith([41, 42], 'INBOX', { uid: true });
+    expect(res).toEqual({
+      remoteIdMap: {
+        'Junk:41': 'INBOX:801',
+        'Junk:42': 'INBOX:802',
+      },
+    });
+    expect(lockReleases[0]).toHaveBeenCalledTimes(1);
+  });
+
+  it('detects English and German trash/spam folder names accurately', () => {
+    for (const name of ['Junk', 'Junk-E-Mail', 'Spam', 'Bulk', 'Unerwünscht']) {
+      expect(detectFolderRole(name)).toBe('spam');
+    }
+    expect(detectFolderRole('Custom Spam', '\\Junk')).toBe('spam');
+
+    for (const name of [
+      'Trash',
+      'Deleted',
+      'Deleted Items',
+      'Deleted Messages',
+      'Papierkorb',
+      'Gelöschte Elemente',
+      'Bin',
+    ]) {
+      expect(detectFolderRole(name)).toBe('trash');
+    }
+    expect(detectFolderRole('Custom Trash', '\\Trash')).toBe('trash');
+  });
+
+  it('syncs trash and spam folders in initialSync with a 30-day cap and inInbox=false', async () => {
+    const searchCalls: Array<{ folder: string; since: Date }> = [];
+    const { provider, client } = createMockImapClient([
+      { path: 'INBOX', name: 'INBOX' },
+      { path: 'Papierkorb', name: 'Papierkorb' },
+      { path: 'Junk-E-Mail', name: 'Junk-E-Mail' },
+      { path: 'CustomLabel', name: 'CustomLabel' },
+    ]);
+
+    let currentFolder = '';
+    const clientAny = client as Record<string, unknown>;
+    client.getMailboxLock.mockImplementation(async (path: string) => {
+      currentFolder = path;
+      clientAny.mailbox = {
+        path,
+        exists: 1,
+        uidValidity: 100n,
+        uidNext: 2,
+        noModseq: true,
+      };
+      return { path, release: vi.fn() } as MailboxLockObject;
+    });
+    clientAny.search = vi.fn().mockImplementation(async (query: { since: Date }) => {
+      searchCalls.push({ folder: currentFolder, since: query.since });
+      return [1];
+    });
+    clientAny.fetch = vi.fn().mockImplementation(async function* () {
+      yield {
+        uid: 1,
+        flags: new Set<string>(),
+        envelope: {
+          subject: `Msg in ${currentFolder}`,
+          from: [{ name: 'Sender', address: 'sender@example.com' }],
+          to: [{ name: 'Me', address: 'user@example.com' }],
+          date: new Date(),
+        },
+        size: 128,
+      };
+    });
+
+    const synced: Array<{ folderRemoteId: string; folderRole: string; inInbox: boolean }> = [];
+    const now = Date.now();
+    await provider.initialSync({ sinceDays: 90 }, (batch) => {
+      for (const msg of batch) {
+        synced.push({
+          folderRemoteId: msg.folderRemoteId,
+          folderRole: msg.folderRole,
+          inInbox: msg.inInbox,
+        });
+      }
+    });
+
+    expect(searchCalls.map((c) => c.folder)).toEqual(['INBOX', 'Papierkorb', 'Junk-E-Mail']);
+    const inboxDays = Math.round((now - searchCalls[0].since.getTime()) / 86_400_000);
+    const trashDays = Math.round((now - searchCalls[1].since.getTime()) / 86_400_000);
+    const spamDays = Math.round((now - searchCalls[2].since.getTime()) / 86_400_000);
+    expect(inboxDays).toBe(90);
+    expect(trashDays).toBe(30);
+    expect(spamDays).toBe(30);
+
+    expect(synced).toEqual([
+      { folderRemoteId: 'INBOX', folderRole: 'inbox', inInbox: true },
+      { folderRemoteId: 'Papierkorb', folderRole: 'trash', inInbox: false },
+      { folderRemoteId: 'Junk-E-Mail', folderRole: 'spam', inInbox: false },
+    ]);
   });
 
   it('is a no-op for empty remoteIds and rejects malformed remoteIds before locking', async () => {

@@ -83,6 +83,8 @@ export type OutboxOp =
   | { type: 'read'; remoteIds: string[]; read: boolean }
   | { type: 'trash'; remoteIds: string[] }
   | { type: 'untrash'; remoteIds: string[]; restoreInbox?: boolean }
+  | { type: 'spam'; remoteIds: string[] }
+  | { type: 'unspam'; remoteIds: string[] }
   | { type: 'move'; remoteIds: string[]; folderRemoteId: string };
 
 export interface ApplyResult {

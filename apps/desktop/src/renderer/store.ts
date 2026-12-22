@@ -9,6 +9,7 @@ import type {
   ComposeMode,
   DraftRecord,
   HealthResponse,
+  MailboxFolderView,
   MoveSenderInput,
   PaperCutContext,
   RerunClassifierResult,
@@ -23,7 +24,18 @@ import type {
   UpdateInstallProgress,
 } from '../shared/ipc.js';
 
-export type ActiveView = 'inbox' | 'starred' | 'search';
+export type ActiveView = 'inbox' | 'starred' | 'search' | MailboxFolderView;
+
+export function isFolderView(view: ActiveView): view is MailboxFolderView {
+  return view === 'sent' || view === 'archive' || view === 'spam' || view === 'trash';
+}
+
+export const EMPTY_FOLDER_THREADS: Record<MailboxFolderView, ThreadListItem[]> = {
+  sent: [],
+  archive: [],
+  spam: [],
+  trash: [],
+};
 
 export interface ComposerState {
   mode: ComposeMode;
@@ -65,6 +77,7 @@ export interface MailStoreState {
   personalThreads: ThreadListItem[];
   stackGroups: StackGroupItem[];
   starredThreads: ThreadListItem[];
+  folderThreads: Record<MailboxFolderView, ThreadListItem[]>;
   drafts: DraftRecord[];
   composer: ComposerState | null;
   composerSessionId: number;
@@ -128,6 +141,8 @@ export interface MailStoreState {
   starThreads: (threadIds: number[], starred: boolean) => Promise<void>;
   markThreadsRead: (threadIds: number[], read: boolean) => Promise<void>;
   trashThreads: (threadIds: number[]) => Promise<void>;
+  markThreadsSpam: (threadIds: number[]) => Promise<void>;
+  restoreThreadsToInbox: (threadIds: number[]) => Promise<void>;
   archiveStack: (stackKey: string) => Promise<void>;
   markStackRead: (stackKey: string) => Promise<void>;
   undoLastAction: () => Promise<void>;
@@ -179,6 +194,10 @@ function isThreadUnreadInState(state: MailStoreState, threadId: number): boolean
   }
   const inStarred = state.starredThreads.find((t) => t.id === threadId);
   if (inStarred) return inStarred.unreadCount > 0;
+  for (const list of Object.values(state.folderThreads)) {
+    const inFolder = list.find((t) => t.id === threadId);
+    if (inFolder) return inFolder.unreadCount > 0;
+  }
   const inSearch = state.searchResults.find((t) => t.id === threadId);
   if (inSearch) return inSearch.unreadCount > 0;
   return false;
@@ -216,6 +235,12 @@ function applyReadStateToState(
       };
     }),
     starredThreads: updateList(state.starredThreads),
+    folderThreads: {
+      sent: updateList(state.folderThreads.sent),
+      archive: updateList(state.folderThreads.archive),
+      spam: updateList(state.folderThreads.spam),
+      trash: updateList(state.folderThreads.trash),
+    },
     searchResults: updateList(state.searchResults),
     threadDetails: nextThreadDetails,
   };
@@ -236,6 +261,7 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
   personalThreads: [],
   stackGroups: [],
   starredThreads: [],
+  folderThreads: { ...EMPTY_FOLDER_THREADS },
   drafts: [],
   composer: null,
   composerSessionId: 0,
@@ -331,9 +357,22 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
 
   refreshInbox: async () => {
     const selectedAccountId = get().selectedAccountId;
-    const [inbox, starredThreads, outboxCount, drafts] = await Promise.all([
+    const [
+      inbox,
+      starredThreads,
+      sentThreads,
+      archiveThreads,
+      spamThreads,
+      trashThreads,
+      outboxCount,
+      drafts,
+    ] = await Promise.all([
       window.mail.listInboxThreads(selectedAccountId),
       window.mail.listStarredThreads(selectedAccountId),
+      window.mail.listFolderThreads('sent', selectedAccountId),
+      window.mail.listFolderThreads('archive', selectedAccountId),
+      window.mail.listFolderThreads('spam', selectedAccountId),
+      window.mail.listFolderThreads('trash', selectedAccountId),
       window.mail.getOutboxCount(),
       window.mail.listDrafts(selectedAccountId),
     ]);
@@ -343,6 +382,13 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
       return;
     }
 
+    const folderThreads: Record<MailboxFolderView, ThreadListItem[]> = {
+      sent: sentThreads,
+      archive: archiveThreads,
+      spam: spamThreads,
+      trash: trashThreads,
+    };
+
     const currentSelectedId = get().selectedThreadId;
     const currentExpandedKey = get().expandedStackKey;
     const activeView = get().activeView;
@@ -350,6 +396,8 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
     const visibleIds = new Set<number>();
     if (activeView === 'starred') {
       for (const t of starredThreads) visibleIds.add(t.id);
+    } else if (isFolderView(activeView)) {
+      for (const t of folderThreads[activeView]) visibleIds.add(t.id);
     } else if (activeView === 'search') {
       for (const t of get().searchResults) visibleIds.add(t.id);
       for (const t of inbox.personal) visibleIds.add(t.id);
@@ -380,6 +428,7 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
         personalThreads: inbox.personal,
         stackGroups: inbox.stacks,
         starredThreads,
+        folderThreads,
         drafts,
         outboxCount,
         selectedThreadId: stillExists ? currentSelectedId : null,
@@ -866,6 +915,32 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
       return;
     }
     const res = await window.mail.trashThreads(threadIds);
+    const removedSet = new Set(threadIds);
+    set((state) => ({
+      selectedThreadIds: state.selectedThreadIds.filter((id) => !removedSet.has(id)),
+    }));
+    get().showToast(res.label, res.actionId, res.undoable);
+    await get().refreshInbox();
+  },
+
+  markThreadsSpam: async (threadIds) => {
+    if (threadIds.length === 0) {
+      return;
+    }
+    const res = await window.mail.markThreadsSpam(threadIds);
+    const removedSet = new Set(threadIds);
+    set((state) => ({
+      selectedThreadIds: state.selectedThreadIds.filter((id) => !removedSet.has(id)),
+    }));
+    get().showToast(res.label, res.actionId, res.undoable);
+    await get().refreshInbox();
+  },
+
+  restoreThreadsToInbox: async (threadIds) => {
+    if (threadIds.length === 0) {
+      return;
+    }
+    const res = await window.mail.restoreThreadsToInbox(threadIds);
     const removedSet = new Set(threadIds);
     set((state) => ({
       selectedThreadIds: state.selectedThreadIds.filter((id) => !removedSet.has(id)),

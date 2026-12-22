@@ -479,6 +479,128 @@ describe('MicrosoftProvider (Graph v1.0)', () => {
     }
   });
 
+  it('syncs junkemail (spam) and deleteditems (trash) in initialSync with 30-day cap and ignores missing folders', async () => {
+    const folderUrls: string[] = [];
+    const mockFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+
+      if (url.includes('/me/mailFolders/inbox/messages/delta')) {
+        return new Response(
+          JSON.stringify({
+            value: [],
+            '@odata.deltaLink': 'https://graph.mock/v1.0/delta-1',
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/me/mailFolders/sentitems/messages')) {
+        return new Response(JSON.stringify({ value: [] }), { status: 200 });
+      }
+      if (url.includes('/me/mailFolders/junkemail/messages')) {
+        folderUrls.push(url);
+        return new Response(
+          JSON.stringify({
+            value: [
+              {
+                id: 'junk-1',
+                conversationId: 'c-junk',
+                from: { emailAddress: { name: 'Spammer', address: 'spam@bad.example' } },
+                subject: 'Win Cash Now',
+                bodyPreview: 'Click here',
+                receivedDateTime: '2026-12-15T10:00:00Z',
+                isRead: false,
+                parentFolderId: 'opaque-junk-id',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/me/mailFolders/deleteditems/messages')) {
+        folderUrls.push(url);
+        return new Response(
+          JSON.stringify({
+            value: [
+              {
+                id: 'del-1',
+                conversationId: 'c-del',
+                from: { emailAddress: { name: 'Bob', address: 'bob@example.com' } },
+                subject: 'Deleted Thread',
+                bodyPreview: 'Removed',
+                receivedDateTime: '2026-12-16T10:00:00Z',
+                isRead: true,
+                parentFolderId: 'opaque-del-id',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(`unexpected: ${url}`, { status: 500 });
+    }) as unknown as typeof fetch;
+
+    const provider = new MicrosoftProvider({
+      clientId: 'cid',
+      tokens: makeValidTokens(),
+      graphBaseUrl: 'https://graph.mock/v1.0',
+      fetchImpl: mockFetch,
+    });
+
+    const synced: RawMessage[] = [];
+    const now = Date.now();
+    await provider.initialSync({ sinceDays: 90 }, (batch) => {
+      synced.push(...batch);
+    });
+
+    expect(folderUrls).toHaveLength(2);
+    for (const rawUrl of folderUrls) {
+      const parsed = new URL(rawUrl);
+      expect(parsed.searchParams.get('$top')).toBe('50');
+      const filter = parsed.searchParams.get('$filter') ?? '';
+      const isoMatch = /receivedDateTime ge (\S+)/.exec(filter);
+      expect(isoMatch).toBeTruthy();
+      const filterMs = Date.parse(isoMatch?.[1] ?? '');
+      expect(Math.round((now - filterMs) / 86_400_000)).toBe(30);
+    }
+
+    expect(synced).toHaveLength(2);
+    expect(synced[0]).toMatchObject({
+      remoteId: 'junk-1',
+      folderRole: 'spam',
+      inInbox: false,
+    });
+    expect(synced[1]).toMatchObject({
+      remoteId: 'del-1',
+      folderRole: 'trash',
+      inInbox: false,
+    });
+
+    // Missing/failing junkemail and deleteditems folders never fail initialSync
+    const failingFoldersFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/me/mailFolders/inbox/messages/delta')) {
+        return new Response(
+          JSON.stringify({ value: [], '@odata.deltaLink': 'https://graph.mock/v1.0/delta-2' }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/me/mailFolders/sentitems/messages')) {
+        return new Response(JSON.stringify({ value: [] }), { status: 200 });
+      }
+      return new Response('Folder not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const resilientProvider = new MicrosoftProvider({
+      clientId: 'cid',
+      tokens: makeValidTokens(),
+      graphBaseUrl: 'https://graph.mock/v1.0',
+      fetchImpl: failingFoldersFetch,
+    });
+
+    const resilientState = await resilientProvider.initialSync({ sinceDays: 30 }, () => {});
+    expect(resilientState.deltaLink).toBe('https://graph.mock/v1.0/delta-2');
+  });
+
   it('fetches HTML body with inline CID map, attachments, and downloads attachment buffer', async () => {
     const logoBytes = Buffer.from('fake-png-bytes');
     const pdfBytes = Buffer.from('%PDF-1.7-demo');
@@ -623,6 +745,12 @@ describe('MicrosoftProvider (Graph v1.0)', () => {
       restoreInbox: false,
     });
     expect(untrashArchive).toEqual({ remoteIdMap: { m5: 'moved-to-archive' } });
+
+    const spamRes = await provider.apply({ type: 'spam', remoteIds: ['m-spam'] });
+    expect(spamRes).toEqual({ remoteIdMap: { 'm-spam': 'moved-to-junkemail' } });
+
+    const unspamRes = await provider.apply({ type: 'unspam', remoteIds: ['m-unspam'] });
+    expect(unspamRes).toEqual({ remoteIdMap: { 'm-unspam': 'moved-to-inbox' } });
 
     const moveRes = await provider.apply({
       type: 'move',

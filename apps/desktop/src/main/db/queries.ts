@@ -6,6 +6,7 @@ import type {
   ComposeDraftInput,
   DraftRecord,
   HealthResponse,
+  MailboxFolderView,
   MessageDetail,
   MessageListItem,
   MoveSenderInput,
@@ -265,6 +266,15 @@ export function upsertMessagesBatch(
   `);
 
   const selectMsgId = db.prepare('SELECT id FROM messages WHERE account_id = ? AND remote_id = ?');
+  const selectFolderByRemoteId = db.prepare(
+    'SELECT id FROM folders WHERE account_id = ? AND remote_id = ?',
+  );
+  const insertAutoFolder = db.prepare(`
+    INSERT INTO folders (account_id, remote_id, role, name)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT (account_id, remote_id) DO NOTHING
+  `);
+  const deleteMsgFolders = db.prepare('DELETE FROM message_folders WHERE message_id = ?');
   const upsertFolderLink = db.prepare(`
     INSERT INTO message_folders (message_id, folder_id, uid)
     VALUES (?, ?, ?)
@@ -313,11 +323,24 @@ export function upsertMessagesBatch(
         is_sent: msg.isSent ? 1 : 0,
       });
 
-      const folderId = folderIdMap?.get(msg.folderRemoteId);
-      if (folderId !== undefined && msg.uid !== undefined) {
+      let folderId = folderIdMap?.get(msg.folderRemoteId);
+      if (folderId === undefined && msg.folderRemoteId) {
+        let fRow = selectFolderByRemoteId.get(accountId, msg.folderRemoteId) as
+          | { id: number }
+          | undefined;
+        if (!fRow && msg.folderRole) {
+          insertAutoFolder.run(accountId, msg.folderRemoteId, msg.folderRole, msg.folderRemoteId);
+          fRow = selectFolderByRemoteId.get(accountId, msg.folderRemoteId) as
+            | { id: number }
+            | undefined;
+        }
+        folderId = fRow?.id;
+      }
+      if (folderId !== undefined) {
         const row = selectMsgId.get(accountId, msg.remoteId) as { id: number } | undefined;
         if (row) {
-          upsertFolderLink.run(row.id, folderId, msg.uid);
+          deleteMsgFolders.run(row.id);
+          upsertFolderLink.run(row.id, folderId, msg.uid ?? 0);
         }
       }
     }
@@ -1182,7 +1205,84 @@ export function listInboxThreads(db: MailDatabase, accountId?: string | null): S
   return { personal, stacks };
 }
 
-export function listStarredThreads(db: MailDatabase, accountId?: string | null): ThreadListItem[] {
+const DEFAULT_FOLDER_META: Record<
+  'inbox' | 'archive' | 'trash' | 'spam',
+  { remoteId: string; name: string }
+> = {
+  inbox: { remoteId: 'INBOX', name: 'Inbox' },
+  archive: { remoteId: 'Archive', name: 'Archive' },
+  trash: { remoteId: 'Trash', name: 'Trash' },
+  spam: { remoteId: 'Junk', name: 'Junk' },
+};
+
+export function ensureAccountFolderId(
+  db: MailDatabase,
+  accountId: string,
+  role: 'inbox' | 'archive' | 'trash' | 'spam',
+): number {
+  const existing = db
+    .prepare('SELECT id FROM folders WHERE account_id = ? AND role = ? ORDER BY id ASC LIMIT 1')
+    .get(accountId, role) as { id: number } | undefined;
+  if (existing) {
+    return existing.id;
+  }
+  const meta = DEFAULT_FOLDER_META[role];
+  db.prepare(`
+    INSERT INTO folders (account_id, remote_id, role, name)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT (account_id, remote_id) DO UPDATE SET role = excluded.role
+  `).run(accountId, meta.remoteId, role, meta.name);
+  const created = db
+    .prepare('SELECT id FROM folders WHERE account_id = ? AND remote_id = ?')
+    .get(accountId, meta.remoteId) as { id: number };
+  return created.id;
+}
+
+export function setMessageFolder(
+  db: MailDatabase,
+  messageId: number,
+  folderId: number | null,
+): void {
+  if (folderId === null) {
+    db.prepare('DELETE FROM message_folders WHERE message_id = ?').run(messageId);
+    return;
+  }
+  const prev = db
+    .prepare('SELECT uid FROM message_folders WHERE message_id = ? ORDER BY folder_id ASC LIMIT 1')
+    .get(messageId) as { uid: number } | undefined;
+  const uid = prev?.uid ?? 0;
+  db.prepare('DELETE FROM message_folders WHERE message_id = ?').run(messageId);
+  db.prepare('INSERT INTO message_folders (message_id, folder_id, uid) VALUES (?, ?, ?)').run(
+    messageId,
+    folderId,
+    uid,
+  );
+}
+
+interface ThreadListDbRow {
+  id: number;
+  accountId: string;
+  subject: string;
+  lastDate: number;
+  unreadCount: number;
+  messageCount: number;
+  participantsJson: string;
+  bucket: string;
+  bucketSource: BucketSource;
+  bucketReasonsJson: string;
+  isStarred: number | null;
+  hasAttachments: number | null;
+  latestMessageId: number | null;
+  fromAddr: string | null;
+  fromName: string | null;
+  snippet: string | null;
+}
+
+function queryThreadListItems(
+  db: MailDatabase,
+  whereClause: string,
+  accountId?: string | null,
+): ThreadListItem[] {
   const whereAccount = accountId ? 'AND t.account_id = ?' : '';
   const sql = `
     SELECT
@@ -1203,29 +1303,14 @@ export function listStarredThreads(db: MailDatabase, accountId?: string | null):
       (SELECT m.from_name FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC, m.id DESC LIMIT 1) AS fromName,
       (SELECT m.snippet FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC, m.id DESC LIMIT 1) AS snippet
     FROM threads t
-    WHERE EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.is_starred = 1)
+    WHERE ${whereClause}
       ${whereAccount}
     ORDER BY t.last_date DESC, t.id DESC
   `;
 
-  const rows = (accountId ? db.prepare(sql).all(accountId) : db.prepare(sql).all()) as Array<{
-    id: number;
-    accountId: string;
-    subject: string;
-    lastDate: number;
-    unreadCount: number;
-    messageCount: number;
-    participantsJson: string;
-    bucket: string;
-    bucketSource: BucketSource;
-    bucketReasonsJson: string;
-    isStarred: number | null;
-    hasAttachments: number | null;
-    latestMessageId: number | null;
-    fromAddr: string | null;
-    fromName: string | null;
-    snippet: string | null;
-  }>;
+  const rows = (
+    accountId ? db.prepare(sql).all(accountId) : db.prepare(sql).all()
+  ) as ThreadListDbRow[];
 
   const extractionsMap = getExtractionsByThreadIds(
     db,
@@ -1267,6 +1352,82 @@ export function listStarredThreads(db: MailDatabase, accountId?: string | null):
   });
 }
 
+export function listStarredThreads(db: MailDatabase, accountId?: string | null): ThreadListItem[] {
+  return queryThreadListItems(
+    db,
+    `EXISTS (
+      SELECT 1 FROM messages m
+      WHERE m.thread_id = t.id
+        AND m.is_starred = 1
+        AND m.is_draft = 0
+        AND NOT EXISTS (
+          SELECT 1 FROM message_folders mf
+          JOIN folders f ON f.id = mf.folder_id
+          WHERE mf.message_id = m.id AND f.role IN ('trash', 'spam')
+        )
+    )`,
+    accountId,
+  );
+}
+
+export function listFolderThreads(
+  db: MailDatabase,
+  folder: MailboxFolderView,
+  accountId?: string | null,
+): ThreadListItem[] {
+  let whereClause: string;
+  switch (folder) {
+    case 'trash':
+      whereClause = `EXISTS (
+        SELECT 1 FROM messages m
+        JOIN message_folders mf ON mf.message_id = m.id
+        JOIN folders f ON f.id = mf.folder_id
+        WHERE m.thread_id = t.id AND m.is_draft = 0 AND f.role = 'trash'
+      )`;
+      break;
+    case 'spam':
+      whereClause = `EXISTS (
+        SELECT 1 FROM messages m
+        JOIN message_folders mf ON mf.message_id = m.id
+        JOIN folders f ON f.id = mf.folder_id
+        WHERE m.thread_id = t.id AND m.is_draft = 0 AND f.role = 'spam'
+      )`;
+      break;
+    case 'sent':
+      whereClause = `EXISTS (
+        SELECT 1 FROM messages m
+        WHERE m.thread_id = t.id
+          AND m.is_draft = 0
+          AND m.is_sent = 1
+          AND NOT EXISTS (
+            SELECT 1 FROM message_folders mf
+            JOIN folders f ON f.id = mf.folder_id
+            WHERE mf.message_id = m.id AND f.role IN ('trash', 'spam')
+          )
+      )`;
+      break;
+    case 'archive':
+      whereClause = `EXISTS (
+        SELECT 1 FROM messages m
+        WHERE m.thread_id = t.id
+          AND m.is_draft = 0
+          AND m.in_inbox = 0
+          AND m.is_sent = 0
+          AND NOT EXISTS (
+            SELECT 1 FROM message_folders mf
+            JOIN folders f ON f.id = mf.folder_id
+            WHERE mf.message_id = m.id AND f.role IN ('trash', 'spam')
+          )
+      ) AND NOT EXISTS (
+        SELECT 1 FROM messages m2
+        WHERE m2.thread_id = t.id AND m2.in_inbox = 1 AND m2.is_draft = 0
+      )`;
+      break;
+  }
+
+  return queryThreadListItems(db, whereClause, accountId);
+}
+
 export function listStackInboxThreadIds(
   db: MailDatabase,
   stackKey: string,
@@ -1293,6 +1454,8 @@ export interface ActionMessageSnapshot {
   inInbox: number;
   isRead: number;
   isStarred: number;
+  folderId: number | null;
+  folderRole: string | null;
 }
 
 export function getMessagesForThreads(
@@ -1305,10 +1468,12 @@ export function getMessagesForThreads(
   const placeholders = threadIds.map(() => '?').join(',');
   return db
     .prepare(
-      `SELECT id, account_id AS accountId, thread_id AS threadId, remote_id AS remoteId,
-              in_inbox AS inInbox, is_read AS isRead, is_starred AS isStarred
-       FROM messages
-       WHERE thread_id IN (${placeholders})`,
+      `SELECT m.id, m.account_id AS accountId, m.thread_id AS threadId, m.remote_id AS remoteId,
+              m.in_inbox AS inInbox, m.is_read AS isRead, m.is_starred AS isStarred,
+              (SELECT mf.folder_id FROM message_folders mf WHERE mf.message_id = m.id ORDER BY mf.folder_id ASC LIMIT 1) AS folderId,
+              (SELECT f.role FROM message_folders mf JOIN folders f ON f.id = mf.folder_id WHERE mf.message_id = m.id ORDER BY mf.folder_id ASC LIMIT 1) AS folderRole
+       FROM messages m
+       WHERE m.thread_id IN (${placeholders})`,
     )
     .all(...threadIds) as ActionMessageSnapshot[];
 }

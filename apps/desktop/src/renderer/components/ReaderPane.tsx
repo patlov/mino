@@ -174,8 +174,10 @@ function ConversationMessageCard({
   const [viewMode, setViewMode] = useState<'html' | 'text'>('html');
   const [allowRemoteImagesOnce, setAllowRemoteImagesOnce] = useState(false);
   const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
+  const activeView = useMailStore((s) => s.activeView);
   const allowedImageSenders = useMailStore((s) => s.allowedImageSenders);
   const allowImageSender = useMailStore((s) => s.allowImageSender);
+  const isJunkView = activeView === 'spam';
 
   const senderName = message.fromName.trim() || message.fromAddr || '(Unknown sender)';
   const senderAddress = message.fromAddr || '';
@@ -183,7 +185,7 @@ function ConversationMessageCard({
   const isSenderAllowlisted =
     senderNormalized.length > 0 &&
     allowedImageSenders.some((item) => item.address === senderNormalized);
-  const allowRemoteImages = allowRemoteImagesOnce || isSenderAllowlisted;
+  const allowRemoteImages = !isJunkView && (allowRemoteImagesOnce || isSenderAllowlisted);
 
   const hasHtml = Boolean(message.bodyHtml?.trim());
   const hasText = Boolean(message.bodyText?.trim());
@@ -393,27 +395,31 @@ function ConversationMessageCard({
       {showingHtml && sanitized && !allowRemoteImages && sanitized.blockedRemoteImages > 0 && (
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-neutral-200 bg-neutral-50 px-6 py-2 text-[12.5px] text-neutral-600 dark:border-neutral-800 dark:bg-neutral-900/70 dark:text-neutral-300">
           <span>
-            Remote images blocked to protect your privacy
+            {isJunkView
+              ? 'Remote images stay blocked in Junk — mark “Not junk” to load images'
+              : 'Remote images blocked to protect your privacy'}
             {sanitized.blockedRemoteImages > 1 ? ` (${sanitized.blockedRemoteImages})` : ''}
           </span>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setAllowRemoteImagesOnce(true)}
-              className="rounded-md border border-neutral-300 bg-white px-2.5 py-1 text-[12px] font-medium text-neutral-800 transition-colors hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100 dark:hover:bg-neutral-700"
-            >
-              Load once
-            </button>
-            {senderNormalized && (
+          {!isJunkView && (
+            <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => void allowImageSender(senderNormalized)}
+                onClick={() => setAllowRemoteImagesOnce(true)}
                 className="rounded-md border border-neutral-300 bg-white px-2.5 py-1 text-[12px] font-medium text-neutral-800 transition-colors hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100 dark:hover:bg-neutral-700"
               >
-                Always for this sender
+                Load once
               </button>
-            )}
-          </div>
+              {senderNormalized && (
+                <button
+                  type="button"
+                  onClick={() => void allowImageSender(senderNormalized)}
+                  className="rounded-md border border-neutral-300 bg-white px-2.5 py-1 text-[12px] font-medium text-neutral-800 transition-colors hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100 dark:hover:bg-neutral-700"
+                >
+                  Always for this sender
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -798,10 +804,13 @@ function ThreadView({
   const [isMoving, setIsMoving] = useState(false);
   const [expandedOverrides, setExpandedOverrides] = useState<Record<number, boolean>>({});
 
+  const activeView = useMailStore((s) => s.activeView);
   const archiveThreads = useMailStore((s) => s.archiveThreads);
   const starThreads = useMailStore((s) => s.starThreads);
   const markThreadsRead = useMailStore((s) => s.markThreadsRead);
   const trashThreads = useMailStore((s) => s.trashThreads);
+  const markThreadsSpam = useMailStore((s) => s.markThreadsSpam);
+  const restoreThreadsToInbox = useMailStore((s) => s.restoreThreadsToInbox);
   const composer = useMailStore((s) => s.composer);
   const openReplyComposer = useMailStore((s) => s.openReplyComposer);
   const openSmartDraftReply = useMailStore((s) => s.openSmartDraftReply);
@@ -953,29 +962,57 @@ function ThreadView({
           </div>
 
           <div ref={controlsRef} className="relative flex shrink-0 items-center gap-0.5">
-            <button
-              type="button"
-              onClick={() => void archiveThreads([threadId])}
-              aria-label="Archive"
-              title="Archive (E)"
-              className="inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2 text-[12px] font-medium text-neutral-600 transition-colors hover:bg-black/[0.05] hover:text-neutral-950 dark:text-[#9A9CA5] dark:hover:bg-white/[0.07] dark:hover:text-white"
-            >
-              <svg
-                aria-hidden="true"
-                className="h-3.5 w-3.5"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
+            {activeView === 'spam' ? (
+              <button
+                type="button"
+                data-testid="reader-not-junk"
+                onClick={() => void restoreThreadsToInbox([threadId])}
+                aria-label="Not junk"
+                title="Not junk — move back to Inbox"
+                className="inline-flex h-7 items-center gap-1.5 rounded-[6px] bg-[#5E6AD2]/10 px-2.5 text-[12px] font-medium text-[#4752B8] transition-colors hover:bg-[#5E6AD2]/18 dark:bg-[#717CE6]/18 dark:text-[#A9B1FA] dark:hover:bg-[#717CE6]/28"
               >
-                <rect x="2" y="2.5" width="12" height="3" rx="0.75" />
-                <path d="M3 5.5v7a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-7" />
-                <path d="M6.25 8.75h3.5" />
-              </svg>
-              <span>Archive</span>
-            </button>
+                <span>Not junk</span>
+              </button>
+            ) : activeView === 'trash' || activeView === 'archive' ? (
+              <button
+                type="button"
+                data-testid="reader-restore-inbox"
+                onClick={() => void restoreThreadsToInbox([threadId])}
+                aria-label={activeView === 'trash' ? 'Restore to Inbox' : 'Move to Inbox'}
+                title={
+                  activeView === 'trash'
+                    ? 'Restore conversation back to Inbox'
+                    : 'Move conversation back to Inbox'
+                }
+                className="inline-flex h-7 items-center gap-1.5 rounded-[6px] bg-[#5E6AD2]/10 px-2.5 text-[12px] font-medium text-[#4752B8] transition-colors hover:bg-[#5E6AD2]/18 dark:bg-[#717CE6]/18 dark:text-[#A9B1FA] dark:hover:bg-[#717CE6]/28"
+              >
+                <span>{activeView === 'trash' ? 'Restore to Inbox' : 'Move to Inbox'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void archiveThreads([threadId])}
+                aria-label="Archive"
+                title="Archive (E)"
+                className="inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2 text-[12px] font-medium text-neutral-600 transition-colors hover:bg-black/[0.05] hover:text-neutral-950 dark:text-[#9A9CA5] dark:hover:bg-white/[0.07] dark:hover:text-white"
+              >
+                <svg
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <rect x="2" y="2.5" width="12" height="3" rx="0.75" />
+                  <path d="M3 5.5v7a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-7" />
+                  <path d="M6.25 8.75h3.5" />
+                </svg>
+                <span>Archive</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -1034,28 +1071,56 @@ function ThreadView({
               </svg>
             </button>
 
-            <button
-              type="button"
-              onClick={() => void trashThreads([threadId])}
-              aria-label="Delete"
-              title="Delete (#)"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-neutral-500 transition-colors hover:bg-red-500/10 hover:text-red-600 dark:text-[#8E9099] dark:hover:bg-red-500/15 dark:hover:text-red-400"
-            >
-              <svg
-                aria-hidden="true"
-                className="h-3.5 w-3.5"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
+            {activeView !== 'spam' && activeView !== 'trash' && (
+              <button
+                type="button"
+                data-testid="reader-mark-junk"
+                onClick={() => void markThreadsSpam([threadId])}
+                aria-label="Mark as junk"
+                title="Mark as junk"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-neutral-500 transition-colors hover:bg-amber-500/12 hover:text-amber-700 dark:text-[#8E9099] dark:hover:bg-amber-500/15 dark:hover:text-amber-300"
               >
-                <path d="M2.75 4.25h10.5" />
-                <path d="M6 4.25V3a.75.75 0 0 1 .75-.75h2.5A.75.75 0 0 1 10 3v1.25" />
-                <path d="M4.25 4.25 4.9 12.6a1 1 0 0 0 1 .9h4.2a1 1 0 0 0 1-.9l.65-8.35" />
-              </svg>
-            </button>
+                <svg
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M8 2.25 13 4.25v3.5c0 3.05-2.05 5.15-5 6-2.95-.85-5-2.95-5-6v-3.5L8 2.25Z" />
+                  <path d="M8 5.75v2.75" />
+                  <circle cx="8" cy="10.75" r="0.55" fill="currentColor" stroke="none" />
+                </svg>
+              </button>
+            )}
+
+            {activeView !== 'trash' && (
+              <button
+                type="button"
+                onClick={() => void trashThreads([threadId])}
+                aria-label="Delete"
+                title="Delete (#)"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-neutral-500 transition-colors hover:bg-red-500/10 hover:text-red-600 dark:text-[#8E9099] dark:hover:bg-red-500/15 dark:hover:text-red-400"
+              >
+                <svg
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M2.75 4.25h10.5" />
+                  <path d="M6 4.25V3a.75.75 0 0 1 .75-.75h2.5A.75.75 0 0 1 10 3v1.25" />
+                  <path d="M4.25 4.25 4.9 12.6a1 1 0 0 0 1 .9h4.2a1 1 0 0 0 1-.9l.65-8.35" />
+                </svg>
+              </button>
+            )}
 
             <span
               aria-hidden="true"

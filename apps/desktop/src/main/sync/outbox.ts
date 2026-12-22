@@ -6,6 +6,7 @@ import {
   countPendingOutboxOps,
   deleteOutboxOp,
   enqueueOutboxOp,
+  ensureAccountFolderId,
   getMessagesForThreads,
   listPendingOutboxOps,
   listStackInboxThreadIds,
@@ -13,6 +14,7 @@ import {
   recordOutboxFailure,
   remapMessageRemoteIds,
   resetOutboxAttempts,
+  setMessageFolder,
 } from '../db/queries.js';
 import type { MailProvider, OutboxOp } from '../providers/types.js';
 
@@ -62,6 +64,10 @@ function buildInverseOp(op: OutboxOp, restoreInbox?: boolean): OutboxOp | null {
       return { type: 'untrash', remoteIds: op.remoteIds, restoreInbox };
     case 'untrash':
       return { type: 'trash', remoteIds: op.remoteIds };
+    case 'spam':
+      return { type: 'unspam', remoteIds: op.remoteIds };
+    case 'unspam':
+      return { type: 'spam', remoteIds: op.remoteIds };
     case 'move':
       return null;
   }
@@ -112,7 +118,18 @@ export class OutboxActionService {
       snapshots,
       (txSnapshots) => {
         const stmt = this.db.prepare('UPDATE messages SET in_inbox = 0 WHERE id = ?');
-        for (const m of txSnapshots) stmt.run(m.id);
+        const archiveFolderByAccount = new Map<string, number>();
+        for (const m of txSnapshots) {
+          stmt.run(m.id);
+          if (m.folderRole === 'inbox') {
+            let archiveFolderId = archiveFolderByAccount.get(m.accountId);
+            if (archiveFolderId === undefined) {
+              archiveFolderId = ensureAccountFolderId(this.db, m.accountId, 'archive');
+              archiveFolderByAccount.set(m.accountId, archiveFolderId);
+            }
+            setMessageFolder(this.db, m.id, archiveFolderId);
+          }
+        }
       },
       (remoteIds) => ({ type: 'archive', remoteIds }),
     );
@@ -131,9 +148,98 @@ export class OutboxActionService {
         const stmt = this.db.prepare(
           'UPDATE messages SET in_inbox = 0, is_starred = 0 WHERE id = ?',
         );
-        for (const m of txSnapshots) stmt.run(m.id);
+        const trashFolderByAccount = new Map<string, number>();
+        for (const m of txSnapshots) {
+          stmt.run(m.id);
+          let trashFolderId = trashFolderByAccount.get(m.accountId);
+          if (trashFolderId === undefined) {
+            trashFolderId = ensureAccountFolderId(this.db, m.accountId, 'trash');
+            trashFolderByAccount.set(m.accountId, trashFolderId);
+          }
+          setMessageFolder(this.db, m.id, trashFolderId);
+        }
       },
       (remoteIds) => ({ type: 'trash', remoteIds }),
+    );
+  }
+
+  markThreadsSpam(threadIds: number[]): ActionResult {
+    const snapshots = getMessagesForThreads(this.db, threadIds).filter(
+      (m) => m.folderRole !== 'spam',
+    );
+    const affectedThreads = new Set(snapshots.map((m) => m.threadId)).size;
+    const label =
+      affectedThreads <= 1 ? 'Marked as junk' : `Marked ${affectedThreads} conversations as junk`;
+
+    return this.executeAction(
+      label,
+      snapshots,
+      (txSnapshots) => {
+        const stmt = this.db.prepare(
+          'UPDATE messages SET in_inbox = 0, is_starred = 0 WHERE id = ?',
+        );
+        const spamFolderByAccount = new Map<string, number>();
+        for (const m of txSnapshots) {
+          stmt.run(m.id);
+          let spamFolderId = spamFolderByAccount.get(m.accountId);
+          if (spamFolderId === undefined) {
+            spamFolderId = ensureAccountFolderId(this.db, m.accountId, 'spam');
+            spamFolderByAccount.set(m.accountId, spamFolderId);
+          }
+          setMessageFolder(this.db, m.id, spamFolderId);
+        }
+      },
+      (remoteIds) => ({ type: 'spam', remoteIds }),
+    );
+  }
+
+  restoreThreadsToInbox(threadIds: number[]): ActionResult {
+    const snapshots = getMessagesForThreads(this.db, threadIds).filter(
+      (m) => m.inInbox === 0 || m.folderRole === 'trash' || m.folderRole === 'spam',
+    );
+    const label = 'Moved to Inbox';
+
+    return this.executeMultiOpAction(
+      label,
+      snapshots,
+      (txSnapshots) => {
+        const stmt = this.db.prepare('UPDATE messages SET in_inbox = 1 WHERE id = ?');
+        const inboxFolderByAccount = new Map<string, number>();
+        for (const m of txSnapshots) {
+          stmt.run(m.id);
+          let inboxFolderId = inboxFolderByAccount.get(m.accountId);
+          if (inboxFolderId === undefined) {
+            inboxFolderId = ensureAccountFolderId(this.db, m.accountId, 'inbox');
+            inboxFolderByAccount.set(m.accountId, inboxFolderId);
+          }
+          setMessageFolder(this.db, m.id, inboxFolderId);
+        }
+      },
+      (msgs) => {
+        const spamIds: string[] = [];
+        const trashIds: string[] = [];
+        const archiveIds: string[] = [];
+        for (const m of msgs) {
+          if (m.folderRole === 'spam') {
+            spamIds.push(m.remoteId);
+          } else if (m.folderRole === 'trash') {
+            trashIds.push(m.remoteId);
+          } else {
+            archiveIds.push(m.remoteId);
+          }
+        }
+        const ops: OutboxOp[] = [];
+        if (spamIds.length > 0) {
+          ops.push({ type: 'unspam', remoteIds: spamIds });
+        }
+        if (trashIds.length > 0) {
+          ops.push({ type: 'untrash', remoteIds: trashIds, restoreInbox: true });
+        }
+        if (archiveIds.length > 0) {
+          ops.push({ type: 'unarchive', remoteIds: archiveIds });
+        }
+        return ops;
+      },
     );
   }
 
@@ -211,6 +317,7 @@ export class OutboxActionService {
       );
       for (const snap of entry.snapshots) {
         restore.run(snap.inInbox, snap.isRead, snap.isStarred, snap.id);
+        setMessageFolder(this.db, snap.id, snap.folderId);
         touchedThreads.add(snap.threadId);
         touchedAccounts.add(snap.accountId);
       }
@@ -347,6 +454,17 @@ export class OutboxActionService {
     mutateDb: (snapshots: ActionMessageSnapshot[]) => void,
     makeOp: (remoteIds: string[]) => OutboxOp,
   ): ActionResult {
+    return this.executeMultiOpAction(label, snapshots, mutateDb, (msgs) => [
+      makeOp(msgs.map((m) => m.remoteId)),
+    ]);
+  }
+
+  private executeMultiOpAction(
+    label: string,
+    snapshots: ActionMessageSnapshot[],
+    mutateDb: (snapshots: ActionMessageSnapshot[]) => void,
+    makeOps: (msgs: ActionMessageSnapshot[]) => OutboxOp[],
+  ): ActionResult {
     const actionId = randomUUID();
     const affectedThreads = new Set(snapshots.map((m) => m.threadId));
 
@@ -361,9 +479,10 @@ export class OutboxActionService {
       mutateDb(snapshots);
       recomputeThreadsUnreadCounts(this.db, affectedThreads);
       for (const [accountId, msgs] of byAccount.entries()) {
-        const op = makeOp(msgs.map((m) => m.remoteId));
-        const outboxId = enqueueOutboxOp(this.db, accountId, op);
-        queuedOps.push({ outboxId, accountId, op });
+        for (const op of makeOps(msgs)) {
+          const outboxId = enqueueOutboxOp(this.db, accountId, op);
+          queuedOps.push({ outboxId, accountId, op });
+        }
       }
     });
     tx();

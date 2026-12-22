@@ -223,27 +223,33 @@ export function mapGmailMessageToRaw(msg: GmailMessageResource): RawMessage {
     ? Number(msg.internalDate)
     : Date.parse(singleHeader('date') ?? '') || Date.now();
 
-  const inInbox = labelSet.has('INBOX');
+  const isSpam = labelSet.has('SPAM');
+  const isTrash = labelSet.has('TRASH');
+  const inInbox = labelSet.has('INBOX') && !isSpam && !isTrash;
   const isSent = labelSet.has('SENT');
   const isDraft = labelSet.has('DRAFT');
-  const folderRemoteId = inInbox
-    ? 'INBOX'
-    : isSent
-      ? 'SENT'
-      : isDraft
-        ? 'DRAFT'
-        : labelSet.has('TRASH')
-          ? 'TRASH'
-          : 'ARCHIVE';
-  const folderRole: FolderRole = inInbox
-    ? 'inbox'
-    : isSent
-      ? 'sent'
-      : isDraft
-        ? 'drafts'
-        : labelSet.has('TRASH')
-          ? 'trash'
-          : 'archive';
+  const folderRemoteId = isTrash
+    ? 'TRASH'
+    : isSpam
+      ? 'SPAM'
+      : inInbox
+        ? 'INBOX'
+        : isSent
+          ? 'SENT'
+          : isDraft
+            ? 'DRAFT'
+            : 'ARCHIVE';
+  const folderRole: FolderRole = isTrash
+    ? 'trash'
+    : isSpam
+      ? 'spam'
+      : inInbox
+        ? 'inbox'
+        : isSent
+          ? 'sent'
+          : isDraft
+            ? 'drafts'
+            : 'archive';
 
   return {
     remoteId: msg.id,
@@ -351,10 +357,25 @@ export class GmailProvider implements MailProvider {
   ): Promise<SyncState> {
     this.lastSinceDays = opts.sinceDays;
     const profile = await this.getProfile();
-    const [messageIds, attachmentIds] = await Promise.all([
+    const spamTrashDays = Math.min(opts.sinceDays, 30);
+    const [primaryIds, attachmentIds, trashIds, spamIds] = await Promise.all([
       this.listMessageIds(`newer_than:${opts.sinceDays}d`),
       this.listMessageIds(`newer_than:${opts.sinceDays}d has:attachment`).catch(() => []),
+      this.listMessageIds(`in:trash newer_than:${spamTrashDays}d`, {
+        includeSpamTrash: true,
+      }).catch(() => []),
+      this.listMessageIds(`in:spam newer_than:${spamTrashDays}d`, {
+        includeSpamTrash: true,
+      }).catch(() => []),
     ]);
+    const seen = new Set(primaryIds);
+    const messageIds = [...primaryIds];
+    for (const id of [...trashIds, ...spamIds]) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        messageIds.push(id);
+      }
+    }
     const attachmentSet = new Set(attachmentIds);
 
     for (let i = 0; i < messageIds.length; i += this.batchSize) {
@@ -567,6 +588,16 @@ export class GmailProvider implements MailProvider {
             body: JSON.stringify({ addLabelIds: ['INBOX'] }),
           });
         }
+      } else if (op.type === 'spam') {
+        await this.requestJson(`/messages/${encoded}/modify`, {
+          method: 'POST',
+          body: JSON.stringify({ addLabelIds: ['SPAM'], removeLabelIds: ['INBOX'] }),
+        });
+      } else if (op.type === 'unspam') {
+        await this.requestJson(`/messages/${encoded}/modify`, {
+          method: 'POST',
+          body: JSON.stringify({ removeLabelIds: ['SPAM'], addLabelIds: ['INBOX'] }),
+        });
       } else if (op.type === 'move') {
         await this.requestJson(`/messages/${encoded}/modify`, {
           method: 'POST',
@@ -666,12 +697,18 @@ export class GmailProvider implements MailProvider {
     }, intervalMs);
   }
 
-  private async listMessageIds(query: string): Promise<string[]> {
+  private async listMessageIds(
+    query: string,
+    opts?: { includeSpamTrash?: boolean },
+  ): Promise<string[]> {
     const ids: string[] = [];
     let pageToken: string | undefined;
 
     do {
       const params = new URLSearchParams({ q: query, maxResults: '500' });
+      if (opts?.includeSpamTrash) {
+        params.set('includeSpamTrash', 'true');
+      }
       if (pageToken) {
         params.set('pageToken', pageToken);
       }

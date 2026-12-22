@@ -494,7 +494,15 @@ export async function runLlmFallbackForAccount(
     : `bucket = 'other'`;
   const candidateThreads = db
     .prepare(
-      `SELECT id, subject FROM threads WHERE account_id = ? AND ${candidateBuckets} AND bucket_source IN ('rule', 'header')`,
+      `SELECT id, subject
+       FROM threads
+       WHERE account_id = ?
+         AND ${candidateBuckets}
+         AND bucket_source IN ('rule', 'header')
+         AND EXISTS (
+           SELECT 1 FROM messages m
+           WHERE m.thread_id = threads.id AND m.in_inbox = 1 AND m.is_draft = 0
+         )`,
     )
     .all(accountId) as Array<{ id: number; subject: string }>;
 

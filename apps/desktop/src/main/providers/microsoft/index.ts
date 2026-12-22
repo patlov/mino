@@ -468,6 +468,39 @@ export class MicrosoftProvider implements MailProvider {
       }
     }
 
+    // Fetch recent Junk Email (spam) and Deleted Items (trash) capped to at most 30 days.
+    const recentSinceIso = new Date(
+      Date.now() - Math.min(opts.sinceDays, 30) * 86_400_000,
+    ).toISOString();
+    const extraFolders: Array<{ wellKnownName: string; role: FolderRole }> = [
+      { wellKnownName: 'junkemail', role: 'spam' },
+      { wellKnownName: 'deleteditems', role: 'trash' },
+    ];
+
+    for (const extra of extraFolders) {
+      let folderNextUrl: string | undefined =
+        `/me/mailFolders/${extra.wellKnownName}/messages?$select=${encodeURIComponent(GRAPH_MESSAGE_SELECT)}&$filter=${encodeURIComponent(`receivedDateTime ge ${recentSinceIso}`)}&$orderby=${encodeURIComponent('receivedDateTime desc')}&$top=50`;
+      try {
+        while (folderNextUrl) {
+          const folderPage: GraphCollectionResponse<GraphMessageResource> =
+            await this.requestJson<GraphCollectionResponse<GraphMessageResource>>(folderNextUrl);
+          const folderBatch = (folderPage.value ?? []).map((item) => {
+            const mapped = mapGraphMessageToRaw(item, {
+              folderRole: extra.role,
+              folderRolesById: this.folderRolesById,
+            });
+            return { ...mapped, folderRole: extra.role, inInbox: false };
+          });
+          if (folderBatch.length > 0) {
+            await onBatch(folderBatch);
+          }
+          folderNextUrl = folderPage['@odata.nextLink'];
+        }
+      } catch {
+        // Missing or inaccessible junk/trash folders should never fail sync.
+      }
+    }
+
     return deltaLink ? { deltaLink } : {};
   }
 
@@ -664,6 +697,10 @@ export class MicrosoftProvider implements MailProvider {
         await moveMessage(remoteId, 'deleteditems');
       } else if (op.type === 'untrash') {
         await moveMessage(remoteId, op.restoreInbox ? 'inbox' : 'archive');
+      } else if (op.type === 'spam') {
+        await moveMessage(remoteId, 'junkemail');
+      } else if (op.type === 'unspam') {
+        await moveMessage(remoteId, 'inbox');
       } else if (op.type === 'move') {
         await moveMessage(remoteId, op.folderRemoteId);
       }

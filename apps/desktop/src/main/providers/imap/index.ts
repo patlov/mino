@@ -25,10 +25,49 @@ import type {
   SyncState,
   Unsubscribe,
 } from '../types.js';
-import { detectFolderRole } from './folders.js';
+import { detectFolderRole as detectBaseFolderRole } from './folders.js';
 
 export { autodiscoverImap, parseIspdbXml } from './autodiscover.js';
-export { detectFolderRole } from './folders.js';
+
+const EXTRA_FOLDER_ROLE_MAP: Record<string, FolderRole> = {
+  'junk-e-mail': 'spam',
+  'junk email': 'spam',
+  bulk: 'spam',
+  unerwünscht: 'spam',
+  unerwuenscht: 'spam',
+  'geloschte elemente': 'trash',
+};
+
+const KNOWN_FOLDER_PREFIXES = ['inbox.', 'inbox/', '[gmail]/', '[google mail]/'];
+
+export function detectFolderRole(
+  name: string,
+  specialUse?: string | null,
+  flags?: Set<string> | string[],
+): FolderRole {
+  const baseRole = detectBaseFolderRole(name, specialUse, flags);
+  if (baseRole !== 'other') {
+    return baseRole;
+  }
+
+  const normalized = name.trim().toLowerCase();
+  const direct = EXTRA_FOLDER_ROLE_MAP[normalized];
+  if (direct) {
+    return direct;
+  }
+
+  for (const prefix of KNOWN_FOLDER_PREFIXES) {
+    if (normalized.startsWith(prefix)) {
+      const stripped = normalized.slice(prefix.length).trim();
+      const matched = EXTRA_FOLDER_ROLE_MAP[stripped];
+      if (matched) {
+        return matched;
+      }
+    }
+  }
+
+  return 'other';
+}
 
 export interface ImapProviderConfig {
   email: string;
@@ -94,8 +133,8 @@ const SYNC_FOLDER_PRIORITY: Record<FolderRole, number> = {
   sent: 1,
   archive: 2,
   drafts: 3,
-  trash: 99,
-  spam: 99,
+  trash: 4,
+  spam: 5,
   other: 99,
 };
 
@@ -520,7 +559,7 @@ export class ImapProvider implements MailProvider {
     const client = await this.getClient();
     const allFolders = await this.listFolders();
     const targetFolders = this.selectSyncFolders(allFolders);
-    const since = new Date(Date.now() - opts.sinceDays * 86_400_000);
+    const now = Date.now();
     const folderStates: Record<string, ImapFolderSyncState> = {};
 
     for (const folder of targetFolders) {
@@ -534,6 +573,12 @@ export class ImapProvider implements MailProvider {
         const uidvalidity = Number(mailbox.uidValidity);
         const highestmodseq =
           !mailbox.noModseq && mailbox.highestModseq ? mailbox.highestModseq.toString() : undefined;
+
+        const folderSinceDays =
+          folder.role === 'trash' || folder.role === 'spam'
+            ? Math.min(opts.sinceDays, 30)
+            : opts.sinceDays;
+        const since = new Date(now - folderSinceDays * 86_400_000);
 
         let uids: number[] = [];
         if (mailbox.exists > 0) {
@@ -1088,6 +1133,44 @@ export class ImapProvider implements MailProvider {
       }
 
       case 'untrash': {
+        for (const [folder, uids] of byFolder) {
+          if (folder === 'INBOX') {
+            continue;
+          }
+          const lock = await client.getMailboxLock(folder);
+          try {
+            const moved = await client.messageMove(uids, 'INBOX', { uid: true });
+            recordMoveResult(folder, 'INBOX', moved);
+          } finally {
+            lock.release();
+          }
+        }
+        return Object.keys(remoteIdMap).length > 0 ? { remoteIdMap } : undefined;
+      }
+
+      case 'spam': {
+        const folders = await this.listFolders();
+        let spamFolder = folders.find((f) => f.role === 'spam')?.remoteId;
+        if (!spamFolder) {
+          const created = await client.mailboxCreate('Junk');
+          spamFolder = created?.path || 'Junk';
+        }
+        for (const [folder, uids] of byFolder) {
+          if (folder === spamFolder) {
+            continue;
+          }
+          const lock = await client.getMailboxLock(folder);
+          try {
+            const moved = await client.messageMove(uids, spamFolder, { uid: true });
+            recordMoveResult(folder, spamFolder, moved);
+          } finally {
+            lock.release();
+          }
+        }
+        return Object.keys(remoteIdMap).length > 0 ? { remoteIdMap } : undefined;
+      }
+
+      case 'unspam': {
         for (const [folder, uids] of byFolder) {
           if (folder === 'INBOX') {
             continue;

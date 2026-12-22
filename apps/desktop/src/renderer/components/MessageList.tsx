@@ -2,12 +2,13 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ComposeMode,
+  MailboxFolderView,
   StackGroupItem,
   StackRow,
   ThreadExtraction,
   ThreadListItem,
 } from '../../shared/ipc.js';
-import { type ActiveView, useMailStore } from '../store.js';
+import { type ActiveView, isFolderView, useMailStore } from '../store.js';
 
 export type DisplayRow =
   | {
@@ -46,6 +47,7 @@ export interface BuildInboxDisplayRowsInput {
   personalThreads: ThreadListItem[];
   stackGroups: StackGroupItem[];
   starredThreads: ThreadListItem[];
+  folderThreads?: Record<MailboxFolderView, ThreadListItem[]>;
   expandedStackKey: string | null;
   stacksMeta: StackRow[];
 }
@@ -95,6 +97,7 @@ export function buildInboxDisplayRows({
   personalThreads,
   stackGroups,
   starredThreads,
+  folderThreads,
   expandedStackKey,
   stacksMeta,
 }: BuildInboxDisplayRowsInput): DisplayRow[] {
@@ -113,6 +116,19 @@ export function buildInboxDisplayRows({
       thread,
       bucketLabel:
         thread.bucket !== 'personal'
+          ? (stackTitleByKey.get(thread.bucket) ?? thread.bucket)
+          : undefined,
+    }));
+  }
+
+  if (isFolderView(activeView)) {
+    const list = folderThreads?.[activeView] ?? [];
+    return list.map((thread) => ({
+      key: `${activeView}:${thread.id}`,
+      kind: 'thread' as const,
+      thread,
+      bucketLabel:
+        activeView === 'archive' && thread.bucket !== 'personal'
           ? (stackTitleByKey.get(thread.bucket) ?? thread.bucket)
           : undefined,
     }));
@@ -743,6 +759,7 @@ export function MessageList({ width = 390 }: MessageListProps) {
   const personalThreads = useMailStore((s) => s.personalThreads);
   const stackGroups = useMailStore((s) => s.stackGroups);
   const starredThreads = useMailStore((s) => s.starredThreads);
+  const folderThreads = useMailStore((s) => s.folderThreads);
   const expandedStackKey = useMailStore((s) => s.expandedStackKey);
   const focusedRowKey = useMailStore((s) => s.focusedRowKey);
   const activeView = useMailStore((s) => s.activeView);
@@ -764,6 +781,8 @@ export function MessageList({ width = 390 }: MessageListProps) {
   const starThreads = useMailStore((s) => s.starThreads);
   const markThreadsRead = useMailStore((s) => s.markThreadsRead);
   const trashThreads = useMailStore((s) => s.trashThreads);
+  const markThreadsSpam = useMailStore((s) => s.markThreadsSpam);
+  const restoreThreadsToInbox = useMailStore((s) => s.restoreThreadsToInbox);
   const moveSenderToBucket = useMailStore((s) => s.moveSenderToBucket);
   const openReplyComposer = useMailStore((s) => s.openReplyComposer);
   const archiveStack = useMailStore((s) => s.archiveStack);
@@ -798,6 +817,7 @@ export function MessageList({ width = 390 }: MessageListProps) {
         personalThreads,
         stackGroups,
         starredThreads,
+        folderThreads,
         expandedStackKey,
         stacksMeta,
       }),
@@ -808,6 +828,7 @@ export function MessageList({ width = 390 }: MessageListProps) {
       personalThreads,
       stackGroups,
       starredThreads,
+      folderThreads,
       expandedStackKey,
       stacksMeta,
     ],
@@ -831,6 +852,11 @@ export function MessageList({ width = 390 }: MessageListProps) {
     for (const thread of starredThreads) {
       byId.set(thread.id, thread);
     }
+    for (const list of Object.values(folderThreads)) {
+      for (const thread of list) {
+        byId.set(thread.id, thread);
+      }
+    }
     for (const thread of searchResults) {
       byId.set(thread.id, thread);
     }
@@ -840,7 +866,14 @@ export function MessageList({ width = 390 }: MessageListProps) {
     const allStarred = selectedThreads.length > 0 && selectedThreads.every((t) => t.isStarred);
     const hasUnread = selectedThreads.some((t) => t.unreadCount > 0);
     return { allStarred, hasUnread };
-  }, [selectedThreadIds, personalThreads, stackGroups, starredThreads, searchResults]);
+  }, [
+    selectedThreadIds,
+    personalThreads,
+    stackGroups,
+    starredThreads,
+    folderThreads,
+    searchResults,
+  ]);
 
   const virtualizer = useVirtualizer({
     count: displayRows.length,
@@ -934,9 +967,12 @@ export function MessageList({ width = 390 }: MessageListProps) {
       for (const t of g.threads) byId.set(t.id, t);
     }
     for (const t of starredThreads) byId.set(t.id, t);
+    for (const list of Object.values(folderThreads)) {
+      for (const t of list) byId.set(t.id, t);
+    }
     for (const t of searchResults) byId.set(t.id, t);
     return byId;
-  }, [personalThreads, stackGroups, starredThreads, searchResults]);
+  }, [personalThreads, stackGroups, starredThreads, folderThreads, searchResults]);
 
   const visibleThreadIds = useMemo(
     () =>
@@ -1098,14 +1134,34 @@ export function MessageList({ width = 390 }: MessageListProps) {
             {selectedThreadIds.length} selected
           </span>
           <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              onClick={() => void archiveThreads(selectedThreadIds)}
-              title="Archive selected (E)"
-              className="rounded-[5px] px-1.5 py-0.5 font-medium text-neutral-700 transition-colors hover:bg-black/[0.06] hover:text-neutral-950 dark:text-[#E4E5E9] dark:hover:bg-white/[0.09] dark:hover:text-white"
-            >
-              Archive
-            </button>
+            {activeView === 'spam' ? (
+              <button
+                type="button"
+                onClick={() => void restoreThreadsToInbox(selectedThreadIds)}
+                title="Not junk — move to Inbox"
+                className="rounded-[5px] px-1.5 py-0.5 font-medium text-neutral-700 transition-colors hover:bg-black/[0.06] hover:text-neutral-950 dark:text-[#E4E5E9] dark:hover:bg-white/[0.09] dark:hover:text-white"
+              >
+                Not junk
+              </button>
+            ) : activeView === 'trash' || activeView === 'archive' ? (
+              <button
+                type="button"
+                onClick={() => void restoreThreadsToInbox(selectedThreadIds)}
+                title="Restore selected to Inbox"
+                className="rounded-[5px] px-1.5 py-0.5 font-medium text-neutral-700 transition-colors hover:bg-black/[0.06] hover:text-neutral-950 dark:text-[#E4E5E9] dark:hover:bg-white/[0.09] dark:hover:text-white"
+              >
+                Restore
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void archiveThreads(selectedThreadIds)}
+                title="Archive selected (E)"
+                className="rounded-[5px] px-1.5 py-0.5 font-medium text-neutral-700 transition-colors hover:bg-black/[0.06] hover:text-neutral-950 dark:text-[#E4E5E9] dark:hover:bg-white/[0.09] dark:hover:text-white"
+              >
+                Archive
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void markThreadsRead(selectedThreadIds, batchSelectionMeta.hasUnread)}
@@ -1114,44 +1170,50 @@ export function MessageList({ width = 390 }: MessageListProps) {
             >
               {batchSelectionMeta.hasUnread ? 'Read' : 'Unread'}
             </button>
-            <div ref={batchMoveMenuRef} className="relative">
+            {activeView !== 'trash' && activeView !== 'spam' && (
+              <div ref={batchMoveMenuRef} className="relative">
+                <button
+                  type="button"
+                  aria-expanded={showBatchMoveMenu}
+                  onClick={() => setShowBatchMoveMenu((prev) => !prev)}
+                  title="Move selected senders to another stack"
+                  className="rounded-[5px] px-1.5 py-0.5 font-medium text-neutral-700 transition-colors hover:bg-black/[0.06] hover:text-neutral-950 dark:text-[#E4E5E9] dark:hover:bg-white/[0.09] dark:hover:text-white"
+                >
+                  Move ▾
+                </button>
+                {showBatchMoveMenu && (
+                  <div
+                    role="menu"
+                    aria-label="Move selected threads to stack"
+                    className="absolute top-full right-0 z-40 mt-1 w-44 rounded-lg bg-white p-1 shadow-lg ring-1 ring-black/[0.08] dark:bg-[#1E2026] dark:ring-white/[0.12]"
+                  >
+                    {moveTargetStacks.map((target) => (
+                      <button
+                        key={target.key}
+                        type="button"
+                        role="menuitem"
+                        onClick={() =>
+                          void handleMoveThreadsToBucket(selectedThreadIds, target.key)
+                        }
+                        className="flex w-full items-center rounded-[5px] px-2.5 py-1.5 text-left text-[12px] text-neutral-700 transition-colors hover:bg-black/[0.05] hover:text-neutral-950 dark:text-[#D5D7DE] dark:hover:bg-white/[0.08] dark:hover:text-white"
+                      >
+                        {target.title}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+            {activeView !== 'trash' && (
               <button
                 type="button"
-                aria-expanded={showBatchMoveMenu}
-                onClick={() => setShowBatchMoveMenu((prev) => !prev)}
-                title="Move selected senders to another stack"
-                className="rounded-[5px] px-1.5 py-0.5 font-medium text-neutral-700 transition-colors hover:bg-black/[0.06] hover:text-neutral-950 dark:text-[#E4E5E9] dark:hover:bg-white/[0.09] dark:hover:text-white"
+                onClick={() => void trashThreads(selectedThreadIds)}
+                title="Delete selected (#)"
+                className="rounded-[5px] px-1.5 py-0.5 font-medium text-red-600 transition-colors hover:bg-red-500/10 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-500/15 dark:hover:text-red-300"
               >
-                Move ▾
+                Delete
               </button>
-              {showBatchMoveMenu && (
-                <div
-                  role="menu"
-                  aria-label="Move selected threads to stack"
-                  className="absolute top-full right-0 z-40 mt-1 w-44 rounded-lg bg-white p-1 shadow-lg ring-1 ring-black/[0.08] dark:bg-[#1E2026] dark:ring-white/[0.12]"
-                >
-                  {moveTargetStacks.map((target) => (
-                    <button
-                      key={target.key}
-                      type="button"
-                      role="menuitem"
-                      onClick={() => void handleMoveThreadsToBucket(selectedThreadIds, target.key)}
-                      className="flex w-full items-center rounded-[5px] px-2.5 py-1.5 text-left text-[12px] text-neutral-700 transition-colors hover:bg-black/[0.05] hover:text-neutral-950 dark:text-[#D5D7DE] dark:hover:bg-white/[0.08] dark:hover:text-white"
-                    >
-                      {target.title}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={() => void trashThreads(selectedThreadIds)}
-              title="Delete selected (#)"
-              className="rounded-[5px] px-1.5 py-0.5 font-medium text-red-600 transition-colors hover:bg-red-500/10 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-500/15 dark:hover:text-red-300"
-            >
-              Delete
-            </button>
+            )}
             <button
               type="button"
               onClick={clearMultiSelect}
@@ -1160,6 +1222,37 @@ export function MessageList({ width = 390 }: MessageListProps) {
             >
               ✕
             </button>
+          </div>
+        </div>
+      )}
+
+      {isFolderView(activeView) && (
+        <div
+          data-testid={`folder-banner-${activeView}`}
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-black/[0.065] px-3.5 py-2 dark:border-white/[0.07]"
+        >
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="text-[12.5px] font-semibold text-neutral-900 dark:text-[#EDEDEF]">
+                {activeView === 'sent'
+                  ? 'Sent'
+                  : activeView === 'archive'
+                    ? 'Archive'
+                    : activeView === 'spam'
+                      ? 'Junk'
+                      : 'Trash'}
+              </span>
+              <span className="tabular-nums text-[11px] text-neutral-400 dark:text-[#7E818B]">
+                {folderThreads[activeView].length}
+              </span>
+            </div>
+            {(activeView === 'spam' || activeView === 'trash') && (
+              <p className="mt-0.5 truncate text-[11px] text-neutral-500 dark:text-[#8E9099]">
+                {activeView === 'spam'
+                  ? 'Remote images stay blocked · excluded from Inbox & Search'
+                  : 'Deleted mail · restore any conversation back to Inbox'}
+              </p>
+            )}
           </div>
         </div>
       )}
@@ -1266,16 +1359,32 @@ export function MessageList({ width = 390 }: MessageListProps) {
           <p className="text-[14px] font-medium text-neutral-800 dark:text-neutral-200">
             {activeView === 'starred'
               ? 'No starred conversations'
-              : activeView === 'search' && searchQuery.trim()
-                ? searchLoading
-                  ? 'Searching…'
-                  : 'No local matches'
-                : 'Your inbox is empty'}
+              : activeView === 'sent'
+                ? 'No sent conversations'
+                : activeView === 'archive'
+                  ? 'Archive is empty'
+                  : activeView === 'spam'
+                    ? 'Junk is empty'
+                    : activeView === 'trash'
+                      ? 'Trash is empty'
+                      : activeView === 'search' && searchQuery.trim()
+                        ? searchLoading
+                          ? 'Searching…'
+                          : 'No local matches'
+                        : 'Your inbox is empty'}
           </p>
           <p className="mt-1 text-[13px] text-neutral-500 dark:text-neutral-400">
             {activeView === 'search' && searchQuery.trim()
               ? 'Try another keyword, operator, or search mail older than your local sync window.'
-              : 'New mail will appear here automatically.'}
+              : activeView === 'spam'
+                ? 'Messages marked as junk or synced from your provider’s spam folder appear here.'
+                : activeView === 'trash'
+                  ? 'Deleted conversations appear here so you can review or restore them.'
+                  : activeView === 'sent'
+                    ? 'Messages you send will appear here.'
+                    : activeView === 'archive'
+                      ? 'Archived conversations are tucked away here out of your inbox.'
+                      : 'New mail will appear here automatically.'}
           </p>
           {activeView === 'search' && searchQuery.trim() && !searchLoading && (
             <button
@@ -1723,53 +1832,106 @@ export function MessageList({ width = 390 }: MessageListProps) {
             <span>{contextAllStarred ? 'Remove star' : 'Star'}</span>
             <kbd className="font-mono text-[10.5px] text-neutral-400">S</kbd>
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setContextMenu(null);
-              void archiveThreads(contextTargetIds);
-            }}
-            className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left text-neutral-800 transition-colors hover:bg-black/[0.05] dark:text-[#E4E5E9] dark:hover:bg-white/[0.08]"
-          >
-            <span>{contextCount > 1 ? `Archive ${contextCount}` : 'Archive'}</span>
-            <kbd className="font-mono text-[10.5px] text-neutral-400">E</kbd>
-          </button>
+          {activeView === 'spam' ? (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setContextMenu(null);
+                void restoreThreadsToInbox(contextTargetIds);
+              }}
+              className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left font-medium text-[#4752B8] transition-colors hover:bg-[#5E6AD2]/10 dark:text-[#9CA5FA] dark:hover:bg-[#717CE6]/15"
+            >
+              <span>
+                {contextCount > 1
+                  ? `Not junk (${contextCount}) → Inbox`
+                  : 'Not junk → Move to Inbox'}
+              </span>
+            </button>
+          ) : activeView === 'trash' || activeView === 'archive' ? (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setContextMenu(null);
+                void restoreThreadsToInbox(contextTargetIds);
+              }}
+              className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left font-medium text-[#4752B8] transition-colors hover:bg-[#5E6AD2]/10 dark:text-[#9CA5FA] dark:hover:bg-[#717CE6]/15"
+            >
+              <span>
+                {contextCount > 1 ? `Restore ${contextCount} to Inbox` : 'Restore to Inbox'}
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setContextMenu(null);
+                void archiveThreads(contextTargetIds);
+              }}
+              className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left text-neutral-800 transition-colors hover:bg-black/[0.05] dark:text-[#E4E5E9] dark:hover:bg-white/[0.08]"
+            >
+              <span>{contextCount > 1 ? `Archive ${contextCount}` : 'Archive'}</span>
+              <kbd className="font-mono text-[10.5px] text-neutral-400">E</kbd>
+            </button>
+          )}
 
-          <div className="my-1 border-t border-black/[0.06] dark:border-white/[0.08]" />
-          <div className="px-2.5 py-1 text-[10.5px] font-medium tracking-wide text-neutral-400 uppercase dark:text-[#7E818B]">
-            Move {contextCount > 1 ? `${contextCount} senders` : 'sender'} to
-          </div>
-          {moveTargetStacks.map((target) => {
-            const isCurrent = contextCount === 1 && contextMenu.thread.bucket === target.key;
-            return (
+          {activeView !== 'spam' && activeView !== 'trash' && (
+            <>
+              <div className="my-1 border-t border-black/[0.06] dark:border-white/[0.08]" />
+              <div className="px-2.5 py-1 text-[10.5px] font-medium tracking-wide text-neutral-400 uppercase dark:text-[#7E818B]">
+                Move {contextCount > 1 ? `${contextCount} senders` : 'sender'} to
+              </div>
+              {moveTargetStacks.map((target) => {
+                const isCurrent = contextCount === 1 && contextMenu.thread.bucket === target.key;
+                return (
+                  <button
+                    key={target.key}
+                    type="button"
+                    role="menuitem"
+                    disabled={isCurrent}
+                    onClick={() => void handleMoveThreadsToBucket(contextTargetIds, target.key)}
+                    className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1 text-left text-[12px] text-neutral-700 transition-colors hover:bg-black/[0.05] hover:text-neutral-950 disabled:opacity-40 dark:text-[#D5D7DE] dark:hover:bg-white/[0.08] dark:hover:text-white"
+                  >
+                    <span>{target.title}</span>
+                    {isCurrent && <span className="text-[10.5px] text-neutral-400">Current</span>}
+                  </button>
+                );
+              })}
+            </>
+          )}
+
+          {activeView !== 'trash' && (
+            <>
+              <div className="my-1 border-t border-black/[0.06] dark:border-white/[0.08]" />
+              {activeView !== 'spam' && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setContextMenu(null);
+                    void markThreadsSpam(contextTargetIds);
+                  }}
+                  className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left text-amber-700 transition-colors hover:bg-amber-500/10 dark:text-amber-300 dark:hover:bg-amber-500/15"
+                >
+                  <span>{contextCount > 1 ? `Mark ${contextCount} as junk` : 'Mark as junk'}</span>
+                </button>
+              )}
               <button
-                key={target.key}
                 type="button"
                 role="menuitem"
-                disabled={isCurrent}
-                onClick={() => void handleMoveThreadsToBucket(contextTargetIds, target.key)}
-                className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1 text-left text-[12px] text-neutral-700 transition-colors hover:bg-black/[0.05] hover:text-neutral-950 disabled:opacity-40 dark:text-[#D5D7DE] dark:hover:bg-white/[0.08] dark:hover:text-white"
+                onClick={() => {
+                  setContextMenu(null);
+                  void trashThreads(contextTargetIds);
+                }}
+                className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left text-red-600 transition-colors hover:bg-red-500/10 dark:text-red-400 dark:hover:bg-red-500/15"
               >
-                <span>{target.title}</span>
-                {isCurrent && <span className="text-[10.5px] text-neutral-400">Current</span>}
+                <span>{contextCount > 1 ? `Delete ${contextCount}` : 'Delete'}</span>
+                <kbd className="font-mono text-[10.5px] text-red-400/80">#</kbd>
               </button>
-            );
-          })}
-
-          <div className="my-1 border-t border-black/[0.06] dark:border-white/[0.08]" />
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setContextMenu(null);
-              void trashThreads(contextTargetIds);
-            }}
-            className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left text-red-600 transition-colors hover:bg-red-500/10 dark:text-red-400 dark:hover:bg-red-500/15"
-          >
-            <span>{contextCount > 1 ? `Delete ${contextCount}` : 'Delete'}</span>
-            <kbd className="font-mono text-[10.5px] text-red-400/80">#</kbd>
-          </button>
+            </>
+          )}
         </div>
       )}
     </aside>

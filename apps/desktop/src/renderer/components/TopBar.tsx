@@ -1,11 +1,96 @@
 import { useEffect, useRef, useState } from 'react';
-import { type ActiveView, useMailStore } from '../store.js';
+import type { MailboxFolderView } from '../../shared/ipc.js';
+import { type ActiveView, isFolderView, useMailStore } from '../store.js';
 
-const VIEWS: Array<{ id: ActiveView; label: string; shortcut: string }> = [
+const VIEWS: Array<{ id: 'starred' | 'inbox' | 'search'; label: string; shortcut: string }> = [
   { id: 'starred', label: 'Starred', shortcut: 'G S' },
   { id: 'inbox', label: 'Inbox', shortcut: 'G I' },
   { id: 'search', label: 'Search', shortcut: '/' },
 ];
+
+const MORE_FOLDERS: Array<{
+  id: MailboxFolderView;
+  label: string;
+  shortcut: string;
+  dividerBefore?: boolean;
+}> = [
+  { id: 'sent', label: 'Sent', shortcut: 'G T' },
+  { id: 'archive', label: 'Archive', shortcut: 'G A' },
+  { id: 'spam', label: 'Junk', shortcut: 'G J', dividerBefore: true },
+  { id: 'trash', label: 'Trash', shortcut: 'G D' },
+];
+
+function FolderIcon({ folder }: { folder: MailboxFolderView }) {
+  if (folder === 'sent') {
+    return (
+      <svg
+        aria-hidden="true"
+        className="h-3.5 w-3.5 shrink-0"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.45"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M13.5 2.5 7.25 8.75" />
+        <path d="m13.5 2.5-4 11-2.25-4.75L2.5 6.5l11-4Z" />
+      </svg>
+    );
+  }
+  if (folder === 'archive') {
+    return (
+      <svg
+        aria-hidden="true"
+        className="h-3.5 w-3.5 shrink-0"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.45"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <rect x="2" y="2.5" width="12" height="3" rx="0.75" />
+        <path d="M3 5.5v7a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-7" />
+        <path d="M6.25 8.75h3.5" />
+      </svg>
+    );
+  }
+  if (folder === 'spam') {
+    return (
+      <svg
+        aria-hidden="true"
+        className="h-3.5 w-3.5 shrink-0"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.45"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M8 2.25 13 4.25v3.5c0 3.05-2.05 5.15-5 6-2.95-.85-5-2.95-5-6v-3.5L8 2.25Z" />
+        <path d="M8 5.75v2.75" />
+        <circle cx="8" cy="10.75" r="0.5" fill="currentColor" stroke="none" />
+      </svg>
+    );
+  }
+  return (
+    <svg
+      aria-hidden="true"
+      className="h-3.5 w-3.5 shrink-0"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.45"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M2.75 4.25h10.5" />
+      <path d="M6 4.25V3a.75.75 0 0 1 .75-.75h2.5A.75.75 0 0 1 10 3v1.25" />
+      <path d="M4.25 4.25v8.25a1 1 0 0 0 1 1h5.5a1 1 0 0 0 1-1V4.25" />
+    </svg>
+  );
+}
 
 function ViewIcon({ view }: { view: ActiveView }) {
   if (view === 'starred') {
@@ -90,6 +175,7 @@ export function TopBar() {
   const selectedAccountId = useMailStore((s) => s.selectedAccountId);
   const activeView = useMailStore((s) => s.activeView);
   const personalThreads = useMailStore((s) => s.personalThreads);
+  const folderThreads = useMailStore((s) => s.folderThreads);
   const drafts = useMailStore((s) => s.drafts);
   const syncStatuses = useMailStore((s) => s.syncStatuses);
   const setActiveView = useMailStore((s) => s.setActiveView);
@@ -112,9 +198,11 @@ export function TopBar() {
   const classifierProgress = useMailStore((s) => s.classifierProgress);
 
   const [showDraftsMenu, setShowDraftsMenu] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [showAccountsMenu, setShowAccountsMenu] = useState(false);
   const [showUpdatePopover, setShowUpdatePopover] = useState(false);
   const draftsMenuRef = useRef<HTMLDivElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
   const accountsMenuRef = useRef<HTMLDivElement>(null);
   const updateMenuRef = useRef<HTMLDivElement>(null);
   const accountsTriggerRef = useRef<HTMLButtonElement>(null);
@@ -136,7 +224,7 @@ export function TopBar() {
   }, [showAccountsMenu]);
 
   useEffect(() => {
-    if (!showDraftsMenu && !showAccountsMenu && !showUpdatePopover) {
+    if (!showDraftsMenu && !showMoreMenu && !showAccountsMenu && !showUpdatePopover) {
       return;
     }
     const handlePointerDown = (event: MouseEvent) => {
@@ -146,6 +234,13 @@ export function TopBar() {
         !draftsMenuRef.current.contains(event.target as Node)
       ) {
         setShowDraftsMenu(false);
+      }
+      if (
+        showMoreMenu &&
+        moreMenuRef.current &&
+        !moreMenuRef.current.contains(event.target as Node)
+      ) {
+        setShowMoreMenu(false);
       }
       if (
         showAccountsMenu &&
@@ -167,6 +262,7 @@ export function TopBar() {
         event.preventDefault();
         const wasAccounts = showAccountsMenu;
         setShowDraftsMenu(false);
+        setShowMoreMenu(false);
         setShowAccountsMenu(false);
         setShowUpdatePopover(false);
         if (wasAccounts) {
@@ -194,7 +290,7 @@ export function TopBar() {
       document.removeEventListener('mousedown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [showDraftsMenu, showAccountsMenu, showUpdatePopover]);
+  }, [showDraftsMenu, showMoreMenu, showAccountsMenu, showUpdatePopover]);
 
   useEffect(() => {
     if (drafts.length === 0 && showDraftsMenu) {
@@ -350,6 +446,132 @@ export function TopBar() {
             </button>
           );
         })}
+
+        {(() => {
+          const activeFolderMeta = isFolderView(activeView)
+            ? (MORE_FOLDERS.find((f) => f.id === activeView) ?? null)
+            : null;
+          const activeFolderCount = activeFolderMeta
+            ? folderThreads[activeFolderMeta.id].length
+            : 0;
+          return (
+            <div ref={moreMenuRef} className="relative">
+              <button
+                type="button"
+                data-testid="more-folders-trigger"
+                onClick={() => setShowMoreMenu((prev) => !prev)}
+                aria-expanded={showMoreMenu}
+                aria-haspopup="menu"
+                aria-label={
+                  activeFolderMeta
+                    ? `${activeFolderMeta.label} folder — switch folder`
+                    : 'More folders (Sent, Archive, Junk, Trash)'
+                }
+                title="Sent, Archive, Junk & Trash"
+                className={`inline-flex h-7 items-center justify-center gap-1 rounded-[7px] transition-all ${
+                  activeFolderMeta ? 'px-2' : 'px-1.5'
+                } ${
+                  activeFolderMeta || showMoreMenu
+                    ? 'bg-black/[0.065] text-neutral-950 dark:bg-white/[0.11] dark:text-[#F4F5F8]'
+                    : 'text-neutral-500 hover:bg-black/[0.04] hover:text-neutral-900 dark:text-[#8E9099] dark:hover:bg-white/[0.06] dark:hover:text-[#E4E5E9]'
+                }`}
+              >
+                {activeFolderMeta ? (
+                  <>
+                    <FolderIcon folder={activeFolderMeta.id} />
+                    <span className="text-[12px] font-medium">{activeFolderMeta.label}</span>
+                    {activeFolderCount > 0 && (
+                      <span className="tabular-nums text-[11px] text-neutral-500 dark:text-[#8E9099]">
+                        {activeFolderCount}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <svg
+                    aria-hidden="true"
+                    className="h-4 w-4"
+                    viewBox="0 0 16 16"
+                    fill="currentColor"
+                  >
+                    <circle cx="3.5" cy="8" r="1.15" />
+                    <circle cx="8" cy="8" r="1.15" />
+                    <circle cx="12.5" cy="8" r="1.15" />
+                  </svg>
+                )}
+                <svg
+                  aria-hidden="true"
+                  className="h-3 w-3 opacity-65"
+                  viewBox="0 0 12 12"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="m3.5 4.75 2.5 2.5 2.5-2.5" />
+                </svg>
+              </button>
+
+              {showMoreMenu && (
+                <div
+                  role="menu"
+                  aria-label="Folders"
+                  className="animate-modal-in absolute top-8 left-1/2 z-40 w-48 -translate-x-1/2 rounded-[10px] bg-white p-1 shadow-[0_12px_32px_rgba(0,0,0,0.14)] ring-1 ring-black/[0.08] dark:bg-[#1C1D21] dark:shadow-[0_16px_40px_rgba(0,0,0,0.55)] dark:ring-white/[0.1]"
+                >
+                  {MORE_FOLDERS.map((folder) => {
+                    const count = folderThreads[folder.id].length;
+                    const isSelected = activeView === folder.id;
+                    return (
+                      <div key={folder.id}>
+                        {folder.dividerBefore && (
+                          <div className="my-1 border-t border-black/[0.06] dark:border-white/[0.08]" />
+                        )}
+                        <button
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={isSelected}
+                          data-testid={`folder-menu-${folder.id}`}
+                          onClick={() => {
+                            setActiveView(folder.id);
+                            setShowMoreMenu(false);
+                          }}
+                          className={`flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors ${
+                            isSelected
+                              ? 'bg-black/[0.06] font-medium text-neutral-950 dark:bg-white/[0.09] dark:text-white'
+                              : 'text-neutral-700 hover:bg-black/[0.045] hover:text-neutral-950 dark:text-[#D5D7DE] dark:hover:bg-white/[0.06] dark:hover:text-white'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2">
+                            <span
+                              className={
+                                isSelected
+                                  ? 'text-accent dark:text-[#9CA5FA]'
+                                  : 'text-neutral-400 dark:text-[#7E818B]'
+                              }
+                            >
+                              <FolderIcon folder={folder.id} />
+                            </span>
+                            <span>{folder.label}</span>
+                          </span>
+                          <span className="flex items-center gap-2">
+                            {count > 0 && (
+                              <span className="tabular-nums text-[11px] text-neutral-500 dark:text-[#8E9099]">
+                                {count}
+                              </span>
+                            )}
+                            <kbd className="font-mono text-[10px] text-neutral-400 dark:text-[#6B6E78]">
+                              {folder.shortcut}
+                            </kbd>
+                          </span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </nav>
 
       {/* Right slot: Progress / Update pill + Compose + ⌘K + Account + Sync + Feedback + Settings */}

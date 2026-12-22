@@ -11,6 +11,7 @@ import {
   type ImapAccountInput,
   type InstallUpdateResult,
   IPC_CHANNELS,
+  type MailboxFolderView,
   type MoveSenderInput,
   type PaperCutContext,
   type SubmitPaperCutInput,
@@ -38,6 +39,7 @@ import {
   getHealth,
   insertAccount,
   listAccounts,
+  listFolderThreads,
   listInboxMessages,
   listInboxThreads,
   listStacks,
@@ -230,6 +232,12 @@ export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDepen
     listStarredThreads(db, accountId),
   );
 
+  ipc.handle(
+    IPC_CHANNELS.listFolderThreads,
+    (_event, folder: MailboxFolderView, accountId?: string | null) =>
+      listFolderThreads(db, folder, accountId),
+  );
+
   ipc.handle(IPC_CHANNELS.getThreadDetail, async (_event, threadId: number) => {
     if (!deps.syncManager) {
       return null;
@@ -376,6 +384,16 @@ export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDepen
   ipc.handle(IPC_CHANNELS.trashThreads, (_event, threadIds: number[]) => {
     if (!deps.outbox) throw new Error('Outbox service unavailable');
     return deps.outbox.trashThreads(threadIds);
+  });
+
+  ipc.handle(IPC_CHANNELS.markThreadsSpam, (_event, threadIds: number[]) => {
+    if (!deps.outbox) throw new Error('Outbox service unavailable');
+    return deps.outbox.markThreadsSpam(threadIds);
+  });
+
+  ipc.handle(IPC_CHANNELS.restoreThreadsToInbox, (_event, threadIds: number[]) => {
+    if (!deps.outbox) throw new Error('Outbox service unavailable');
+    return deps.outbox.restoreThreadsToInbox(threadIds);
   });
 
   ipc.handle(IPC_CHANNELS.archiveStack, (_event, stackKey: string, accountId?: string | null) => {

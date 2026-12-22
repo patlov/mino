@@ -117,6 +117,171 @@ describe('GmailProvider sync, history fallback, MIME body, and unified inbox', (
     expect(raw.from).toEqual({ name: 'Acme Shop', address: 'deals@acme.example' });
   });
 
+  it('maps SPAM and TRASH labels before ARCHIVE with inInbox=false', () => {
+    const spam = mapGmailMessageToRaw({
+      id: 'gm-spam',
+      threadId: 'thr-spam',
+      labelIds: ['SPAM', 'UNREAD'],
+      snippet: 'You won a prize',
+      internalDate: '1700000006000',
+      payload: { headers: [{ name: 'Subject', value: 'Free Prize' }] },
+    });
+    expect(spam.folderRemoteId).toBe('SPAM');
+    expect(spam.folderRole).toBe('spam');
+    expect(spam.inInbox).toBe(false);
+
+    const trash = mapGmailMessageToRaw({
+      id: 'gm-trash',
+      threadId: 'thr-trash',
+      labelIds: ['TRASH'],
+      snippet: 'Deleted note',
+      internalDate: '1700000007000',
+      payload: { headers: [{ name: 'Subject', value: 'Old Note' }] },
+    });
+    expect(trash.folderRemoteId).toBe('TRASH');
+    expect(trash.folderRole).toBe('trash');
+    expect(trash.inInbox).toBe(false);
+  });
+
+  it('syncs trash and spam in initialSync with includeSpamTrash=true, 30-day cap, and deduplication', async () => {
+    const listCalls: Array<{ q: string | null; includeSpamTrash: string | null }> = [];
+    const fetchedMetadataIds: string[] = [];
+
+    const mockMessages: Record<string, Record<string, unknown>> = {
+      'm-inbox': {
+        id: 'm-inbox',
+        threadId: 't-inbox',
+        labelIds: ['INBOX'],
+        internalDate: '1700000001000',
+        payload: { headers: [{ name: 'Subject', value: 'Inbox Mail' }] },
+      },
+      'm-trash': {
+        id: 'm-trash',
+        threadId: 't-trash',
+        labelIds: ['TRASH'],
+        internalDate: '1700000002000',
+        payload: { headers: [{ name: 'Subject', value: 'Trashed Mail' }] },
+      },
+      'm-spam': {
+        id: 'm-spam',
+        threadId: 't-spam',
+        labelIds: ['SPAM'],
+        internalDate: '1700000003000',
+        payload: { headers: [{ name: 'Subject', value: 'Spam Mail' }] },
+      },
+    };
+
+    const mockFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+      );
+      if (url.pathname.endsWith('/profile')) {
+        return new Response(JSON.stringify({ emailAddress: 'me@gmail.com', historyId: '999' }), {
+          status: 200,
+        });
+      }
+      if (url.pathname.endsWith('/messages')) {
+        const q = url.searchParams.get('q');
+        const includeSpamTrash = url.searchParams.get('includeSpamTrash');
+        listCalls.push({ q, includeSpamTrash });
+        if (q === 'newer_than:90d') {
+          return new Response(JSON.stringify({ messages: [{ id: 'm-inbox' }] }), { status: 200 });
+        }
+        if (q === 'newer_than:90d has:attachment') {
+          return new Response(JSON.stringify({ messages: [] }), { status: 200 });
+        }
+        if (q === 'in:trash newer_than:30d') {
+          return new Response(
+            JSON.stringify({ messages: [{ id: 'm-trash' }, { id: 'm-inbox' }] }),
+            {
+              status: 200,
+            },
+          );
+        }
+        if (q === 'in:spam newer_than:30d') {
+          return new Response(JSON.stringify({ messages: [{ id: 'm-spam' }, { id: 'm-trash' }] }), {
+            status: 200,
+          });
+        }
+        return new Response(`unexpected q: ${q}`, { status: 500 });
+      }
+      if (url.pathname.includes('/messages/')) {
+        const id = url.pathname.split('/messages/')[1] ?? '';
+        fetchedMetadataIds.push(id);
+        return new Response(JSON.stringify(mockMessages[id]), { status: 200 });
+      }
+      return new Response('unexpected', { status: 500 });
+    }) as unknown as typeof fetch;
+
+    const provider = new GmailProvider({
+      email: 'me@gmail.com',
+      oauth: { clientId: 'cid' },
+      tokens: { accessToken: 'tok', refreshToken: 'ref', expiresAt: Date.now() + 3_600_000 },
+      apiBaseUrl: 'https://mock.local/gmail/v1/users/me',
+      fetchImpl: mockFetch,
+    });
+
+    const synced: RawMessage[] = [];
+    await provider.initialSync({ sinceDays: 90 }, (batch) => {
+      synced.push(...batch);
+    });
+
+    expect(listCalls).toContainEqual({ q: 'newer_than:90d', includeSpamTrash: null });
+    expect(listCalls).toContainEqual({
+      q: 'newer_than:90d has:attachment',
+      includeSpamTrash: null,
+    });
+    expect(listCalls).toContainEqual({ q: 'in:trash newer_than:30d', includeSpamTrash: 'true' });
+    expect(listCalls).toContainEqual({ q: 'in:spam newer_than:30d', includeSpamTrash: 'true' });
+
+    // Deduplicated across primary, trash, and spam lists
+    expect(fetchedMetadataIds).toEqual(['m-inbox', 'm-trash', 'm-spam']);
+    expect(synced.map((m) => ({ id: m.remoteId, role: m.folderRole, inInbox: m.inInbox }))).toEqual(
+      [
+        { id: 'm-inbox', role: 'inbox', inInbox: true },
+        { id: 'm-trash', role: 'trash', inInbox: false },
+        { id: 'm-spam', role: 'spam', inInbox: false },
+      ],
+    );
+  });
+
+  it('applies spam and unspam label modifications via POST /messages/:id/modify', async () => {
+    const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      calls.push({
+        url,
+        method: init?.method ?? 'GET',
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      });
+      return new Response(JSON.stringify({ id: 'ok' }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const provider = new GmailProvider({
+      email: 'me@gmail.com',
+      oauth: { clientId: 'cid' },
+      tokens: { accessToken: 'tok', refreshToken: 'ref', expiresAt: Date.now() + 3_600_000 },
+      apiBaseUrl: 'https://mock.local/gmail/v1/users/me',
+      fetchImpl: mockFetch,
+    });
+
+    await provider.apply({ type: 'spam', remoteIds: ['gm-1'] });
+    await provider.apply({ type: 'unspam', remoteIds: ['gm-2'] });
+
+    expect(calls).toEqual([
+      {
+        url: 'https://mock.local/gmail/v1/users/me/messages/gm-1/modify',
+        method: 'POST',
+        body: { addLabelIds: ['SPAM'], removeLabelIds: ['INBOX'] },
+      },
+      {
+        url: 'https://mock.local/gmail/v1/users/me/messages/gm-2/modify',
+        method: 'POST',
+        body: { removeLabelIds: ['SPAM'], addLabelIds: ['INBOX'] },
+      },
+    ]);
+  });
+
   it('syncs metadata, runs history incremental sync, handles 404 expired historyId, and parses raw MIME', async () => {
     let historyExpired = false;
     const messages = new Map<string, Record<string, unknown>>([
@@ -210,8 +375,14 @@ describe('GmailProvider sync, history fallback, MIME body, and unified inbox', (
       if (url.pathname.endsWith('/messages')) {
         const q = url.searchParams.get('q') ?? '';
         if (q.includes('has:attachment')) {
+          expect(url.searchParams.get('includeSpamTrash')).toBeNull();
           return new Response(JSON.stringify({ messages: [{ id: 'm2' }] }), { status: 200 });
         }
+        if (q.startsWith('in:trash ') || q.startsWith('in:spam ')) {
+          expect(url.searchParams.get('includeSpamTrash')).toBe('true');
+          return new Response(JSON.stringify({ messages: [] }), { status: 200 });
+        }
+        expect(url.searchParams.get('includeSpamTrash')).toBeNull();
         expect(q).toBe('newer_than:90d');
         return new Response(
           JSON.stringify({ messages: [...messages.keys()].map((id) => ({ id })) }),
