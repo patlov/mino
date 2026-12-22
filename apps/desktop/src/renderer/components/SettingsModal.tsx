@@ -889,9 +889,15 @@ export function SettingsModal() {
                         App Updates
                       </h3>
                       <p className="mt-1 text-[12.5px] text-neutral-500 dark:text-[#8E9099]">
-                        Checks GitHub Releases for newer macOS{' '}
-                        <code className="font-mono">.dmg</code> builds.
+                        Checks GitHub Releases automatically in the background (every 15 min, on
+                        focus, and on wake) and pings you when a newer build is ready.
                         {updateInfo ? ` Installed: v${updateInfo.currentVersion}.` : ''}
+                        {updateInfo?.checkedAt
+                          ? ` Last checked ${new Date(updateInfo.checkedAt).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}.`
+                          : ''}
                       </p>
                     </div>
                     <button

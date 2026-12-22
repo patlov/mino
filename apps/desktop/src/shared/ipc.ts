@@ -72,6 +72,8 @@ export const IPC_CHANNELS = {
   threadsChanged: 'mail:threads-changed',
   syncStatusChanged: 'mail:sync-status-changed',
   classifierProgress: 'mail:classifier-progress',
+  updateAvailable: 'mail:update-available',
+  openUpdatePromptRequested: 'mail:open-update-prompt',
   updateProgress: 'mail:update-progress',
   linkHoverChanged: 'mail:link-hover-changed',
   focusThreadRequested: 'mail:focus-thread-requested',
@@ -675,6 +677,8 @@ export interface MailApi {
   onThreadsChanged(listener: (accountId: string) => void): () => void;
   onSyncStatusChanged(listener: (status: SyncStatus) => void): () => void;
   onClassifierProgress(listener: (progress: ClassifierProgress) => void): () => void;
+  onUpdateAvailable(listener: (info: UpdateCheckResult) => void): () => void;
+  onOpenUpdatePromptRequested(listener: (info: UpdateCheckResult) => void): () => void;
   onUpdateProgress(listener: (progress: UpdateInstallProgress) => void): () => void;
   onLinkHoverChanged(listener: (url: string) => void): () => void;
   onFocusThreadRequested(listener: (threadId: number) => void): () => void;

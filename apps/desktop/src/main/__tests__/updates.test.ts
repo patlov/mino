@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  BackgroundUpdateMonitor,
   buildMacSwapScript,
   checkForUpdates,
   computeFileSha256,
@@ -14,6 +15,7 @@ import {
   parseSha256Sums,
   pickChecksumAssetInfo,
   pickMacDmgAsset,
+  type UpdateEtagCacheEntry,
   verifyUpdateChecksum,
 } from '../updates.js';
 
@@ -391,5 +393,165 @@ describe('in-app update checker', () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('uses ETag If-None-Match conditional caching and reuses cached release data on 304 Not Modified', async () => {
+    const etagCache = new Map<string, UpdateEtagCacheEntry>();
+    let callCount = 0;
+
+    const conditionalFetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      callCount += 1;
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      if (callCount === 1) {
+        expect(headers['if-none-match']).toBeUndefined();
+        return new Response(
+          JSON.stringify({
+            tag_name: 'v0.4.1',
+            html_url: 'https://github.com/patlov/mino/releases/tag/v0.4.1',
+            body: 'Background update checks',
+            assets: [
+              {
+                name: 'Mino-0.4.1-arm64.dmg',
+                browser_download_url:
+                  'https://github.com/patlov/mino/releases/download/v0.4.1/Mino-0.4.1-arm64.dmg',
+              },
+            ],
+          }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json', etag: 'W/"rel-041"' },
+          },
+        );
+      }
+      if (callCount === 2) {
+        expect(headers['if-none-match']).toBe('W/"rel-041"');
+        return new Response(null, { status: 304 });
+      }
+      expect(headers['if-none-match']).toBe('W/"rel-041"');
+      return new Response(
+        JSON.stringify({
+          tag_name: 'v0.4.2',
+          html_url: 'https://github.com/patlov/mino/releases/tag/v0.4.2',
+          assets: [
+            {
+              name: 'Mino-0.4.2-arm64.dmg',
+              browser_download_url:
+                'https://github.com/patlov/mino/releases/download/v0.4.2/Mino-0.4.2-arm64.dmg',
+            },
+          ],
+        }),
+        {
+          status: 200,
+          headers: { 'content-type': 'application/json', etag: 'W/"rel-042"' },
+        },
+      );
+    }) as unknown as typeof fetch;
+
+    const first = await checkForUpdates({
+      currentVersion: '0.4.0',
+      repo: 'patlov/mino',
+      arch: 'arm64',
+      fetchImpl: conditionalFetch,
+      etagCache,
+    });
+    expect(first.updateAvailable).toBe(true);
+    expect(first.latestVersion).toBe('0.4.1');
+
+    // Second check hits 304 and returns cached release data without error.
+    const second = await checkForUpdates({
+      currentVersion: '0.4.0',
+      repo: 'patlov/mino',
+      arch: 'arm64',
+      fetchImpl: conditionalFetch,
+      etagCache,
+    });
+    expect(second.updateAvailable).toBe(true);
+    expect(second.latestVersion).toBe('0.4.1');
+    expect(second.dmgUrl).toContain('Mino-0.4.1-arm64.dmg');
+    expect(second.error).toBeUndefined();
+
+    // Third check gets 200 with newer release and updates cache.
+    const third = await checkForUpdates({
+      currentVersion: '0.4.1',
+      repo: 'patlov/mino',
+      arch: 'arm64',
+      fetchImpl: conditionalFetch,
+      etagCache,
+    });
+    expect(third.updateAvailable).toBe(true);
+    expect(third.latestVersion).toBe('0.4.2');
+    expect(conditionalFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('BackgroundUpdateMonitor notifies once per release, throttles focus/resume, and preserves last result offline', async () => {
+    let nowMs = 1_000_000;
+    let mockLatest: string | null = '0.4.1';
+    let mockError: string | undefined;
+
+    const checkSpy = vi.fn(async () => ({
+      currentVersion: '0.4.0',
+      latestVersion: mockError ? null : mockLatest,
+      updateAvailable: !mockError && mockLatest !== null && isNewerVersion(mockLatest, '0.4.0'),
+      releaseUrl: 'https://github.com/patlov/mino/releases',
+      dmgUrl: mockError
+        ? null
+        : `https://github.com/patlov/mino/releases/download/v${mockLatest}/Mino-${mockLatest}-arm64.dmg`,
+      canInstallInApp: true,
+      releaseNotes: null,
+      checkedAt: nowMs,
+      ...(mockError ? { error: mockError } : {}),
+    }));
+
+    const onResult = vi.fn();
+    const onNewUpdateDiscovered = vi.fn();
+
+    const monitor = new BackgroundUpdateMonitor({
+      check: checkSpy,
+      onResult,
+      onNewUpdateDiscovered,
+      minEventIntervalMs: 300_000,
+      now: () => nowMs,
+    });
+
+    // 1. Startup discovers v0.4.1 -> notifies once.
+    await monitor.checkNow('startup');
+    expect(checkSpy).toHaveBeenCalledTimes(1);
+    expect(onNewUpdateDiscovered).toHaveBeenCalledTimes(1);
+    expect(onNewUpdateDiscovered.mock.calls[0]?.[0]?.latestVersion).toBe('0.4.1');
+
+    // 2. Focus 10 seconds later is throttled (no network call).
+    nowMs += 10_000;
+    await monitor.checkNow('focus');
+    expect(checkSpy).toHaveBeenCalledTimes(1);
+
+    // 3. Periodic poll runs and finds same v0.4.1 -> does NOT notify again.
+    nowMs += 60_000;
+    await monitor.checkNow('poll');
+    expect(checkSpy).toHaveBeenCalledTimes(2);
+    expect(onNewUpdateDiscovered).toHaveBeenCalledTimes(1);
+
+    // 4. Transient offline error preserves last successful update result.
+    mockError = 'network down';
+    nowMs += 400_000;
+    await monitor.checkNow('resume');
+    expect(checkSpy).toHaveBeenCalledTimes(3);
+    expect(monitor.getLastResult()?.latestVersion).toBe('0.4.1');
+
+    // 5. Newer release v0.4.2 ships -> notifies once for v0.4.2.
+    mockError = undefined;
+    mockLatest = '0.4.2';
+    nowMs += 400_000;
+    await monitor.checkNow('focus');
+    expect(checkSpy).toHaveBeenCalledTimes(4);
+    expect(onNewUpdateDiscovered).toHaveBeenCalledTimes(2);
+    expect(onNewUpdateDiscovered.mock.calls[1]?.[0]?.latestVersion).toBe('0.4.2');
+
+    // 6. Manual check discovering v0.4.3 does NOT fire a duplicate OS ping.
+    mockLatest = '0.4.3';
+    await monitor.checkNow('manual');
+    expect(onNewUpdateDiscovered).toHaveBeenCalledTimes(2);
+    // Subsequent background poll for v0.4.3 also stays quiet because manual check already surfaced it.
+    await monitor.checkNow('poll');
+    expect(onNewUpdateDiscovered).toHaveBeenCalledTimes(2);
   });
 });

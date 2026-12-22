@@ -208,6 +208,8 @@ export function TopBar() {
   const openDraftComposer = useMailStore((s) => s.openDraftComposer);
   const updateInfo = useMailStore((s) => s.updateInfo);
   const updateProgress = useMailStore((s) => s.updateProgress);
+  const showUpdatePopover = useMailStore((s) => s.updatePopoverOpen);
+  const setShowUpdatePopover = useMailStore((s) => s.setUpdatePopoverOpen);
   const dismissedUpdateVersion = useMailStore((s) => s.dismissedUpdateVersion);
   const installUpdate = useMailStore((s) => s.installUpdate);
   const dismissUpdatePill = useMailStore((s) => s.dismissUpdatePill);
@@ -218,7 +220,6 @@ export function TopBar() {
   const [showDraftsMenu, setShowDraftsMenu] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [showAccountsMenu, setShowAccountsMenu] = useState(false);
-  const [showUpdatePopover, setShowUpdatePopover] = useState(false);
   const draftsMenuRef = useRef<HTMLDivElement>(null);
   const moreMenuRef = useRef<HTMLDivElement>(null);
   const accountsMenuRef = useRef<HTMLDivElement>(null);
@@ -308,7 +309,7 @@ export function TopBar() {
       document.removeEventListener('mousedown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [showDraftsMenu, showMoreMenu, showAccountsMenu, showUpdatePopover]);
+  }, [showDraftsMenu, showMoreMenu, showAccountsMenu, showUpdatePopover, setShowUpdatePopover]);
 
   useEffect(() => {
     if (drafts.length === 0 && showDraftsMenu) {
@@ -633,7 +634,7 @@ export function TopBar() {
                   type="button"
                   aria-expanded={showUpdatePopover}
                   aria-haspopup="dialog"
-                  onClick={() => setShowUpdatePopover((v) => !v)}
+                  onClick={() => setShowUpdatePopover(!showUpdatePopover)}
                   title={`Mino v${updateInfo.latestVersion} is available`}
                   className="inline-flex h-[22px] items-center gap-1.5 rounded-full bg-[#5E6AD2]/10 px-2 text-[11px] font-medium text-[#4752B8] ring-1 ring-[#5E6AD2]/22 transition-colors hover:bg-[#5E6AD2]/16 dark:bg-[#717CE6]/16 dark:text-[#B7BEFC] dark:ring-[#717CE6]/30 dark:hover:bg-[#717CE6]/24"
                 >

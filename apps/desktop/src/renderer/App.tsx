@@ -139,6 +139,12 @@ export function App() {
     const unsubClassifierProgress = window.mail.onClassifierProgress((progress) => {
       setClassifierProgress(progress);
     });
+    const unsubUpdateAvailable = window.mail.onUpdateAvailable((info) => {
+      useMailStore.getState().receiveBackgroundUpdate(info);
+    });
+    const unsubOpenUpdatePrompt = window.mail.onOpenUpdatePromptRequested((info) => {
+      useMailStore.getState().openUpdatePrompt(info);
+    });
     const unsubUpdateProgress = window.mail.onUpdateProgress((progress) => {
       setUpdateProgress(progress);
     });
@@ -164,22 +170,18 @@ export function App() {
       useMailStore.getState().openMailtoComposer(payload);
     });
 
-    const updateTimer = window.setTimeout(() => {
+    const handleOnline = () => {
       void useMailStore.getState().checkForUpdates();
-    }, 4000);
-    const updateInterval = window.setInterval(
-      () => {
-        void useMailStore.getState().checkForUpdates();
-      },
-      4 * 60 * 60 * 1000,
-    );
+    };
+    window.addEventListener('online', handleOnline);
 
     return () => {
-      window.clearTimeout(updateTimer);
-      window.clearInterval(updateInterval);
+      window.removeEventListener('online', handleOnline);
       unsubThreads();
       unsubSyncStatus();
       unsubClassifierProgress();
+      unsubUpdateAvailable();
+      unsubOpenUpdatePrompt();
       unsubUpdateProgress();
       unsubLinkHover();
       unsubFocusThread();

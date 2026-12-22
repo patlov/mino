@@ -212,6 +212,13 @@ export function cleanReleaseNotesPreview(raw: string): string | null {
   return cleaned.length > 0 ? cleaned.slice(0, 400) : null;
 }
 
+export interface UpdateEtagCacheEntry {
+  etag: string;
+  result: UpdateCheckResult;
+}
+
+const defaultUpdateEtagCache = new Map<string, UpdateEtagCacheEntry>();
+
 export interface CheckForUpdatesOptions {
   currentVersion: string;
   repo?: string;
@@ -220,6 +227,17 @@ export interface CheckForUpdatesOptions {
   platform?: NodeJS.Platform;
   execPath?: string;
   fetchImpl?: typeof fetch;
+  /**
+   * Optional ETag cache for conditional `If-None-Match` requests (`304 Not Modified`).
+   * Defaults to an in-memory cache for production calls; bypassed when a custom `fetchImpl`
+   * is supplied without an explicit `etagCache` so unit tests stay isolated.
+   */
+  etagCache?: Map<string, UpdateEtagCacheEntry> | null;
+}
+
+function makeUpdateCacheKey(repo: string, arch: string, token: string): string {
+  const tokenHash = token ? createHash('sha256').update(token).digest('hex').slice(0, 12) : 'anon';
+  return `${repo.toLowerCase()}\0${arch}\0${tokenHash}`;
 }
 
 export async function checkForUpdates(options: CheckForUpdatesOptions): Promise<UpdateCheckResult> {
@@ -227,6 +245,7 @@ export async function checkForUpdates(options: CheckForUpdatesOptions): Promise<
   const currentVersion = options.currentVersion.trim().replace(/^v/i, '') || '0.0.0';
   const candidateRepo = (options.repo ?? '').trim();
   const repo = isValidGitHubRepoSlug(candidateRepo) ? candidateRepo : DEFAULT_UPDATE_REPO;
+  const arch = options.arch ?? process.arch;
   const fetchImpl = options.fetchImpl ?? fetch;
   const token = options.githubToken?.trim() || '';
   const canInstallInApp = Boolean(
@@ -235,6 +254,14 @@ export async function checkForUpdates(options: CheckForUpdatesOptions): Promise<
       options.platform ?? process.platform,
     ),
   );
+  const etagCache =
+    options.etagCache !== undefined
+      ? options.etagCache
+      : options.fetchImpl
+        ? null
+        : defaultUpdateEtagCache;
+  const cacheKey = etagCache ? makeUpdateCacheKey(repo, arch, token) : '';
+  const cachedEntry = etagCache ? etagCache.get(cacheKey) : undefined;
 
   try {
     const headers: Record<string, string> = {
@@ -244,6 +271,9 @@ export async function checkForUpdates(options: CheckForUpdatesOptions): Promise<
     if (token) {
       headers.authorization = `Bearer ${token}`;
     }
+    if (cachedEntry?.etag) {
+      headers['if-none-match'] = cachedEntry.etag;
+    }
 
     const res = await fetchImpl(`https://api.github.com/repos/${repo}/releases/latest`, {
       method: 'GET',
@@ -251,7 +281,23 @@ export async function checkForUpdates(options: CheckForUpdatesOptions): Promise<
       headers,
     });
 
+    if (res.status === 304 && cachedEntry) {
+      const latestVersion = cachedEntry.result.latestVersion;
+      const updateAvailable = latestVersion ? isNewerVersion(latestVersion, currentVersion) : false;
+      return {
+        ...cachedEntry.result,
+        currentVersion,
+        updateAvailable,
+        canInstallInApp:
+          canInstallInApp &&
+          Boolean(cachedEntry.result.dmgUrl || cachedEntry.result.dmgAssetApiUrl),
+        checkedAt,
+        error: undefined,
+      };
+    }
+
     if (res.status === 404) {
+      etagCache?.delete(cacheKey);
       return {
         currentVersion,
         latestVersion: null,
@@ -300,9 +346,7 @@ export async function checkForUpdates(options: CheckForUpdatesOptions): Promise<
       typeof data.html_url === 'string' && isAllowedUpdateUrl(data.html_url)
         ? data.html_url
         : `https://github.com/${repo}/releases`;
-    const assetInfo = Array.isArray(data.assets)
-      ? pickMacDmgAssetInfo(data.assets, options.arch)
-      : null;
+    const assetInfo = Array.isArray(data.assets) ? pickMacDmgAssetInfo(data.assets, arch) : null;
     const dmgUrl =
       assetInfo && isAllowedUpdateUrl(assetInfo.browserDownloadUrl)
         ? assetInfo.browserDownloadUrl
@@ -317,7 +361,7 @@ export async function checkForUpdates(options: CheckForUpdatesOptions): Promise<
     const checksumAssetApiUrl = checksumInfo?.apiUrl ?? null;
     const releaseNotes = typeof data.body === 'string' ? cleanReleaseNotesPreview(data.body) : null;
 
-    return {
+    const result: UpdateCheckResult = {
       currentVersion,
       latestVersion,
       updateAvailable,
@@ -331,6 +375,13 @@ export async function checkForUpdates(options: CheckForUpdatesOptions): Promise<
       releaseNotes,
       checkedAt,
     };
+
+    const responseEtag = res.headers?.get('etag')?.trim();
+    if (etagCache && responseEtag) {
+      etagCache.set(cacheKey, { etag: responseEtag, result });
+    }
+
+    return result;
   } catch (err) {
     return {
       currentVersion,
@@ -347,6 +398,144 @@ export async function checkForUpdates(options: CheckForUpdatesOptions): Promise<
       checkedAt,
       error: err instanceof Error ? err.message : 'Unable to reach GitHub Releases',
     };
+  }
+}
+
+export type UpdateCheckReason = 'startup' | 'poll' | 'focus' | 'resume' | 'online' | 'manual';
+
+export interface BackgroundUpdateMonitorOptions {
+  check: () => Promise<UpdateCheckResult>;
+  onResult?: (result: UpdateCheckResult, reason: UpdateCheckReason) => void;
+  onNewUpdateDiscovered?: (result: UpdateCheckResult) => void;
+  startupDelayMs?: number;
+  pollIntervalMs?: number;
+  minEventIntervalMs?: number;
+  now?: () => number;
+}
+
+export const DEFAULT_UPDATE_STARTUP_DELAY_MS = 4_000;
+export const DEFAULT_UPDATE_POLL_INTERVAL_MS = 15 * 60 * 1000;
+export const DEFAULT_UPDATE_EVENT_THROTTLE_MS = 5 * 60 * 1000;
+
+/**
+ * Periodically polls GitHub Releases in the background (with ETag 304 support),
+ * checks on window focus / macOS sleep-resume (throttled), pushes results to the
+ * renderer, and notifies once per newly discovered release version.
+ */
+export class BackgroundUpdateMonitor {
+  private readonly checkFn: () => Promise<UpdateCheckResult>;
+  private readonly onResult?: (result: UpdateCheckResult, reason: UpdateCheckReason) => void;
+  private readonly onNewUpdateDiscovered?: (result: UpdateCheckResult) => void;
+  private readonly startupDelayMs: number;
+  private readonly pollIntervalMs: number;
+  private readonly minEventIntervalMs: number;
+  private readonly now: () => number;
+
+  private startupTimer: ReturnType<typeof setTimeout> | null = null;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private inFlight: Promise<UpdateCheckResult> | null = null;
+  private lastResult: UpdateCheckResult | null = null;
+  private lastCheckedAt = 0;
+  private lastNotifiedVersion: string | null = null;
+  private stopped = false;
+
+  constructor(options: BackgroundUpdateMonitorOptions) {
+    this.checkFn = options.check;
+    this.onResult = options.onResult;
+    this.onNewUpdateDiscovered = options.onNewUpdateDiscovered;
+    this.startupDelayMs = options.startupDelayMs ?? DEFAULT_UPDATE_STARTUP_DELAY_MS;
+    this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_UPDATE_POLL_INTERVAL_MS;
+    this.minEventIntervalMs = options.minEventIntervalMs ?? DEFAULT_UPDATE_EVENT_THROTTLE_MS;
+    this.now = options.now ?? (() => Date.now());
+  }
+
+  start(): void {
+    this.stopped = false;
+    if (!this.startupTimer) {
+      this.startupTimer = setTimeout(() => {
+        this.startupTimer = null;
+        if (!this.stopped) {
+          void this.checkNow('startup');
+        }
+      }, this.startupDelayMs);
+      this.startupTimer.unref?.();
+    }
+    if (!this.pollTimer) {
+      this.pollTimer = setInterval(() => {
+        if (!this.stopped) {
+          void this.checkNow('poll');
+        }
+      }, this.pollIntervalMs);
+      this.pollTimer.unref?.();
+    }
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.startupTimer) {
+      clearTimeout(this.startupTimer);
+      this.startupTimer = null;
+    }
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+  }
+
+  getLastResult(): UpdateCheckResult | null {
+    return this.lastResult;
+  }
+
+  async checkNow(reason: UpdateCheckReason): Promise<UpdateCheckResult | null> {
+    if (this.stopped) return this.lastResult;
+
+    // Throttle noisy lifecycle events (focus, resume, online), while allowing manual & periodic polls through.
+    const isThrottledEvent = reason === 'focus' || reason === 'resume' || reason === 'online';
+    if (
+      isThrottledEvent &&
+      this.lastCheckedAt > 0 &&
+      this.now() - this.lastCheckedAt < this.minEventIntervalMs
+    ) {
+      return this.lastResult;
+    }
+
+    if (this.inFlight) {
+      return this.inFlight;
+    }
+
+    const promise = (async () => {
+      const result = await this.checkFn();
+      if (this.stopped) return result;
+      this.lastCheckedAt = this.now();
+      // Keep previous successful discovery if a transient background check fails offline.
+      if (!result.error || reason === 'manual' || !this.lastResult) {
+        this.lastResult = result;
+      }
+      this.onResult?.(result, reason);
+
+      if (
+        result.updateAvailable &&
+        result.latestVersion &&
+        result.latestVersion !== this.lastNotifiedVersion
+      ) {
+        this.lastNotifiedVersion = result.latestVersion;
+        // Skip OS notification ping on manual checks (the user is already looking at the result).
+        if (reason !== 'manual') {
+          this.onNewUpdateDiscovered?.(result);
+        }
+      }
+
+      return result;
+    })();
+
+    this.inFlight = promise;
+    try {
+      return await promise;
+    } finally {
+      if (this.inFlight === promise) {
+        this.inFlight = null;
+      }
+    }
   }
 }
 

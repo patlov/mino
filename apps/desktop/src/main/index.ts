@@ -1,7 +1,17 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, safeStorage, session, shell } from 'electron';
-import { IPC_CHANNELS, type MailtoPayload } from '../shared/ipc.js';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Notification,
+  powerMonitor,
+  safeStorage,
+  session,
+  shell,
+} from 'electron';
+import { IPC_CHANNELS, type MailtoPayload, type UpdateCheckResult } from '../shared/ipc.js';
 import { extractAllThreadsIntelligence } from './agent/extractor.js';
 import { runAllEnabledAgentRules } from './agent/rules.js';
 import { runLlmFallbackForAccount } from './classify/llm.js';
@@ -26,7 +36,12 @@ import { buildAppShellCsp, classifyExternalUrl, isAllowedAppNavigation } from '.
 import { GITHUB_UPDATE_TOKEN_SECRET, getAppSettings } from './settings.js';
 import { SyncManager } from './sync/manager.js';
 import { OutboxActionService } from './sync/outbox.js';
-import { checkForUpdates, installMacDmgUpdate, isAllowedUpdateUrl } from './updates.js';
+import {
+  BackgroundUpdateMonitor,
+  checkForUpdates,
+  installMacDmgUpdate,
+  isAllowedUpdateUrl,
+} from './updates.js';
 
 interface StoredGmailSecret {
   clientId: string;
@@ -73,8 +88,10 @@ function loadLocalEnv(): void {
 let db: MailDatabase | null = null;
 let syncManager: SyncManager | null = null;
 let outboxService: OutboxActionService | null = null;
+let updateMonitor: BackgroundUpdateMonitor | null = null;
 let snoozeTimer: ReturnType<typeof setInterval> | null = null;
 let pendingMailto: MailtoPayload | null = null;
+let pendingUpdatePrompt: UpdateCheckResult | null = null;
 
 function updateDockBadge(): void {
   if (!db) return;
@@ -113,6 +130,43 @@ function deliverMailto(rawUrl: string): void {
     return;
   }
   pendingMailto = parsed;
+}
+
+function deliverOpenUpdatePrompt(info: UpdateCheckResult): void {
+  let win = BrowserWindow.getAllWindows()[0];
+  if (!win || win.isDestroyed()) {
+    pendingUpdatePrompt = info;
+    win = createMainWindow();
+    return;
+  }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  if (win.webContents.isLoading()) {
+    pendingUpdatePrompt = info;
+    return;
+  }
+  win.webContents.send(IPC_CHANNELS.openUpdatePromptRequested, info);
+}
+
+function notifyUpdateAvailable(info: UpdateCheckResult): void {
+  if (!info.updateAvailable || !info.latestVersion) return;
+  if (!Notification.isSupported()) return;
+  try {
+    const notification = new Notification({
+      title: `Mino v${info.latestVersion} is available`,
+      body: info.canInstallInApp
+        ? 'Click to review and install the update.'
+        : 'Click to view and download the new release.',
+      silent: false,
+    });
+    notification.on('click', () => {
+      deliverOpenUpdatePrompt(info);
+    });
+    notification.show();
+  } catch {
+    // Ignore notification errors in headless/test environments.
+  }
 }
 
 function escapePrintHtml(text: string): string {
@@ -250,6 +304,16 @@ function createMainWindow(): BrowserWindow {
       pendingMailto = null;
       win.webContents.send(IPC_CHANNELS.mailtoRequested, payload);
     }
+    if (pendingUpdatePrompt) {
+      const payload = pendingUpdatePrompt;
+      pendingUpdatePrompt = null;
+      win.webContents.send(IPC_CHANNELS.openUpdatePromptRequested, payload);
+    } else {
+      const cachedUpdate = updateMonitor?.getLastResult();
+      if (cachedUpdate?.updateAvailable) {
+        win.webContents.send(IPC_CHANNELS.updateAvailable, cachedUpdate);
+      }
+    }
   });
 
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -277,7 +341,10 @@ function createMainWindow(): BrowserWindow {
     }
   });
 
-  win.on('focus', () => syncManager?.setAppFocused(true));
+  win.on('focus', () => {
+    syncManager?.setAppFocused(true);
+    void updateMonitor?.checkNow('focus');
+  });
   win.on('blur', () => syncManager?.setAppFocused(false));
 
   if (devServerUrl) {
@@ -570,13 +637,20 @@ app.whenReady().then(() => {
       submitPaperCut(input, {
         openExternal: (url) => shell.openExternal(url),
       }),
-    checkForUpdates: async () =>
-      checkForUpdates({
-        currentVersion: app.getVersion(),
-        repo: db ? getAppSettings(db, secrets).paperCutRepo : '',
-        githubToken: secrets.get(GITHUB_UPDATE_TOKEN_SECRET) ?? null,
-        arch: process.arch,
-      }),
+    checkForUpdates: async () => {
+      const runCheck = () =>
+        checkForUpdates({
+          currentVersion: app.getVersion(),
+          repo: db ? getAppSettings(db, secrets).paperCutRepo : '',
+          githubToken: secrets.get(GITHUB_UPDATE_TOKEN_SECRET) ?? null,
+          arch: process.arch,
+        });
+      if (updateMonitor) {
+        const res = await updateMonitor.checkNow('manual');
+        if (res) return res;
+      }
+      return runCheck();
+    },
     installUpdate: async () => {
       const githubToken = secrets.get(GITHUB_UPDATE_TOKEN_SECRET) ?? null;
       const latest = await checkForUpdates({
@@ -643,6 +717,29 @@ app.whenReady().then(() => {
     }
   }, 30_000);
 
+  updateMonitor = new BackgroundUpdateMonitor({
+    check: () =>
+      checkForUpdates({
+        currentVersion: app.getVersion(),
+        repo: db ? getAppSettings(db, secrets).paperCutRepo : '',
+        githubToken: secrets.get(GITHUB_UPDATE_TOKEN_SECRET) ?? null,
+        arch: process.arch,
+      }),
+    onResult: (result, reason) => {
+      // Broadcast successful background checks (or any update discovery) so the titlebar pill updates live.
+      if (reason !== 'manual' && (!result.error || result.updateAvailable)) {
+        broadcast(IPC_CHANNELS.updateAvailable, result);
+      }
+    },
+    onNewUpdateDiscovered: (result) => {
+      notifyUpdateAvailable(result);
+    },
+  });
+  updateMonitor.start();
+  powerMonitor.on('resume', () => {
+    void updateMonitor?.checkNow('resume');
+  });
+
   createMainWindow();
   syncManager.startAll();
 
@@ -650,6 +747,7 @@ app.whenReady().then(() => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createMainWindow();
     }
+    void updateMonitor?.checkNow('focus');
   });
 });
 
@@ -664,6 +762,8 @@ app.on('before-quit', () => {
     clearInterval(snoozeTimer);
     snoozeTimer = null;
   }
+  updateMonitor?.stop();
+  updateMonitor = null;
   outboxService?.stop();
   outboxService = null;
   void syncManager?.stopAll();

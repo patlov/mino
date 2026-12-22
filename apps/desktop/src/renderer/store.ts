@@ -128,6 +128,7 @@ export interface MailStoreState {
   hoveredLinkUrl: string;
   updateInfo: UpdateCheckResult | null;
   updateProgress: UpdateInstallProgress | null;
+  updatePopoverOpen: boolean;
   dismissedUpdateVersion: string | null;
   checkingUpdates: boolean;
   classifierProgress: ClassifierProgress | null;
@@ -202,6 +203,9 @@ export interface MailStoreState {
   setHoveredLinkUrl: (url: string) => void;
   updateSyncStatus: (status: SyncStatus) => void;
   checkForUpdates: () => Promise<UpdateCheckResult | null>;
+  receiveBackgroundUpdate: (info: UpdateCheckResult) => void;
+  openUpdatePrompt: (info: UpdateCheckResult) => void;
+  setUpdatePopoverOpen: (open: boolean) => void;
   installUpdate: () => Promise<{ ok: boolean; error?: string }>;
   setUpdateProgress: (progress: UpdateInstallProgress | null) => void;
   dismissUpdatePill: (version: string) => void;
@@ -346,6 +350,7 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
   hoveredLinkUrl: '',
   updateInfo: null,
   updateProgress: null,
+  updatePopoverOpen: false,
   dismissedUpdateVersion: null,
   checkingUpdates: false,
   classifierProgress: null,
@@ -1407,6 +1412,23 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
       set({ checkingUpdates: false });
       return null;
     }
+  },
+
+  receiveBackgroundUpdate: (info) => {
+    set({ updateInfo: info });
+  },
+
+  openUpdatePrompt: (info) => {
+    set((state) => ({
+      updateInfo: info,
+      dismissedUpdateVersion:
+        state.dismissedUpdateVersion === info.latestVersion ? null : state.dismissedUpdateVersion,
+      updatePopoverOpen: Boolean(info.updateAvailable && info.latestVersion),
+    }));
+  },
+
+  setUpdatePopoverOpen: (open) => {
+    set({ updatePopoverOpen: open });
   },
 
   installUpdate: async () => {

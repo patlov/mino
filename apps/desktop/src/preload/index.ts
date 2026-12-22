@@ -5,6 +5,7 @@ import {
   type MailApi,
   type MailtoPayload,
   type SyncStatus,
+  type UpdateCheckResult,
   type UpdateInstallProgress,
 } from '../shared/ipc.js';
 
@@ -109,6 +110,10 @@ const mailApi: MailApi = {
     subscribe<SyncStatus>(IPC_CHANNELS.syncStatusChanged, listener),
   onClassifierProgress: (listener) =>
     subscribe<ClassifierProgress>(IPC_CHANNELS.classifierProgress, listener),
+  onUpdateAvailable: (listener) =>
+    subscribe<UpdateCheckResult>(IPC_CHANNELS.updateAvailable, listener),
+  onOpenUpdatePromptRequested: (listener) =>
+    subscribe<UpdateCheckResult>(IPC_CHANNELS.openUpdatePromptRequested, listener),
   onUpdateProgress: (listener) =>
     subscribe<UpdateInstallProgress>(IPC_CHANNELS.updateProgress, listener),
   onLinkHoverChanged: (listener) => subscribe<string>(IPC_CHANNELS.linkHoverChanged, listener),
