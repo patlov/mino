@@ -787,4 +787,50 @@ describe('SQLite persistence: extractAllThreadsIntelligence & stale cleanup', ()
     expect(getThreadExtraction(db, invoiceThreadId)?.kind).toBe('invoice');
     expect(getThreadExtraction(db, otherAccThreadId)?.kind).toBe('delivery');
   });
+
+  it('does not falsely tag newsletter essays mentioning start-ups and delivered as UPS deliveries', () => {
+    const essay = extractFromThreadMessages({
+      threadId: 901,
+      subject: 'The Pragmatic Engineer essay challenge: category winners (Part 2)',
+      bucket: 'newsletters',
+      lastDate: NOW,
+      unreadCount: 1,
+      messages: [
+        {
+          fromAddr:
+            'pragmaticengineer+deepdives_at_substack_com_5xr9sswykc8802_be1c174e@icloud.com',
+          fromName: 'The Pragmatic Engineer',
+          subject: 'The Pragmatic Engineer essay challenge: category winners (Part 2)',
+          snippet: 'Building software factories and continuous delivery for start-ups',
+          bodyText:
+            'Many start-ups and follow-ups delivered software faster with continuous delivery.',
+          date: NOW,
+          isSent: false,
+        },
+      ],
+      now: NOW,
+    });
+    expect(essay).toBeNull();
+
+    const personalProse = extractFromThreadMessages({
+      threadId: 902,
+      subject: 'Essay challenge notes',
+      bucket: 'personal',
+      lastDate: NOW,
+      unreadCount: 0,
+      messages: [
+        {
+          fromAddr: 'editor@example.com',
+          fromName: 'Editor',
+          subject: 'Essay challenge notes',
+          snippet: 'Great reads from founders this week',
+          bodyText: 'How European start-ups and scale-ups delivered huge impact this year.',
+          date: NOW,
+          isSent: false,
+        },
+      ],
+      now: NOW,
+    });
+    expect(personalProse).toBeNull();
+  });
 });

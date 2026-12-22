@@ -172,13 +172,28 @@ function normalizeAddress(email: string): string {
   return (angleMatch ? angleMatch[1] : trimmed).trim().toLowerCase();
 }
 
+/**
+ * Extracts the sender domain, unwrapping Apple Hide My Email relay addresses
+ * such as `pragmaticengineer+deepdives_at_substack_com_5xr9sswykc8802_be1c174e@icloud.com` -> `substack.com`.
+ */
 export function extractDomain(email: string): string {
   const normalized = normalizeAddress(email);
   const atIndex = normalized.lastIndexOf('@');
   if (atIndex === -1) {
     return '';
   }
-  return normalized.slice(atIndex + 1).trim();
+  const local = normalized.slice(0, atIndex).trim();
+  const domain = normalized.slice(atIndex + 1).trim();
+  if (domain === 'icloud.com' || domain === 'me.com' || domain === 'mac.com') {
+    const relayMatch = /_at_([a-z0-9_]+)_[a-z0-9]{8,}_[a-f0-9]{6,}$/i.exec(local);
+    if (relayMatch?.[1]) {
+      const unwrapped = relayMatch[1].replace(/_/g, '.').toLowerCase();
+      if (unwrapped.includes('.')) {
+        return unwrapped;
+      }
+    }
+  }
+  return domain;
 }
 
 function extractLocalPart(email: string): string {
@@ -459,15 +474,20 @@ export function classify(
 
   let bucket = 'other';
 
-  // 5.1 Receipts (keywords or known commerce/shipping carrier domains, excluding review solicitations & product notification subdomains like aws.amazon.com)
+  // 5.1 Receipts (keywords or known commerce/shipping carrier domains, excluding review solicitations,
+  // product notification subdomains like aws.amazon.com, and long newsletter essays that casually mention receipt words in their body)
+  const matchedNewsletterDomainEarly = senderEntries.find((entry) =>
+    NEWSLETTER_DOMAINS.some((d) => matchesDomain(entry.domain, d)),
+  );
   const matchedCommerceDomain = senderEntries.some(
     (entry) =>
       !PRODUCT_NOTIFICATION_DOMAINS.some((d) => matchesDomain(entry.domain, d)) &&
       RECEIPT_AND_SHIPPING_DOMAINS.some((d) => matchesDomain(entry.domain, d)),
   );
+  const receiptSearchText = matchedNewsletterDomainEarly ? subjectAndSnippet : fullText;
   if (
     !REVIEW_REQUEST_RE.test(subjectAndSnippet) &&
-    (RECEIPT_RE.test(fullText) || matchedCommerceDomain)
+    (RECEIPT_RE.test(receiptSearchText) || matchedCommerceDomain)
   ) {
     bucket = 'receipts';
     reasons.push('Matched receipt/order/shipping signal');

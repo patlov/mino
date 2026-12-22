@@ -869,7 +869,7 @@ export function buildReaderSrcDoc(
   :root {
     color-scheme: light;
   }
-  html, body {
+  :where(html, body) {
     margin: 0;
     padding: 0;
     width: 100%;
@@ -883,8 +883,12 @@ export function buildReaderSrcDoc(
     overflow-wrap: break-word;
     -webkit-font-smoothing: antialiased;
   }
-  body {
+  :where(body) {
     padding: 16px;
+  }
+  table[align="center"] {
+    margin-left: auto;
+    margin-right: auto;
   }
   :where(a) {
     color: #4f46e5;

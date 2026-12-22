@@ -1361,6 +1361,43 @@ describe('extractDomain', () => {
     expect(extractDomain('invalid-email')).toBe('');
     expect(extractDomain('')).toBe('');
   });
+
+  it('unwraps Apple Hide My Email relay addresses to the original sender domain', () => {
+    expect(
+      extractDomain(
+        'The Pragmatic Engineer <pragmaticengineer+deepdives_at_substack_com_5xr9sswykc8802_be1c174e@icloud.com>',
+      ),
+    ).toBe('substack.com');
+    // Ordinary iCloud addresses stay icloud.com
+    expect(extractDomain('friend@icloud.com')).toBe('icloud.com');
+  });
+
+  it('classifies Hide My Email Substack newsletters as newsletters even when essay body mentions invoice or delivered', () => {
+    const result = classify(
+      {
+        accountEmail: 'pat@example.com',
+        subject: 'The Pragmatic Engineer essay challenge: category winners (Part 2)',
+        messages: [
+          {
+            fromAddr:
+              'pragmaticengineer+deepdives_at_substack_com_5xr9sswykc8802_be1c174e@icloud.com',
+            fromName: 'The Pragmatic Engineer',
+            subject: 'The Pragmatic Engineer essay challenge: category winners (Part 2)',
+            snippet: 'Building software factories, organizational change from the inside',
+            bodyText:
+              'Start-ups and scale-ups delivered great essays on continuous delivery and invoice automation.',
+            headers: {
+              'list-unsubscribe': '<https://substack.com/unsubscribe>',
+            },
+            isSent: false,
+          },
+        ],
+      },
+      {},
+      [],
+    );
+    expect(result.bucket).toBe('newsletters');
+  });
 });
 
 describe('Stack Mail deterministic classifier', () => {

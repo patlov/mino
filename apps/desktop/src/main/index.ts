@@ -525,8 +525,9 @@ app.whenReady().then(() => {
     onThreadsChanged: (accountId) => broadcast(IPC_CHANNELS.threadsChanged, accountId),
   });
 
-  // Ensure existing locally cached threads pick up updated deterministic classifier rules on launch.
+  // Ensure existing locally cached threads pick up updated deterministic classifier & extraction rules on launch.
   classifyAllThreads(db);
+  extractAllThreadsIntelligence(db);
 
   registerIpcHandlers(ipcMain, {
     db,

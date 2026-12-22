@@ -327,7 +327,8 @@ type CarrierName = 'DHL' | 'Hermes' | 'UPS' | 'DPD' | 'GLS' | 'FedEx' | 'Amazon'
 const CARRIER_RULES: ReadonlyArray<{ name: CarrierName; pattern: RegExp }> = [
   { name: 'DHL', pattern: /\bdhl\b|dhl\.de|dhl\.com|dhlpaket/i },
   { name: 'Hermes', pattern: /\bhermes\b|myhermes\.de|hermesworld/i },
-  { name: 'UPS', pattern: /\bups\b|ups\.com/i },
+  // Case-sensitive uppercase UPS (excluding hyphenated words like "start-ups" / "follow-ups")
+  { name: 'UPS', pattern: /(?<![A-Za-z-])UPS(?![A-Za-z-])|ups\.com/ },
   { name: 'DPD', pattern: /\bdpd\b|dpd\.de|dpd\.com/i },
   { name: 'GLS', pattern: /\bgls\b|gls-group|gls-pakete/i },
   { name: 'FedEx', pattern: /\bfedex\b|fedex\.com/i },
@@ -336,6 +337,10 @@ const CARRIER_RULES: ReadonlyArray<{ name: CarrierName; pattern: RegExp }> = [
 
 const DELIVERY_SIGNAL_RE =
   /\b(?:sendungsverfolgung|sendungsnummer|sendungs-?nr|paket|paketankündigung|zustellung|zugestellt|versandt|versendet|versandbestätigung|ausgeliefert|in\s+zustellung|heute\s+zugestellt|unterwegs|out\s+for\s+delivery|shipped|delivered|tracking\s*(?:number|no\.?|nr\.?|id|code|#)|parcel|shipment|delivery|arriving\s+today|on\s+(?:its|the)\s+way|in\s+transit)\b/i;
+
+// High-precision parcel/shipping phrases safe to match inside longer bodies (excludes generic prose words like "delivered" or "shipped").
+const STRONG_PARCEL_BODY_SIGNAL_RE =
+  /\b(?:sendungsverfolgung|sendungsnummer|sendungs-?nr|paketankündigung|versandbestätigung|in\s+zustellung|heute\s+zugestellt|packstation|out\s+for\s+delivery|tracking\s*(?:number|no\.?|nr\.?|id|code|#)|your\s+(?:package|parcel|shipment|order\s+has\s+shipped)|arriving\s+today|paket\s+(?:ist|wurde|wird))\b/i;
 
 const DEDICATED_CARRIER_SENDER_RE =
   /@(?:[\w-]+\.)*(?:dhl\.(?:de|com)|myhermes\.de|hermesworld\.com|ups\.com|dpd\.(?:de|com)|gls-group\.eu|gls-pakete\.de|fedex\.com)$/i;
@@ -478,24 +483,43 @@ function tryExtractDelivery(
   sortedMessages: ExtractorMessageInput[],
 ): ExtractedFields | null {
   const latest = sortedMessages[sortedMessages.length - 1];
+  const subjectAndSnippet = [
+    input.subject,
+    ...sortedMessages.map((m) => `${m.subject}\n${m.snippet}`),
+  ].join('\n');
   const allText = [
     input.subject,
     ...sortedMessages.map((m) => `${m.subject}\n${m.snippet}\n${m.bodyText ?? ''}`),
   ].join('\n');
 
-  const hasSignal = DELIVERY_SIGNAL_RE.test(allText);
   const fromDedicatedCarrier = sortedMessages.some((m) =>
     DEDICATED_CARRIER_SENDER_RE.test(m.fromAddr),
   );
-
-  if (!hasSignal && !fromDedicatedCarrier) {
-    return null;
-  }
+  const hasSubjectOrSnippetSignal = DELIVERY_SIGNAL_RE.test(subjectAndSnippet);
+  const hasStrongBodySignal = STRONG_PARCEL_BODY_SIGNAL_RE.test(allText);
 
   let carrier = detectCarrier(allText, latest.fromAddr, latest.fromName);
   const trackingNumber = extractTrackingNumber(allText, carrier);
   if (!carrier && trackingNumber && UPS_TRACKING_RE.test(trackingNumber)) {
     carrier = 'UPS';
+  }
+
+  // Never stamp newsletters/marketing/social prose as parcel deliveries unless there's a real carrier sender or tracking number.
+  if (
+    (input.bucket === 'newsletters' || input.bucket === 'marketing' || input.bucket === 'social') &&
+    !fromDedicatedCarrier &&
+    !trackingNumber
+  ) {
+    return null;
+  }
+
+  if (
+    !fromDedicatedCarrier &&
+    !trackingNumber &&
+    !hasSubjectOrSnippetSignal &&
+    !hasStrongBodySignal
+  ) {
+    return null;
   }
 
   // Prefer status from the latest message first so Delivered supersedes earlier Shipped updates.
