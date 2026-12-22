@@ -1,4 +1,5 @@
 import type { UnsubscribeInfo, UnsubscribeResult } from '../shared/ipc.js';
+import { parseMailtoUrl } from './mailto.js';
 
 const ONE_CLICK_TIMEOUT_MS = 10_000;
 
@@ -92,12 +93,24 @@ export function parseUnsubscribeHeaders(
   };
 }
 
+export interface SendMailtoUnsubscribeInput {
+  to: string;
+  subject: string;
+  body: string;
+}
+
 export async function executeUnsubscribe(
   info: UnsubscribeInfo,
-  deps: { fetchFn?: typeof fetch; openExternal: (url: string) => Promise<void> },
+  deps: {
+    fetchFn?: typeof fetch;
+    openExternal: (url: string) => Promise<void>;
+    sendMailto?: (input: SendMailtoUnsubscribeInput) => Promise<void>;
+  },
 ): Promise<UnsubscribeResult> {
   const safeUrl = info.url && isSafeHttpsUrl(info.url) ? info.url : null;
+  const validMailto = info.mailto && isValidMailtoUrl(info.mailto) ? info.mailto : null;
 
+  // 1. RFC 8058 One-Click silent HTTP POST (no browser tab)
   if (info.oneClick && safeUrl) {
     const fetchImpl = deps.fetchFn ?? fetch;
     const controller = new AbortController();
@@ -121,19 +134,35 @@ export async function executeUnsubscribe(
         };
       }
     } catch {
-      // Fall back cleanly to opening the unsubscribe page in browser
+      // Fall through to silent mailto or browser fallback below
     } finally {
       clearTimeout(timer);
     }
-
-    await deps.openExternal(safeUrl);
-    return {
-      ok: true,
-      method: 'url',
-      message: 'Opened unsubscribe page in browser',
-    };
   }
 
+  // 2. Silent mailto: unsubscribe (sends request in background without opening browser or composer)
+  if (validMailto && deps.sendMailto) {
+    const parsed = parseMailtoUrl(validMailto);
+    const recipient = parsed?.to[0]?.trim();
+    if (recipient) {
+      try {
+        await deps.sendMailto({
+          to: recipient,
+          subject: parsed?.subject?.trim() || 'Unsubscribe',
+          body: parsed?.body?.trim() || 'Please unsubscribe me from this mailing list.',
+        });
+        return {
+          ok: true,
+          method: 'mailto',
+          message: 'Unsubscribe request sent',
+        };
+      } catch {
+        // Fall through to browser URL if mailto send fails
+      }
+    }
+  }
+
+  // 3. Legacy web-only fallback (sender requires visiting their unsubscribe page)
   if (safeUrl) {
     await deps.openExternal(safeUrl);
     return {
@@ -143,11 +172,11 @@ export async function executeUnsubscribe(
     };
   }
 
-  if (info.mailto && isValidMailtoUrl(info.mailto)) {
+  if (validMailto) {
     return {
       ok: true,
       method: 'mailto',
-      message: info.mailto,
+      message: validMailto,
     };
   }
 

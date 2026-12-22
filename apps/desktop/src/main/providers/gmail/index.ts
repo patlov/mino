@@ -26,6 +26,7 @@ export const GMAIL_METADATA_HEADERS = [
   'In-Reply-To',
   'References',
   'List-Unsubscribe',
+  'List-Unsubscribe-Post',
   'List-Id',
   'Precedence',
   'Auto-Submitted',
@@ -534,12 +535,44 @@ export class GmailProvider implements MailProvider {
       }
     });
 
+    const extraHeaders: Record<string, string> = {};
+    for (const key of ['list-unsubscribe', 'list-unsubscribe-post'] as const) {
+      const val = parsed.headers?.get(key);
+      if (typeof val === 'string' && val.trim()) {
+        extraHeaders[key] = val.trim();
+      } else if (val && typeof val === 'object' && 'text' in val && typeof val.text === 'string') {
+        const text = val.text.trim();
+        if (text) extraHeaders[key] = text;
+      }
+    }
+
     return {
       bodyText: parsed.text ?? null,
       bodyHtml: typeof parsed.html === 'string' ? parsed.html : null,
       attachments,
       cidMap,
+      ...(Object.keys(extraHeaders).length > 0 ? { extraHeaders } : {}),
     };
+  }
+
+  async fetchUnsubscribeHeaders(remoteId: string): Promise<Record<string, string | string[]>> {
+    const res = await this.requestJson<GmailMessageResource>(
+      `/messages/${encodeURIComponent(remoteId)}?format=metadata&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Unsubscribe-Post`,
+    );
+    const out: Record<string, string | string[]> = {};
+    for (const h of res.payload?.headers ?? []) {
+      const key = h.name.toLowerCase();
+      if (key !== 'list-unsubscribe' && key !== 'list-unsubscribe-post') continue;
+      const existing = out[key];
+      if (!existing) {
+        out[key] = h.value;
+      } else if (Array.isArray(existing)) {
+        existing.push(h.value);
+      } else {
+        out[key] = [existing, h.value];
+      }
+    }
+    return out;
   }
 
   async fetchAttachment(remoteId: string, partId: string): Promise<Buffer> {

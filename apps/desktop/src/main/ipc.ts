@@ -48,6 +48,7 @@ import {
   listInboxThreads,
   listStacks,
   listStarredThreads,
+  mergeMessageHeaders,
   searchContacts,
   updateAccountSignature,
   upsertStackOverride,
@@ -448,16 +449,48 @@ export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDepen
     } catch {
       return { ok: false, method: 'none' as const, message: 'Invalid message headers' };
     }
-    const info = parseUnsubscribeHeaders(headers);
+    let info = parseUnsubscribeHeaders(headers);
     if (!info) {
       return { ok: false, method: 'none' as const, message: 'No unsubscribe link available' };
     }
+
+    // Backfill List-Unsubscribe-Post on already-synced emails so RFC 8058 1-click works silently
+    // even for messages synced before v0.4.2.
+    const hasPostHeader = Object.keys(headers).some(
+      (key) => key.toLowerCase() === 'list-unsubscribe-post',
+    );
+    if (!info.oneClick && !hasPostHeader && deps.syncManager) {
+      const provider = deps.syncManager.getProviderForAccount(row.account_id);
+      if (provider?.fetchUnsubscribeHeaders) {
+        try {
+          await provider.connect();
+          const fetched = await provider.fetchUnsubscribeHeaders(row.remote_id);
+          if (Object.keys(fetched).length > 0) {
+            headers = mergeMessageHeaders(db, messageId, fetched);
+            info = parseUnsubscribeHeaders(headers) ?? info;
+          }
+        } catch {
+          // Best-effort header backfill; proceed with stored headers if offline.
+        }
+      }
+    }
+
     return executeUnsubscribe(info, {
       openExternal: async (url) => {
         if (deps.openExternal) {
           await deps.openExternal(url);
         }
       },
+      sendMailto: deps.compose
+        ? async ({ to, subject, body }) => {
+            await deps.compose?.sendUnsubscribeEmail({
+              accountId: row.account_id,
+              to,
+              subject,
+              bodyText: body,
+            });
+          }
+        : undefined,
     });
   });
 

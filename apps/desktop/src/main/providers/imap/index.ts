@@ -110,6 +110,7 @@ const METADATA_HEADERS = [
   'in-reply-to',
   'references',
   'list-unsubscribe',
+  'list-unsubscribe-post',
   'reply-to',
   'list-id',
   'precedence',
@@ -985,12 +986,40 @@ export class ImapProvider implements MailProvider {
       }
     }
 
+    const extraHeaders: Record<string, string> = {};
+    for (const key of ['list-unsubscribe', 'list-unsubscribe-post'] as const) {
+      const val = parsed.headers?.get(key);
+      if (typeof val === 'string' && val.trim()) {
+        extraHeaders[key] = val.trim();
+      } else if (val && typeof val === 'object' && 'text' in val && typeof val.text === 'string') {
+        const text = val.text.trim();
+        if (text) extraHeaders[key] = text;
+      }
+    }
+
     return {
       bodyText: typeof parsed.text === 'string' ? parsed.text : null,
       bodyHtml: typeof parsed.html === 'string' ? parsed.html : null,
       attachments,
       cidMap,
+      ...(Object.keys(extraHeaders).length > 0 ? { extraHeaders } : {}),
     };
+  }
+
+  async fetchUnsubscribeHeaders(remoteId: string): Promise<Record<string, string | string[]>> {
+    const { folder, uid } = parseRemoteId(remoteId);
+    const client = await this.getClient();
+    const lock = await client.getMailboxLock(folder);
+    try {
+      const fetched = await client.fetchOne(
+        String(uid),
+        { headers: ['list-unsubscribe', 'list-unsubscribe-post'] },
+        { uid: true },
+      );
+      return fetched ? parseRawHeaders(fetched.headers) : {};
+    } finally {
+      lock.release();
+    }
   }
 
   async fetchAttachment(remoteId: string, partId: string): Promise<Buffer> {

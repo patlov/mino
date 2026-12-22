@@ -650,6 +650,46 @@ function buildCleanSnippet(bodyText: string | null, bodyHtml: string | null): st
   return fromHtml.slice(0, 160);
 }
 
+export function mergeMessageHeaders(
+  db: MailDatabase,
+  messageId: number,
+  extraHeaders: Record<string, string | string[]>,
+): Record<string, string | string[]> {
+  const keys = Object.keys(extraHeaders);
+  const existingRow = db.prepare('SELECT headers_json FROM messages WHERE id = ?').get(messageId) as
+    | { headers_json?: string | null }
+    | undefined;
+  let merged: Record<string, string | string[]> = {};
+  if (existingRow?.headers_json) {
+    try {
+      const parsed = JSON.parse(existingRow.headers_json);
+      if (parsed && typeof parsed === 'object') {
+        merged = { ...(parsed as Record<string, string | string[]>) };
+      }
+    } catch {
+      merged = {};
+    }
+  }
+  if (keys.length === 0) {
+    return merged;
+  }
+  let changed = false;
+  for (const [k, v] of Object.entries(extraHeaders)) {
+    const lower = k.toLowerCase();
+    if (!(lower in merged)) {
+      merged[lower] = v;
+      changed = true;
+    }
+  }
+  if (changed) {
+    db.prepare('UPDATE messages SET headers_json = ? WHERE id = ?').run(
+      JSON.stringify(merged),
+      messageId,
+    );
+  }
+  return merged;
+}
+
 export function saveMessageBody(
   db: MailDatabase,
   messageId: number,
@@ -675,6 +715,10 @@ export function saveMessageBody(
       snippet,
       messageId,
     );
+
+    if (parsed.extraHeaders && Object.keys(parsed.extraHeaders).length > 0) {
+      mergeMessageHeaders(db, messageId, parsed.extraHeaders);
+    }
 
     db.prepare('DELETE FROM attachments WHERE message_id = ?').run(messageId);
     const insertAtt = db.prepare(`

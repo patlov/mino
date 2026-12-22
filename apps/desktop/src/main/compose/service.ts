@@ -306,4 +306,40 @@ export class ComposeService {
     const sent = await provider.send(mime, { threadId: remoteThreadId });
     return { ok: true, remoteId: sent.remoteId };
   }
+
+  /**
+   * Sends an automated List-Unsubscribe `mailto:` request in the background
+   * without promoting the mailing list address into `sender_stats` / Personal.
+   */
+  async sendUnsubscribeEmail(input: {
+    accountId: string;
+    to: string;
+    subject: string;
+    bodyText: string;
+  }): Promise<{ ok: true; remoteId: string }> {
+    const account = getAccount(this.deps.db, input.accountId);
+    if (!account) {
+      throw new Error('Account not found');
+    }
+    const recipient = input.to.trim();
+    if (!recipient) {
+      throw new Error('Unsubscribe recipient is required');
+    }
+    const provider = this.deps.getProvider(account.id);
+    if (!provider) {
+      throw new Error('Mail provider is not available for this account');
+    }
+
+    const { mime } = await buildRfc2822Mime({
+      from: { name: account.displayName, address: account.email },
+      to: [recipient],
+      subject: input.subject || 'Unsubscribe',
+      bodyText: input.bodyText || 'Please unsubscribe me from this mailing list.',
+      bodyHtml: '',
+    });
+
+    await provider.connect();
+    const sent = await provider.send(mime);
+    return { ok: true, remoteId: sent.remoteId };
+  }
 }

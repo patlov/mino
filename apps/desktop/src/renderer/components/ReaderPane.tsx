@@ -685,65 +685,80 @@ function ConversationMessageCard({
         </div>
       </div>
 
-      {showUnsubscribeBanner && message.unsubscribe && (
-        <div
-          data-testid="unsubscribe-banner"
-          className="flex shrink-0 items-center justify-between gap-3 border-b border-black/[0.05] bg-[#FAFAFB] px-7 py-1.5 text-[12px] dark:border-white/[0.06] dark:bg-[#18191D]"
-        >
-          <div className="flex min-w-0 items-center gap-2 text-neutral-500 dark:text-[#8E9099]">
-            <svg
-              aria-hidden="true"
-              className="h-3.5 w-3.5 shrink-0 text-neutral-400 dark:text-[#6B6E78]"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.45"
-              strokeLinecap="round"
-              strokeLinejoin="round"
+      {showUnsubscribeBanner &&
+        message.unsubscribe &&
+        (() => {
+          const isSilentUnsub = message.unsubscribe.oneClick || Boolean(message.unsubscribe.mailto);
+          const bannerLabel = message.unsubscribe.oneClick
+            ? 'One-click unsubscribe available'
+            : message.unsubscribe.mailto
+              ? 'Silent unsubscribe available'
+              : 'Mailing list';
+          return (
+            <div
+              data-testid="unsubscribe-banner"
+              className="flex shrink-0 items-center justify-between gap-3 border-b border-black/[0.05] bg-[#FAFAFB] px-7 py-1.5 text-[12px] dark:border-white/[0.06] dark:bg-[#18191D]"
             >
-              <rect x="2" y="3.25" width="12" height="9.5" rx="1.5" />
-              <path d="m2.75 4.5 5.25 3.75 5.25-3.75" />
-            </svg>
-            <span className="truncate">
-              {message.unsubscribe.oneClick ? 'One-click unsubscribe available' : 'Mailing list'}
-            </span>
-          </div>
-
-          <button
-            type="button"
-            data-testid="unsubscribe-btn"
-            disabled={unsubscribing || unsubscribed}
-            onClick={() => void handleUnsubscribe()}
-            className={
-              unsubscribed
-                ? 'inline-flex h-6 shrink-0 items-center gap-1 rounded-[5px] bg-emerald-500/[0.1] px-2 text-[11.5px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-500/20 dark:bg-emerald-400/[0.12] dark:text-emerald-300 dark:ring-emerald-400/25'
-                : 'inline-flex h-6 shrink-0 items-center rounded-[5px] bg-white px-2.5 text-[11.5px] font-medium text-neutral-700 shadow-2xs ring-1 ring-black/[0.08] transition-colors hover:bg-neutral-50 hover:text-neutral-950 disabled:cursor-default disabled:opacity-55 dark:bg-white/[0.06] dark:text-[#D5D7DE] dark:shadow-none dark:ring-white/[0.1] dark:hover:bg-white/[0.1] dark:hover:text-white'
-            }
-          >
-            {unsubscribed ? (
-              <>
+              <div className="flex min-w-0 items-center gap-2 text-neutral-500 dark:text-[#8E9099]">
                 <svg
                   aria-hidden="true"
-                  className="h-3 w-3"
+                  className="h-3.5 w-3.5 shrink-0 text-neutral-400 dark:text-[#6B6E78]"
                   viewBox="0 0 16 16"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="1.8"
+                  strokeWidth="1.45"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 >
-                  <path d="m3.5 8.25 3 3 6-6.5" />
+                  <rect x="2" y="3.25" width="12" height="9.5" rx="1.5" />
+                  <path d="m2.75 4.5 5.25 3.75 5.25-3.75" />
                 </svg>
-                <span>Unsubscribed</span>
-              </>
-            ) : unsubscribing ? (
-              'Unsubscribing…'
-            ) : (
-              'Unsubscribe'
-            )}
-          </button>
-        </div>
-      )}
+                <span className="truncate">{bannerLabel}</span>
+              </div>
+
+              <button
+                type="button"
+                data-testid="unsubscribe-btn"
+                disabled={unsubscribing || unsubscribed}
+                title={
+                  isSilentUnsub
+                    ? 'Unsubscribe silently in the background'
+                    : 'Opens the sender’s unsubscribe page (silent one-click not advertised)'
+                }
+                onClick={() => void handleUnsubscribe()}
+                className={
+                  unsubscribed
+                    ? 'inline-flex h-6 shrink-0 items-center gap-1 rounded-[5px] bg-emerald-500/[0.1] px-2 text-[11.5px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-500/20 dark:bg-emerald-400/[0.12] dark:text-emerald-300 dark:ring-emerald-400/25'
+                    : 'inline-flex h-6 shrink-0 items-center rounded-[5px] bg-white px-2.5 text-[11.5px] font-medium text-neutral-700 shadow-2xs ring-1 ring-black/[0.08] transition-colors hover:bg-neutral-50 hover:text-neutral-950 disabled:cursor-default disabled:opacity-55 dark:bg-white/[0.06] dark:text-[#D5D7DE] dark:shadow-none dark:ring-white/[0.1] dark:hover:bg-white/[0.1] dark:hover:text-white'
+                }
+              >
+                {unsubscribed ? (
+                  <>
+                    <svg
+                      aria-hidden="true"
+                      className="h-3 w-3"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="m3.5 8.25 3 3 6-6.5" />
+                    </svg>
+                    <span>Unsubscribed</span>
+                  </>
+                ) : unsubscribing ? (
+                  'Unsubscribing…'
+                ) : isSilentUnsub ? (
+                  'Unsubscribe'
+                ) : (
+                  'Unsubscribe ↗'
+                )}
+              </button>
+            </div>
+          );
+        })()}
 
       {showingHtml && sanitized && !allowRemoteImages && sanitized.blockedRemoteImages > 0 && (
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-neutral-200 bg-neutral-50 px-6 py-2 text-[12.5px] text-neutral-600 dark:border-neutral-800 dark:bg-neutral-900/70 dark:text-neutral-300">

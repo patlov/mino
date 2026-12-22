@@ -55,6 +55,7 @@ export interface ParsedBody {
   bodyHtml: string | null;
   attachments: ParsedAttachment[];
   cidMap: Record<string, string>;
+  extraHeaders?: Record<string, string | string[]>;
 }
 
 export interface ImapFolderSyncState {
@@ -115,4 +116,5 @@ export interface MailProvider {
   ): Promise<{ remoteId: string; draftId?: string }>;
   deleteDraft?(remoteId: string): Promise<void>;
   searchRemote?(query: string, opts?: { limit?: number }): Promise<RawMessage[]>;
+  fetchUnsubscribeHeaders?(remoteId: string): Promise<Record<string, string | string[]>>;
 }

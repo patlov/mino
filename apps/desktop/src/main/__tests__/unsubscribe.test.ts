@@ -229,4 +229,75 @@ describe('executeUnsubscribe', () => {
     expect(result.method).toBe('none');
     expect(openExternal).not.toHaveBeenCalled();
   });
+
+  it('prefers silent mailto unsubscribe over opening browser when oneClick is false and sendMailto is provided', async () => {
+    const openExternal = vi.fn<(url: string) => Promise<void>>().mockResolvedValue();
+    const sendMailto = vi.fn().mockResolvedValue(undefined);
+
+    const result = await executeUnsubscribe(
+      {
+        url: 'https://shop.example.de/preferences',
+        mailto: 'mailto:unsub@shop.example.de?subject=remove%20me&body=stop',
+        oneClick: false,
+      },
+      { openExternal, sendMailto },
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      method: 'mailto',
+      message: 'Unsubscribe request sent',
+    });
+    expect(sendMailto).toHaveBeenCalledWith({
+      to: 'unsub@shop.example.de',
+      subject: 'remove me',
+      body: 'stop',
+    });
+    expect(openExternal).not.toHaveBeenCalled();
+  });
+
+  it('falls back from failed one-click POST to silent mailto before opening browser', async () => {
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(new Response('Error', { status: 500 }));
+    const openExternal = vi.fn<(url: string) => Promise<void>>().mockResolvedValue();
+    const sendMailto = vi.fn().mockResolvedValue(undefined);
+
+    const result = await executeUnsubscribe(
+      {
+        url: 'https://news.example.com/unsub',
+        mailto: 'mailto:unsub@news.example.com',
+        oneClick: true,
+      },
+      { fetchFn, openExternal, sendMailto },
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      method: 'mailto',
+      message: 'Unsubscribe request sent',
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(sendMailto).toHaveBeenCalledTimes(1);
+    expect(openExternal).not.toHaveBeenCalled();
+  });
+
+  it('falls back to browser URL if silent mailto sending fails', async () => {
+    const openExternal = vi.fn<(url: string) => Promise<void>>().mockResolvedValue();
+    const sendMailto = vi.fn().mockRejectedValue(new Error('SMTP offline'));
+
+    const result = await executeUnsubscribe(
+      {
+        url: 'https://shop.example.de/preferences',
+        mailto: 'mailto:unsub@shop.example.de',
+        oneClick: false,
+      },
+      { openExternal, sendMailto },
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      method: 'url',
+      message: 'Opened unsubscribe page in browser',
+    });
+    expect(openExternal).toHaveBeenCalledWith('https://shop.example.de/preferences');
+  });
 });
