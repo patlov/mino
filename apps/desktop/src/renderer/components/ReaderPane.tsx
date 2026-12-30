@@ -1,4 +1,4 @@
-import { type MutableRefObject, useEffect, useMemo, useRef, useState } from 'react';
+import { type MutableRefObject, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   BucketSource,
   CalendarInviteInfo,
@@ -11,6 +11,7 @@ import type {
   ThreadExtraction,
   ThreadListItem,
 } from '../../shared/ipc.js';
+import { splitPlainTextEmail } from '../lib/cleanEmailBody.js';
 import { buildReaderSrcDoc, sanitizeEmailHtml } from '../lib/sanitizeHtml.js';
 import { formatSnoozeUntil, getSnoozePresets } from '../lib/snoozePresets.js';
 import { useMailStore } from '../store.js';
@@ -136,17 +137,85 @@ const AVATAR_TONES = [
   'bg-violet-600/90 text-white dark:bg-violet-500/85',
 ];
 
-function estimateEmailHeightPx(message: MessageDetail, compactForReply: boolean): number | null {
-  const html = message.bodyHtml ?? '';
-  const text = message.bodyText ?? '';
+function getCalendarDayKey(timestampMs: number): string {
+  if (!timestampMs) return '';
+  const d = new Date(timestampMs);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+}
+
+function formatDayDivider(timestampMs: number): string {
+  if (!timestampMs) return '';
+  const date = new Date(timestampMs);
+  if (Number.isNaN(date.getTime())) return '';
+  const now = new Date();
+  const isToday =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (isToday) return 'Today';
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (
+    date.getFullYear() === yesterday.getFullYear() &&
+    date.getMonth() === yesterday.getMonth() &&
+    date.getDate() === yesterday.getDate()
+  ) {
+    return 'Yesterday';
+  }
+  return date.toLocaleDateString([], {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: date.getFullYear() !== now.getFullYear() ? 'numeric' : undefined,
+  });
+}
+
+function getShortSenderLabel(name: string, address: string, isSelf: boolean): string {
+  if (isSelf) return 'You';
+  const clean = name.trim();
+  if (clean) {
+    const first = clean.split(/\s+/)[0] ?? clean;
+    return first.length > 14 ? `${first.slice(0, 13)}…` : first;
+  }
+  const local = (address.split('@')[0] ?? 'Sender').trim();
+  return local.length > 14 ? `${local.slice(0, 13)}…` : local;
+}
+
+function formatCollapsedSnippet(message: MessageDetail): string {
+  const raw = message.snippet?.trim() || '';
+  if (raw && !raw.startsWith('>')) {
+    return raw;
+  }
+  if (message.bodyText) {
+    const cleaned = splitPlainTextEmail(message.bodyText).mainText.replace(/\s+/g, ' ').trim();
+    if (cleaned) return cleaned;
+  }
+  return raw || '(No preview)';
+}
+
+function estimateEmailHeightPx(
+  message: MessageDetail,
+  compactForReply: boolean,
+  effectiveHtml?: string | null,
+): number | null {
+  const html = effectiveHtml ?? message.bodyHtml ?? '';
+  const text = effectiveHtml ? '' : (message.bodyText ?? '');
   if (/<table|<img|style=.*height/i.test(html) || html.length > 2500) {
     return compactForReply ? 280 : null;
   }
-  const plain = text || html.replace(/<[^>]+>/g, '\n');
+  const plain =
+    text ||
+    html
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(?:p|div|li|h[1-6]|blockquote)>/gi, '\n')
+      .replace(/<[^>]+>/g, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
   const lines = plain
     .split(/\r?\n/)
     .reduce((count, line) => count + Math.max(1, Math.ceil(line.trim().length / 72)), 0);
-  const estimated = Math.max(130, Math.min(440, lines * 24 + 68));
+  const estimated = Math.max(108, Math.min(440, lines * 24 + 72));
   return compactForReply ? Math.min(estimated, 240) : estimated;
 }
 
@@ -429,21 +498,28 @@ function CalendarInviteCard({
 interface MessageCardProps {
   message: MessageDetail;
   isExpanded: boolean;
+  isSelf: boolean;
   canToggle: boolean;
   fillAvailableHeight: boolean;
   compactForReply?: boolean;
+  highlighted?: boolean;
+  cardRef?: (el: HTMLElement | null) => void;
   onToggleExpand: () => void;
 }
 
 function ConversationMessageCard({
   message,
   isExpanded,
+  isSelf,
   canToggle,
   fillAvailableHeight,
   compactForReply = false,
+  highlighted = false,
+  cardRef,
   onToggleExpand,
 }: MessageCardProps) {
   const [viewMode, setViewMode] = useState<'html' | 'text'>('html');
+  const [showQuoted, setShowQuoted] = useState(false);
   const [allowRemoteImagesOnce, setAllowRemoteImagesOnce] = useState(false);
   const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
   const [unsubscribing, setUnsubscribing] = useState(false);
@@ -476,8 +552,16 @@ function ConversationMessageCard({
     return sanitizeEmailHtml(message.bodyHtml, {
       allowRemoteImages,
       cidMap: message.cidMap ?? {},
+      hideQuoted: !showQuoted,
     });
-  }, [isExpanded, message.bodyHtml, message.cidMap, allowRemoteImages, showingHtml]);
+  }, [isExpanded, message.bodyHtml, message.cidMap, allowRemoteImages, showingHtml, showQuoted]);
+
+  const cleanedPlain = useMemo(() => {
+    if (!isExpanded || showingHtml || !message.bodyText) {
+      return null;
+    }
+    return splitPlainTextEmail(message.bodyText);
+  }, [isExpanded, showingHtml, message.bodyText]);
 
   const srcDoc = useMemo(() => {
     if (!sanitized) {
@@ -524,16 +608,29 @@ function ConversationMessageCard({
   }
 
   const initials = getInitials(message.fromName, senderAddress);
-  const avatarTone = getAvatarTone(senderAddress || senderName);
-  const estimatedHeight = estimateEmailHeightPx(message, compactForReply);
+  const avatarTone = isSelf
+    ? 'bg-[#5E6AD2]/15 text-[#4752B8] ring-1 ring-inset ring-[#5E6AD2]/20 dark:bg-[#717CE6]/22 dark:text-[#B8C0FF] dark:ring-[#717CE6]/30'
+    : getAvatarTone(senderAddress || senderName);
+  const estimatedHeight = estimateEmailHeightPx(message, compactForReply, sanitized?.html);
+
+  const collapsedAttachmentLabel =
+    message.attachments.length === 1
+      ? message.attachments[0]?.filename || '1 file'
+      : message.attachments.length > 1
+        ? `${message.attachments.length} files`
+        : null;
 
   if (!isExpanded) {
     return (
       <button
+        ref={cardRef}
         type="button"
+        data-testid={`message-row-${message.id}`}
         onClick={onToggleExpand}
         aria-expanded="false"
-        className="flex w-full shrink-0 items-center justify-between gap-3 border-b border-black/[0.05] px-7 py-2.5 text-left transition-colors hover:bg-black/[0.025] dark:border-white/[0.06] dark:hover:bg-white/[0.03]"
+        className={`flex w-full shrink-0 items-center justify-between gap-3 border-b border-black/[0.05] px-7 py-2.5 text-left transition-colors hover:bg-black/[0.025] dark:border-white/[0.06] dark:hover:bg-white/[0.03] ${
+          isSelf ? 'bg-[#F9FAFE]/60 dark:bg-[#171923]/65' : ''
+        }`}
       >
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <span
@@ -543,26 +640,31 @@ function ConversationMessageCard({
             {initials}
           </span>
           <span className="max-w-[180px] shrink-0 truncate text-[12.5px] font-medium text-neutral-800 dark:text-[#D5D7DE]">
-            {senderName}
+            {isSelf ? 'You' : senderName}
           </span>
           <span className="min-w-0 flex-1 truncate text-[12px] text-neutral-500 dark:text-[#8E9099]">
-            {message.snippet || '(No preview)'}
+            {formatCollapsedSnippet(message)}
           </span>
         </div>
-        <span className="flex shrink-0 items-center gap-1.5 tabular-nums text-[11px] text-neutral-500 dark:text-[#8E9099]">
-          {message.hasAttachments && (
-            <svg
-              aria-hidden="true"
-              className="h-3.5 w-3.5 shrink-0"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M13.5 7.5 7.75 13.25a3.5 3.5 0 0 1-4.95-4.95l6.1-6.1a2.25 2.25 0 0 1 3.18 3.18l-6.1 6.1a1 1 0 0 1-1.41-1.41L10.1 4.5" />
-            </svg>
+        <span className="flex shrink-0 items-center gap-2 tabular-nums text-[11px] text-neutral-500 dark:text-[#8E9099]">
+          {(collapsedAttachmentLabel || message.hasAttachments) && (
+            <span className="inline-flex max-w-[160px] items-center gap-1 rounded-[4px] bg-black/[0.045] px-1.5 py-0.5 text-[10.5px] font-medium text-neutral-600 dark:bg-white/[0.07] dark:text-[#A9ACB5]">
+              <svg
+                aria-hidden="true"
+                className="h-3 w-3 shrink-0"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M13.5 7.5 7.75 13.25a3.5 3.5 0 0 1-4.95-4.95l6.1-6.1a2.25 2.25 0 0 1 3.18 3.18l-6.1 6.1a1 1 0 0 1-1.41-1.41L10.1 4.5" />
+              </svg>
+              {collapsedAttachmentLabel && (
+                <span className="truncate">{collapsedAttachmentLabel}</span>
+              )}
+            </span>
           )}
           <time>{formatShortDate(message.date)}</time>
         </span>
@@ -572,7 +674,11 @@ function ConversationMessageCard({
 
   return (
     <article
-      className={`flex flex-col border-b border-black/[0.06] bg-white last:border-b-0 dark:border-white/[0.07] dark:bg-[#141518] ${
+      ref={cardRef}
+      data-testid={`message-card-${message.id}`}
+      className={`flex flex-col border-b border-black/[0.06] last:border-b-0 transition-shadow dark:border-white/[0.07] ${
+        isSelf ? 'bg-[#F9FAFE] dark:bg-[#171923]' : 'bg-white dark:bg-[#141518]'
+      } ${highlighted ? 'ring-2 ring-inset ring-[#5E6AD2]/45 dark:ring-[#717CE6]/55' : ''} ${
         fillAvailableHeight && estimatedHeight === null ? 'min-h-[380px] flex-1' : 'shrink-0'
       }`}
     >
@@ -586,7 +692,7 @@ function ConversationMessageCard({
               {initials}
             </span>
             <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[13px]">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px]">
                 {canToggle ? (
                   <button
                     type="button"
@@ -600,6 +706,11 @@ function ConversationMessageCard({
                 ) : (
                   <span className="font-semibold tracking-[-0.01em] text-neutral-900 dark:text-[#EDEDEF]">
                     {senderName}
+                  </span>
+                )}
+                {isSelf && (
+                  <span className="inline-flex items-center rounded-[4px] bg-[#5E6AD2]/10 px-1.5 py-[1px] text-[10.5px] font-medium text-[#4752B8] dark:bg-[#717CE6]/18 dark:text-[#A9B1FA]">
+                    You
                   </span>
                 )}
                 {message.fromName.trim() && senderAddress && (
@@ -822,26 +933,72 @@ function ConversationMessageCard({
 
       <div className={fillAvailableHeight ? 'flex min-h-0 flex-1 flex-col' : 'flex flex-col'}>
         {showingHtml ? (
-          <iframe
-            sandbox="allow-popups"
-            srcDoc={srcDoc}
-            style={estimatedHeight !== null ? { height: `${estimatedHeight}px` } : undefined}
-            className={
-              estimatedHeight !== null
-                ? 'w-full border-0'
-                : fillAvailableHeight
-                  ? 'min-h-[360px] w-full flex-1 border-0'
-                  : sanitized?.isRichHtml
-                    ? 'h-[640px] w-full border-0'
-                    : 'h-[400px] w-full border-0'
-            }
-            title={`Email body from ${senderName}`}
-          />
+          <>
+            <iframe
+              sandbox="allow-popups"
+              srcDoc={srcDoc}
+              style={estimatedHeight !== null ? { height: `${estimatedHeight}px` } : undefined}
+              className={
+                estimatedHeight !== null
+                  ? 'w-full border-0'
+                  : fillAvailableHeight
+                    ? 'min-h-[360px] w-full flex-1 border-0'
+                    : sanitized?.isRichHtml
+                      ? 'h-[640px] w-full border-0'
+                      : 'h-[400px] w-full border-0'
+              }
+              title={`Email body from ${senderName}`}
+            />
+            {sanitized?.hasQuotedHtml && (
+              <div className="shrink-0 px-7 pb-4">
+                <button
+                  type="button"
+                  data-testid="toggle-quoted-btn"
+                  onClick={() => setShowQuoted((prev) => !prev)}
+                  aria-expanded={showQuoted}
+                  className="inline-flex h-6 items-center gap-1.5 rounded-[5px] bg-black/[0.045] px-2 text-[11px] font-medium text-neutral-500 transition-colors hover:bg-black/[0.08] hover:text-neutral-800 dark:bg-white/[0.06] dark:text-[#8E9099] dark:hover:bg-white/[0.1] dark:hover:text-[#E4E5E9]"
+                >
+                  <span aria-hidden="true" className="tracking-[0.12em]">
+                    •••
+                  </span>
+                  <span>{showQuoted ? 'Hide quoted history' : 'Show quoted history'}</span>
+                </button>
+              </div>
+            )}
+          </>
         ) : (
           <div className="max-w-[736px] px-7 py-5">
-            <pre className="whitespace-pre-wrap break-words font-sans text-[13.5px] leading-[1.65] text-neutral-800 dark:text-[#E4E5E9]">
-              {message.bodyText || '(Empty message)'}
-            </pre>
+            <div className="whitespace-pre-wrap break-words text-[13.5px] leading-[1.65] text-neutral-800 dark:text-[#E4E5E9]">
+              {cleanedPlain ? cleanedPlain.mainText : message.bodyText || '(Empty message)'}
+            </div>
+            {cleanedPlain?.hiddenText && (
+              <div className="mt-3">
+                <button
+                  type="button"
+                  data-testid="toggle-quoted-btn"
+                  onClick={() => setShowQuoted((prev) => !prev)}
+                  aria-expanded={showQuoted}
+                  className="inline-flex h-6 items-center gap-1.5 rounded-[5px] bg-black/[0.045] px-2 text-[11px] font-medium text-neutral-500 transition-colors hover:bg-black/[0.08] hover:text-neutral-800 dark:bg-white/[0.06] dark:text-[#8E9099] dark:hover:bg-white/[0.1] dark:hover:text-[#E4E5E9]"
+                >
+                  <span aria-hidden="true" className="tracking-[0.12em]">
+                    •••
+                  </span>
+                  <span>
+                    {showQuoted
+                      ? `Hide ${cleanedPlain.hiddenLabel}`
+                      : `Show ${cleanedPlain.hiddenLabel}`}
+                  </span>
+                </button>
+                {showQuoted && (
+                  <div
+                    data-testid="expanded-quoted-text"
+                    className="mt-2.5 whitespace-pre-wrap break-words border-l-2 border-black/[0.1] pl-3 text-[12.5px] leading-[1.55] text-neutral-500 dark:border-white/[0.12] dark:text-[#8E9099]"
+                  >
+                    {cleanedPlain.hiddenText}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -1163,6 +1320,111 @@ function IntelligenceStrip({
   );
 }
 
+interface ReaderActionButtonProps {
+  label: string;
+  shortcut?: string;
+  onClick: () => void;
+  disabled?: boolean;
+  active?: boolean;
+  tone?: 'default' | 'accent' | 'amber' | 'danger';
+  tooltipAlign?: 'left' | 'center' | 'right';
+  hideTooltip?: boolean;
+  ariaPressed?: boolean;
+  ariaExpanded?: boolean;
+  ariaHaspopup?: 'dialog' | 'menu';
+  testId?: string;
+  children: ReactNode;
+}
+
+function ReaderActionButton({
+  label,
+  shortcut,
+  onClick,
+  disabled = false,
+  active = false,
+  tone = 'default',
+  tooltipAlign = 'center',
+  hideTooltip = false,
+  ariaPressed,
+  ariaExpanded,
+  ariaHaspopup,
+  testId,
+  children,
+}: ReaderActionButtonProps) {
+  let toneClasses: string;
+  if (active) {
+    switch (tone) {
+      case 'amber':
+        toneClasses =
+          'bg-amber-500/14 text-amber-500 hover:bg-amber-500/20 dark:bg-amber-400/16 dark:text-amber-400';
+        break;
+      case 'accent':
+        toneClasses = 'bg-[#5E6AD2]/16 text-[#4752B8] dark:bg-[#717CE6]/24 dark:text-[#C0C6FF]';
+        break;
+      default:
+        toneClasses = 'bg-black/[0.08] text-neutral-950 dark:bg-white/[0.12] dark:text-white';
+        break;
+    }
+  } else {
+    switch (tone) {
+      case 'accent':
+        toneClasses =
+          'text-[#5E6AD2] hover:bg-[#5E6AD2]/12 hover:text-[#4752B8] dark:text-[#8B95F6] dark:hover:bg-[#717CE6]/18 dark:hover:text-[#B8C0FF]';
+        break;
+      case 'amber':
+        toneClasses =
+          'text-neutral-500 hover:bg-amber-500/12 hover:text-amber-700 dark:text-[#8E9099] dark:hover:bg-amber-500/15 dark:hover:text-amber-300';
+        break;
+      case 'danger':
+        toneClasses =
+          'text-neutral-500 hover:bg-red-500/10 hover:text-red-600 dark:text-[#8E9099] dark:hover:bg-red-500/15 dark:hover:text-red-400';
+        break;
+      default:
+        toneClasses =
+          'text-neutral-500 hover:bg-black/[0.05] hover:text-neutral-950 dark:text-[#8E9099] dark:hover:bg-white/[0.07] dark:hover:text-white';
+        break;
+    }
+  }
+
+  const alignClass =
+    tooltipAlign === 'left'
+      ? 'left-0'
+      : tooltipAlign === 'right'
+        ? 'right-0'
+        : 'left-1/2 -translate-x-1/2';
+
+  return (
+    <span className="group/tip relative inline-flex">
+      <button
+        type="button"
+        data-testid={testId}
+        onClick={onClick}
+        disabled={disabled}
+        aria-label={label}
+        aria-pressed={ariaPressed}
+        aria-expanded={ariaExpanded}
+        aria-haspopup={ariaHaspopup}
+        className={`inline-flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors disabled:cursor-default disabled:opacity-40 ${toneClasses}`}
+      >
+        {children}
+      </button>
+      {!hideTooltip && !disabled && (
+        <span
+          role="tooltip"
+          className={`pointer-events-none absolute top-full z-40 mt-1.5 inline-flex items-center gap-1.5 whitespace-nowrap rounded-[6px] bg-neutral-900 px-2 py-1 text-[11px] font-medium leading-none text-white opacity-0 shadow-[0_4px_12px_rgba(0,0,0,0.18)] transition-all duration-100 ease-out delay-75 -translate-y-0.5 group-hover/tip:translate-y-0 group-hover/tip:opacity-100 group-focus-within/tip:translate-y-0 group-focus-within/tip:opacity-100 dark:bg-[#26272D] dark:text-[#F4F5F8] dark:shadow-[0_6px_18px_rgba(0,0,0,0.55)] dark:ring-1 dark:ring-white/[0.12] ${alignClass}`}
+        >
+          <span>{label}</span>
+          {shortcut && (
+            <kbd className="rounded bg-white/[0.16] px-1 py-[2px] font-mono text-[9.5px] leading-none text-white/85 dark:bg-white/[0.1] dark:text-[#C5C7D0]">
+              {shortcut}
+            </kbd>
+          )}
+        </span>
+      )}
+    </span>
+  );
+}
+
 interface ThreadViewProps {
   threadId: number;
   summary: ThreadListItem | null;
@@ -1190,6 +1452,19 @@ function ThreadView({
   const [customSnoozeValue, setCustomSnoozeValue] = useState('');
   const [isSnoozing, setIsSnoozing] = useState(false);
   const [expandedOverrides, setExpandedOverrides] = useState<Record<number, boolean>>({});
+  const [middleExpanded, setMiddleExpanded] = useState(false);
+  const [focusedMessageId, setFocusedMessageId] = useState<number | null>(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<number | null>(null);
+  const messageRefs = useRef<Map<number, HTMLElement>>(new Map());
+  const highlightTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
 
   const activeView = useMailStore((s) => s.activeView);
   const archiveThreads = useMailStore((s) => s.archiveThreads);
@@ -1296,9 +1571,70 @@ function ThreadView({
   });
 
   const expandedCount = expandedStates.filter(Boolean).length;
+  const allExpanded = messages.length > 0 && expandedCount === messages.length;
   const latestMessage = messages.length > 0 ? messages[messages.length - 1] : null;
+  const activeTimelineMessageId = focusedMessageId ?? latestMessage?.id ?? null;
   const showInlineComposer = Boolean(composer && composer.inlineThreadId === threadId);
   const isDraftingReply = detail !== null && draftingReplyThreadId === detail.id;
+
+  const isSelfMessage = (msg: MessageDetail): boolean =>
+    selfAddresses.has(msg.fromAddr.trim().toLowerCase());
+
+  const hasMiddleBundle = messages.length >= 4 && !middleExpanded;
+  const bundledMiddleMessages = hasMiddleBundle ? messages.slice(1, messages.length - 2) : [];
+  const bundledAttachmentCount = bundledMiddleMessages.reduce(
+    (sum, m) => sum + (m.attachments.length || (m.hasAttachments ? 1 : 0)),
+    0,
+  );
+  const bundledDateSpan =
+    bundledMiddleMessages.length > 0
+      ? (() => {
+          const first = formatShortDate(bundledMiddleMessages[0]?.date ?? 0);
+          const last = formatShortDate(
+            bundledMiddleMessages[bundledMiddleMessages.length - 1]?.date ?? 0,
+          );
+          if (!first && !last) return '';
+          return first === last ? first : `${first} – ${last}`;
+        })()
+      : '';
+
+  function handleJumpToMessage(msgId: number, index: number) {
+    if (hasMiddleBundle && index >= 1 && index <= messages.length - 3) {
+      setMiddleExpanded(true);
+    }
+    setExpandedOverrides((prev) => ({ ...prev, [msgId]: true }));
+    setFocusedMessageId(msgId);
+    setHighlightedMessageId(msgId);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedMessageId(null);
+    }, 1600);
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        messageRefs.current.get(msgId)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+    });
+  }
+
+  function handleToggleExpandAll() {
+    if (allExpanded) {
+      const next: Record<number, boolean> = {};
+      messages.forEach((m, i) => {
+        next[m.id] = i === messages.length - 1;
+      });
+      setExpandedOverrides(next);
+      setMiddleExpanded(false);
+    } else {
+      const next: Record<number, boolean> = {};
+      for (const m of messages) {
+        next[m.id] = true;
+      }
+      setExpandedOverrides(next);
+      setMiddleExpanded(true);
+    }
+  }
 
   const snoozedUntil = detail?.snoozedUntil ?? summary?.snoozedUntil ?? null;
   const isSnoozed = activeView === 'snoozed' || Boolean(snoozedUntil && snoozedUntil > Date.now());
@@ -1363,13 +1699,12 @@ function ThreadView({
   }
 
   const unsnoozeButton = (
-    <button
-      type="button"
-      data-testid="reader-unsnooze"
+    <ReaderActionButton
+      testId="reader-unsnooze"
+      label="Unsnooze — move back to Inbox"
+      tone="accent"
+      active
       onClick={() => void unsnoozeThreads([threadId])}
-      aria-label="Unsnooze"
-      title="Unsnooze — move back to Inbox"
-      className="inline-flex h-7 items-center gap-1.5 rounded-[6px] bg-[#5E6AD2]/10 px-2.5 text-[12px] font-medium text-[#4752B8] transition-colors hover:bg-[#5E6AD2]/18 dark:bg-[#717CE6]/18 dark:text-[#A9B1FA] dark:hover:bg-[#717CE6]/28"
     >
       <svg
         aria-hidden="true"
@@ -1384,90 +1719,175 @@ function ThreadView({
         <circle cx="8" cy="8" r="5.75" />
         <path d="M8 4.75V8l2.25 1.5" />
       </svg>
-      <span>Unsnooze</span>
-    </button>
+    </ReaderActionButton>
+  );
+
+  const restoreInboxIcon = (
+    <svg
+      aria-hidden="true"
+      className="h-3.5 w-3.5"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M2.25 9.25h3.25l1 1.5h3l1-1.5h3.25" />
+      <path d="M3.25 3.5h9.5l1 5.75v3a1 1 0 0 1-1 1h-9.5a1 1 0 0 1-1-1v-3l1-5.75Z" />
+      <path d="M8 5.25v3m0 0-1.5-1.5M8 8.25l1.5-1.5" />
+    </svg>
   );
 
   return (
     <>
-      <header className="shrink-0 border-b border-black/[0.06] bg-white px-7 py-4 dark:border-white/[0.07] dark:bg-[#141518]">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <h1 className="text-[17px] font-semibold leading-snug tracking-[-0.02em] text-neutral-950 dark:text-[#F4F5F8]">
-              {subject || '(No subject)'}
-            </h1>
-            <div className="mt-1.5 flex flex-wrap items-center gap-2">
-              <span
-                className={`inline-flex items-center rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium ${
-                  bucket === 'personal'
-                    ? 'bg-[#5E6AD2]/10 text-[#4752B8] dark:bg-[#717CE6]/18 dark:text-[#A9B1FA]'
-                    : 'bg-black/[0.05] text-neutral-600 dark:bg-white/[0.07] dark:text-[#9A9CA5]'
-                }`}
+      <header className="shrink-0 border-b border-black/[0.06] bg-white dark:border-white/[0.07] dark:bg-[#141518]">
+        <div
+          data-testid="reader-toolbar"
+          className="flex items-center justify-between gap-2 border-b border-black/[0.05] px-6 py-1.5 dark:border-white/[0.06]"
+        >
+          <div className="flex shrink-0 items-center gap-0.5">
+            <ReaderActionButton
+              testId="reader-reply"
+              label="Reply"
+              shortcut="R"
+              tooltipAlign="left"
+              disabled={!latestMessage}
+              active={showInlineComposer && composer?.mode === 'reply'}
+              onClick={() => {
+                if (latestMessage) {
+                  void openReplyComposer(latestMessage.id, 'reply');
+                }
+              }}
+            >
+              <svg
+                aria-hidden="true"
+                className="h-3.5 w-3.5"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
               >
-                {bucketTitle}
-              </span>
-              {isSnoozed && snoozedUntil && (
-                <span className="inline-flex items-center gap-1 rounded-[5px] bg-amber-500/[0.1] px-1.5 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-inset ring-amber-500/20 dark:bg-amber-400/[0.12] dark:text-amber-300 dark:ring-amber-400/22">
-                  <svg
-                    aria-hidden="true"
-                    className="h-3 w-3 shrink-0"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <circle cx="8" cy="8" r="5.75" />
-                    <path d="M8 4.75V8l2.25 1.5" />
-                  </svg>
-                  <span>Snoozed until {formatSnoozeUntil(snoozedUntil)}</span>
-                </span>
-              )}
-              {messages.length > 1 && (
-                <span className="tabular-nums text-[11.5px] text-neutral-400 dark:text-[#6B6E78]">
-                  {messages.length} messages
-                </span>
-              )}
-            </div>
+                <path d="M6.5 4.25 2.75 8l3.75 3.75" />
+                <path d="M3 8h6.25a4 4 0 0 1 4 4v.5" />
+              </svg>
+            </ReaderActionButton>
+
+            <ReaderActionButton
+              testId="reader-reply-all"
+              label="Reply all"
+              shortcut="A"
+              tooltipAlign="left"
+              disabled={!latestMessage}
+              active={showInlineComposer && composer?.mode === 'reply-all'}
+              onClick={() => {
+                if (latestMessage) {
+                  void openReplyComposer(latestMessage.id, 'reply-all');
+                }
+              }}
+            >
+              <svg
+                aria-hidden="true"
+                className="h-3.5 w-3.5"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.45"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M5.5 4.25 2 7.75l3.5 3.5" />
+                <path d="M8.5 4.25 5 7.75l3.5 3.5" />
+                <path d="M5.25 7.75h4.5a3.75 3.75 0 0 1 3.75 3.75v.75" />
+              </svg>
+            </ReaderActionButton>
+
+            <ReaderActionButton
+              testId="reader-forward"
+              label="Forward"
+              shortcut="F"
+              disabled={!latestMessage}
+              active={showInlineComposer && composer?.mode === 'forward'}
+              onClick={() => {
+                if (latestMessage) {
+                  void openReplyComposer(latestMessage.id, 'forward');
+                }
+              }}
+            >
+              <svg
+                aria-hidden="true"
+                className="h-3.5 w-3.5"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M9.5 4.25 13.25 8 9.5 11.75" />
+                <path d="M13 8H6.75a4 4 0 0 0-4 4v.5" />
+              </svg>
+            </ReaderActionButton>
+
+            <ReaderActionButton
+              testId="reader-draft-reply"
+              label={isDraftingReply ? 'Drafting reply…' : 'Draft reply'}
+              tone="accent"
+              active={isDraftingReply}
+              disabled={!latestMessage || !detail || isDraftingReply}
+              onClick={() => {
+                if (latestMessage && detail) {
+                  void openSmartDraftReply(latestMessage.id, detail.id);
+                }
+              }}
+            >
+              <svg
+                aria-hidden="true"
+                className={`h-3.5 w-3.5 ${isDraftingReply ? 'animate-pulse' : ''}`}
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M8 2.25 9.25 6l3.75 1.25-3.75 1.25L8 12.25 6.75 8.5 3 7.25 6.75 6 8 2.25Z" />
+                <path d="M12.5 11.25v2.25M11.375 12.375h2.25" />
+              </svg>
+            </ReaderActionButton>
           </div>
 
           <div ref={controlsRef} className="relative flex shrink-0 items-center gap-0.5">
             {activeView === 'spam' ? (
-              <button
-                type="button"
-                data-testid="reader-not-junk"
+              <ReaderActionButton
+                testId="reader-not-junk"
+                label="Not junk — move to Inbox"
+                tone="accent"
+                active
                 onClick={() => void restoreThreadsToInbox([threadId])}
-                aria-label="Not junk"
-                title="Not junk — move back to Inbox"
-                className="inline-flex h-7 items-center gap-1.5 rounded-[6px] bg-[#5E6AD2]/10 px-2.5 text-[12px] font-medium text-[#4752B8] transition-colors hover:bg-[#5E6AD2]/18 dark:bg-[#717CE6]/18 dark:text-[#A9B1FA] dark:hover:bg-[#717CE6]/28"
               >
-                <span>Not junk</span>
-              </button>
+                {restoreInboxIcon}
+              </ReaderActionButton>
             ) : activeView === 'trash' || activeView === 'archive' ? (
-              <button
-                type="button"
-                data-testid="reader-restore-inbox"
+              <ReaderActionButton
+                testId="reader-restore-inbox"
+                label={activeView === 'trash' ? 'Restore to Inbox' : 'Move to Inbox'}
+                tone="accent"
+                active
                 onClick={() => void restoreThreadsToInbox([threadId])}
-                aria-label={activeView === 'trash' ? 'Restore to Inbox' : 'Move to Inbox'}
-                title={
-                  activeView === 'trash'
-                    ? 'Restore conversation back to Inbox'
-                    : 'Move conversation back to Inbox'
-                }
-                className="inline-flex h-7 items-center gap-1.5 rounded-[6px] bg-[#5E6AD2]/10 px-2.5 text-[12px] font-medium text-[#4752B8] transition-colors hover:bg-[#5E6AD2]/18 dark:bg-[#717CE6]/18 dark:text-[#A9B1FA] dark:hover:bg-[#717CE6]/28"
               >
-                <span>{activeView === 'trash' ? 'Restore to Inbox' : 'Move to Inbox'}</span>
-              </button>
+                {restoreInboxIcon}
+              </ReaderActionButton>
             ) : activeView === 'snoozed' ? (
               unsnoozeButton
             ) : (
-              <button
-                type="button"
+              <ReaderActionButton
+                testId="reader-archive"
+                label="Archive"
+                shortcut="E"
                 onClick={() => void archiveThreads([threadId])}
-                aria-label="Archive"
-                title="Archive (E)"
-                className="inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2 text-[12px] font-medium text-neutral-600 transition-colors hover:bg-black/[0.05] hover:text-neutral-950 dark:text-[#9A9CA5] dark:hover:bg-white/[0.07] dark:hover:text-white"
               >
                 <svg
                   aria-hidden="true"
@@ -1483,26 +1903,21 @@ function ThreadView({
                   <path d="M3 5.5v7a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-7" />
                   <path d="M6.25 8.75h3.5" />
                 </svg>
-                <span>Archive</span>
-              </button>
+              </ReaderActionButton>
             )}
 
             {isSnoozed && activeView !== 'snoozed' ? (
               unsnoozeButton
             ) : !isSnoozed && activeView !== 'trash' && activeView !== 'spam' ? (
-              <button
-                type="button"
-                data-testid="reader-snooze-trigger"
+              <ReaderActionButton
+                testId="reader-snooze-trigger"
+                label="Snooze"
+                shortcut="H"
+                active={openPopover === 'snooze'}
+                hideTooltip={openPopover === 'snooze'}
+                ariaExpanded={openPopover === 'snooze'}
+                ariaHaspopup="dialog"
                 onClick={handleToggleSnoozePopover}
-                aria-expanded={openPopover === 'snooze'}
-                aria-haspopup="dialog"
-                aria-label="Snooze"
-                title="Snooze / Remind me later (H)"
-                className={`inline-flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors ${
-                  openPopover === 'snooze'
-                    ? 'bg-black/[0.08] text-neutral-950 dark:bg-white/[0.12] dark:text-white'
-                    : 'text-neutral-500 hover:bg-black/[0.05] hover:text-neutral-900 dark:text-[#8E9099] dark:hover:bg-white/[0.07] dark:hover:text-white'
-                }`}
               >
                 <svg
                   aria-hidden="true"
@@ -1517,20 +1932,17 @@ function ThreadView({
                   <circle cx="8" cy="8" r="5.75" />
                   <path d="M8 4.75V8l2.25 1.5" />
                 </svg>
-              </button>
+              </ReaderActionButton>
             ) : null}
 
-            <button
-              type="button"
+            <ReaderActionButton
+              testId="reader-star"
+              label={isStarred ? 'Remove star' : 'Star'}
+              shortcut="S"
+              tone={isStarred ? 'amber' : 'default'}
+              active={isStarred}
+              ariaPressed={isStarred}
               onClick={() => void starThreads([threadId], !isStarred)}
-              aria-label={isStarred ? 'Unstar' : 'Star'}
-              aria-pressed={isStarred}
-              title={isStarred ? 'Remove star (S)' : 'Star (S)'}
-              className={`inline-flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors ${
-                isStarred
-                  ? 'bg-amber-500/12 text-amber-500 hover:bg-amber-500/20 dark:bg-amber-400/15 dark:text-amber-400'
-                  : 'text-neutral-500 hover:bg-black/[0.05] hover:text-neutral-900 dark:text-[#8E9099] dark:hover:bg-white/[0.07] dark:hover:text-white'
-              }`}
             >
               <svg
                 aria-hidden="true"
@@ -1544,14 +1956,13 @@ function ThreadView({
               >
                 <path d="m8 2.2 1.76 3.56 3.94.57-2.85 2.78.67 3.92L8 11.18l-3.52 1.85.67-3.92L2.3 6.33l3.94-.57L8 2.2Z" />
               </svg>
-            </button>
+            </ReaderActionButton>
 
-            <button
-              type="button"
+            <ReaderActionButton
+              testId="reader-toggle-read"
+              label={isUnread ? 'Mark as read' : 'Mark as unread'}
+              shortcut="U"
               onClick={() => void markThreadsRead([threadId], isUnread)}
-              aria-label={isUnread ? 'Mark as read' : 'Mark as unread'}
-              title={isUnread ? 'Mark as read (U)' : 'Mark as unread (U)'}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-neutral-500 transition-colors hover:bg-black/[0.05] hover:text-neutral-900 dark:text-[#8E9099] dark:hover:bg-white/[0.07] dark:hover:text-white"
             >
               <svg
                 aria-hidden="true"
@@ -1575,16 +1986,14 @@ function ThreadView({
                   </>
                 )}
               </svg>
-            </button>
+            </ReaderActionButton>
 
             {activeView !== 'spam' && activeView !== 'trash' && (
-              <button
-                type="button"
-                data-testid="reader-mark-junk"
+              <ReaderActionButton
+                testId="reader-mark-junk"
+                label="Mark as junk"
+                tone="amber"
                 onClick={() => void markThreadsSpam([threadId])}
-                aria-label="Mark as junk"
-                title="Mark as junk"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-neutral-500 transition-colors hover:bg-amber-500/12 hover:text-amber-700 dark:text-[#8E9099] dark:hover:bg-amber-500/15 dark:hover:text-amber-300"
               >
                 <svg
                   aria-hidden="true"
@@ -1600,16 +2009,16 @@ function ThreadView({
                   <path d="M8 5.75v2.75" />
                   <circle cx="8" cy="10.75" r="0.55" fill="currentColor" stroke="none" />
                 </svg>
-              </button>
+              </ReaderActionButton>
             )}
 
             {activeView !== 'trash' && (
-              <button
-                type="button"
+              <ReaderActionButton
+                testId="reader-delete"
+                label="Delete"
+                shortcut="#"
+                tone="danger"
                 onClick={() => void trashThreads([threadId])}
-                aria-label="Delete"
-                title="Delete (#)"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-neutral-500 transition-colors hover:bg-red-500/10 hover:text-red-600 dark:text-[#8E9099] dark:hover:bg-red-500/15 dark:hover:text-red-400"
               >
                 <svg
                   aria-hidden="true"
@@ -1625,16 +2034,15 @@ function ThreadView({
                   <path d="M6 4.25V3a.75.75 0 0 1 .75-.75h2.5A.75.75 0 0 1 10 3v1.25" />
                   <path d="M4.25 4.25 4.9 12.6a1 1 0 0 0 1 .9h4.2a1 1 0 0 0 1-.9l.65-8.35" />
                 </svg>
-              </button>
+              </ReaderActionButton>
             )}
 
-            <button
-              type="button"
-              data-testid="reader-print-btn"
+            <ReaderActionButton
+              testId="reader-print-btn"
+              label="Print / Save PDF"
+              shortcut="⌘P"
+              tooltipAlign="right"
               onClick={() => void printThread(threadId)}
-              aria-label="Print conversation"
-              title="Print / Save PDF (⌘P)"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-neutral-500 transition-colors hover:bg-black/[0.05] hover:text-neutral-900 dark:text-[#8E9099] dark:hover:bg-white/[0.07] dark:hover:text-white"
             >
               <svg
                 aria-hidden="true"
@@ -1650,55 +2058,52 @@ function ThreadView({
                 <path d="M4.5 11.25H3a1 1 0 0 1-1-1v-3.5A1.25 1.25 0 0 1 3.25 5.5h9.5A1.25 1.25 0 0 1 14 6.75v3.5a1 1 0 0 1-1 1h-1.5" />
                 <rect x="4.5" y="9.25" width="7" height="4.5" rx="0.5" />
               </svg>
-            </button>
+            </ReaderActionButton>
 
             <span
               aria-hidden="true"
               className="mx-1 h-4 w-px bg-black/[0.08] dark:bg-white/[0.09]"
             />
 
-            <button
-              type="button"
+            <ReaderActionButton
+              testId="reader-why"
+              label="Why is this here?"
+              tooltipAlign="right"
+              active={openPopover === 'why'}
+              hideTooltip={openPopover === 'why'}
+              ariaExpanded={openPopover === 'why'}
+              ariaHaspopup="dialog"
               onClick={() => setOpenPopover((prev) => (prev === 'why' ? null : 'why'))}
-              aria-expanded={openPopover === 'why'}
-              aria-haspopup="dialog"
-              title="Why is this here?"
-              className={`inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[12px] font-semibold transition-colors ${
-                openPopover === 'why'
-                  ? 'bg-black/[0.08] text-neutral-950 dark:bg-white/[0.12] dark:text-white'
-                  : 'text-neutral-500 hover:bg-black/[0.05] hover:text-neutral-900 dark:text-[#8E9099] dark:hover:bg-white/[0.07] dark:hover:text-white'
-              }`}
             >
-              ?
-            </button>
+              <span className="text-[12px] font-semibold leading-none">?</span>
+            </ReaderActionButton>
 
-            <button
-              type="button"
-              onClick={() => setOpenPopover((prev) => (prev === 'move' ? null : 'move'))}
+            <ReaderActionButton
+              testId="reader-move"
+              label="Move sender to…"
+              shortcut="M"
+              tooltipAlign="right"
               disabled={!primarySenderAddr}
-              aria-expanded={openPopover === 'move'}
-              aria-haspopup="dialog"
-              title="Move sender to… (M)"
-              className={`inline-flex h-7 items-center gap-1 rounded-[6px] px-2 text-[12px] font-medium transition-colors disabled:cursor-default disabled:opacity-45 ${
-                openPopover === 'move'
-                  ? 'bg-black/[0.08] text-neutral-950 dark:bg-white/[0.12] dark:text-white'
-                  : 'text-neutral-600 hover:bg-black/[0.05] hover:text-neutral-950 dark:text-[#9A9CA5] dark:hover:bg-white/[0.07] dark:hover:text-white'
-              }`}
+              active={openPopover === 'move'}
+              hideTooltip={openPopover === 'move'}
+              ariaExpanded={openPopover === 'move'}
+              ariaHaspopup="dialog"
+              onClick={() => setOpenPopover((prev) => (prev === 'move' ? null : 'move'))}
             >
-              <span>Move to…</span>
               <svg
                 aria-hidden="true"
-                className="h-3 w-3 text-neutral-400"
+                className="h-3.5 w-3.5"
                 viewBox="0 0 16 16"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="1.6"
+                strokeWidth="1.5"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               >
-                <path d="m4 6 4 4 4-4" />
+                <path d="M2.25 4.25a1 1 0 0 1 1-1h3l1.35 1.5h5.15a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-9.5a1 1 0 0 1-1-1v-7.5Z" />
+                <path d="M6.25 8.75h3.5M8.25 7.25 9.75 8.75l-1.5 1.5" />
               </svg>
-            </button>
+            </ReaderActionButton>
 
             {openPopover === 'snooze' && (
               <div
@@ -1878,6 +2283,111 @@ function ThreadView({
             )}
           </div>
         </div>
+
+        <div className="px-7 py-3.5">
+          <h1 className="text-[17px] font-semibold leading-snug tracking-[-0.02em] text-neutral-950 dark:text-[#F4F5F8]">
+            {subject || '(No subject)'}
+          </h1>
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            <span
+              className={`inline-flex items-center rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium ${
+                bucket === 'personal'
+                  ? 'bg-[#5E6AD2]/10 text-[#4752B8] dark:bg-[#717CE6]/18 dark:text-[#A9B1FA]'
+                  : 'bg-black/[0.05] text-neutral-600 dark:bg-white/[0.07] dark:text-[#9A9CA5]'
+              }`}
+            >
+              {bucketTitle}
+            </span>
+            {isSnoozed && snoozedUntil && (
+              <span className="inline-flex items-center gap-1 rounded-[5px] bg-amber-500/[0.1] px-1.5 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-inset ring-amber-500/20 dark:bg-amber-400/[0.12] dark:text-amber-300 dark:ring-amber-400/22">
+                <svg
+                  aria-hidden="true"
+                  className="h-3 w-3 shrink-0"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <circle cx="8" cy="8" r="5.75" />
+                  <path d="M8 4.75V8l2.25 1.5" />
+                </svg>
+                <span>Snoozed until {formatSnoozeUntil(snoozedUntil)}</span>
+              </span>
+            )}
+            {messages.length > 1 && (
+              <>
+                <span className="tabular-nums text-[11.5px] text-neutral-400 dark:text-[#6B6E78]">
+                  {messages.length} messages
+                </span>
+                <button
+                  type="button"
+                  data-testid="toggle-expand-all"
+                  onClick={handleToggleExpandAll}
+                  className="rounded-[4px] px-1.5 py-0.5 text-[11px] font-medium text-neutral-500 transition-colors hover:bg-black/[0.05] hover:text-neutral-900 dark:text-[#8E9099] dark:hover:bg-white/[0.07] dark:hover:text-[#E4E5E9]"
+                >
+                  {allExpanded ? 'Collapse earlier' : 'Expand all'}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {messages.length >= 4 && (
+          <nav
+            data-testid="thread-timeline"
+            aria-label="Conversation timeline"
+            className="flex items-center gap-1.5 overflow-x-auto border-t border-black/[0.05] bg-[#FAFAFB]/70 px-7 py-2 dark:border-white/[0.06] dark:bg-[#111216]/70"
+          >
+            {messages.map((msg, index) => {
+              const self = isSelfMessage(msg);
+              const isCurrent = msg.id === activeTimelineMessageId;
+              const hasAtt = msg.hasAttachments || msg.attachments.length > 0;
+              const attTitle =
+                msg.attachments.length > 0
+                  ? ` · ${msg.attachments.map((a) => a.filename || 'attachment').join(', ')}`
+                  : hasAtt
+                    ? ' · Attachment'
+                    : '';
+              return (
+                <button
+                  key={msg.id}
+                  type="button"
+                  data-testid={`timeline-turn-${index + 1}`}
+                  onClick={() => handleJumpToMessage(msg.id, index)}
+                  aria-current={isCurrent ? 'step' : undefined}
+                  title={`#${index + 1} ${self ? 'You' : msg.fromName || msg.fromAddr} (${formatFullDate(msg.date)})${attTitle}`}
+                  className={`inline-flex h-6 shrink-0 items-center gap-1.5 rounded-[5px] px-2 text-[11px] tabular-nums transition-colors ${
+                    isCurrent
+                      ? 'bg-[#5E6AD2]/12 font-medium text-[#4752B8] ring-1 ring-inset ring-[#5E6AD2]/30 dark:bg-[#717CE6]/20 dark:text-[#C0C6FF] dark:ring-[#717CE6]/35'
+                      : 'bg-white text-neutral-600 ring-1 ring-inset ring-black/[0.07] hover:bg-neutral-50 hover:text-neutral-950 dark:bg-white/[0.04] dark:text-[#9A9CA5] dark:ring-white/[0.08] dark:hover:bg-white/[0.09] dark:hover:text-white'
+                  }`}
+                >
+                  <span className="font-mono text-[10px] opacity-65">#{index + 1}</span>
+                  <span className={self ? 'font-medium text-[#4752B8] dark:text-[#A9B1FA]' : ''}>
+                    {getShortSenderLabel(msg.fromName, msg.fromAddr, self)}
+                  </span>
+                  {hasAtt && (
+                    <svg
+                      aria-hidden="true"
+                      className="h-3 w-3 shrink-0 opacity-75"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M13.5 7.5 7.75 13.25a3.5 3.5 0 0 1-4.95-4.95l6.1-6.1a2.25 2.25 0 0 1 3.18 3.18l-6.1 6.1a1 1 0 0 1-1.41-1.41L10.1 4.5" />
+                    </svg>
+                  )}
+                  <span className="text-[10.5px] opacity-65">{formatShortDate(msg.date)}</span>
+                </button>
+              );
+            })}
+          </nav>
+        )}
       </header>
 
       {detail?.extraction && (
@@ -1904,115 +2414,123 @@ function ThreadView({
           </div>
         ) : (
           <>
-            {messages.map((msg, index) => {
-              const isExpanded = expandedStates[index];
-              const fillAvailableHeight = !showInlineComposer && isExpanded && expandedCount === 1;
-              return (
-                <ConversationMessageCard
-                  key={msg.id}
-                  message={msg}
-                  isExpanded={isExpanded}
-                  canToggle={messages.length > 1}
-                  fillAvailableHeight={fillAvailableHeight}
-                  compactForReply={showInlineComposer}
-                  onToggleExpand={() =>
-                    setExpandedOverrides((prev) => ({
-                      ...prev,
-                      [msg.id]: !isExpanded,
-                    }))
+            {(() => {
+              const items: ReactNode[] = [];
+              let prevDayKey = '';
+
+              const renderMessageItem = (msg: MessageDetail, index: number) => {
+                const isExpanded = expandedStates[index];
+                const self = isSelfMessage(msg);
+                const fillAvailableHeight =
+                  !showInlineComposer && isExpanded && expandedCount === 1;
+                const dayKey = getCalendarDayKey(msg.date);
+                const showDayDivider =
+                  messages.length > 1 &&
+                  dayKey.length > 0 &&
+                  prevDayKey.length > 0 &&
+                  dayKey !== prevDayKey;
+                prevDayKey = dayKey || prevDayKey;
+
+                if (showDayDivider) {
+                  items.push(
+                    <div
+                      key={`day-${msg.id}`}
+                      className="flex shrink-0 items-center gap-3 bg-[#FAFAFB]/60 px-7 py-1.5 text-[10.5px] font-medium text-neutral-400 dark:bg-[#111216]/50 dark:text-[#6B6E78]"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="h-px flex-1 bg-black/[0.06] dark:bg-white/[0.06]"
+                      />
+                      <span className="tabular-nums">{formatDayDivider(msg.date)}</span>
+                      <span
+                        aria-hidden="true"
+                        className="h-px flex-1 bg-black/[0.06] dark:bg-white/[0.06]"
+                      />
+                    </div>,
+                  );
+                }
+
+                items.push(
+                  <ConversationMessageCard
+                    key={msg.id}
+                    message={msg}
+                    isExpanded={isExpanded}
+                    isSelf={self}
+                    canToggle={messages.length > 1}
+                    fillAvailableHeight={fillAvailableHeight}
+                    compactForReply={showInlineComposer}
+                    highlighted={highlightedMessageId === msg.id}
+                    cardRef={(el) => {
+                      if (el) {
+                        messageRefs.current.set(msg.id, el);
+                      } else {
+                        messageRefs.current.delete(msg.id);
+                      }
+                    }}
+                    onToggleExpand={() => {
+                      setFocusedMessageId(msg.id);
+                      setExpandedOverrides((prev) => ({
+                        ...prev,
+                        [msg.id]: !isExpanded,
+                      }));
+                    }}
+                  />,
+                );
+              };
+
+              if (hasMiddleBundle) {
+                const first = messages[0];
+                if (first) {
+                  renderMessageItem(first, 0);
+                }
+                items.push(
+                  <div
+                    key="middle-bundle"
+                    className="shrink-0 border-b border-black/[0.05] px-7 py-2 dark:border-white/[0.06]"
+                  >
+                    <button
+                      type="button"
+                      data-testid="thread-middle-bundle"
+                      onClick={() => setMiddleExpanded(true)}
+                      className="flex w-full items-center justify-center gap-2 rounded-[7px] border border-dashed border-black/[0.12] bg-black/[0.015] px-3 py-1.5 text-[11.5px] font-medium text-neutral-500 transition-colors hover:border-black/[0.2] hover:bg-black/[0.035] hover:text-neutral-900 dark:border-white/[0.12] dark:bg-white/[0.02] dark:text-[#8E9099] dark:hover:border-white/[0.22] dark:hover:bg-white/[0.05] dark:hover:text-[#E4E5E9]"
+                    >
+                      <svg
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5 shrink-0"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="m4 6 4 4 4-4" />
+                      </svg>
+                      <span>
+                        Show {bundledMiddleMessages.length} earlier{' '}
+                        {bundledMiddleMessages.length === 1 ? 'message' : 'messages'}
+                        {bundledDateSpan ? ` · ${bundledDateSpan}` : ''}
+                        {bundledAttachmentCount > 0
+                          ? ` · ${bundledAttachmentCount} ${bundledAttachmentCount === 1 ? 'attachment' : 'attachments'}`
+                          : ''}
+                      </span>
+                    </button>
+                  </div>,
+                );
+                for (let i = messages.length - 2; i < messages.length; i += 1) {
+                  const m = messages[i];
+                  if (m) {
+                    renderMessageItem(m, i);
                   }
-                />
-              );
-            })}
+                }
+              } else {
+                messages.forEach((msg, index) => {
+                  renderMessageItem(msg, index);
+                });
+              }
 
-            {latestMessage && !showInlineComposer && (
-              <div className="flex shrink-0 items-center gap-2 px-7 pt-2 pb-6">
-                <button
-                  type="button"
-                  onClick={() => void openReplyComposer(latestMessage.id, 'reply')}
-                  title="Reply (R)"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-[7px] bg-white px-3 text-[12.5px] font-medium text-neutral-700 shadow-[0_1px_1.5px_rgba(0,0,0,0.04)] ring-1 ring-black/[0.08] transition-all hover:bg-neutral-50 hover:text-neutral-950 dark:bg-white/[0.06] dark:text-[#D5D7DE] dark:shadow-none dark:ring-white/[0.08] dark:hover:bg-white/[0.1] dark:hover:text-white"
-                >
-                  <svg
-                    aria-hidden="true"
-                    className="h-3.5 w-3.5 text-neutral-500 dark:text-[#8E9099]"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M6.5 4.25 2.75 8l3.75 3.75" />
-                    <path d="M3 8h6.25a4 4 0 0 1 4 4v.5" />
-                  </svg>
-                  <span>Reply</span>
-                  <kbd className="rounded bg-black/[0.05] px-1 py-0.25 font-mono text-[10px] leading-none text-neutral-500 dark:bg-white/[0.08] dark:text-[#8E9099]">
-                    R
-                  </kbd>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => void openReplyComposer(latestMessage.id, 'reply-all')}
-                  title="Reply all (A)"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-[7px] bg-white px-3 text-[12.5px] font-medium text-neutral-700 shadow-[0_1px_1.5px_rgba(0,0,0,0.04)] ring-1 ring-black/[0.08] transition-all hover:bg-neutral-50 hover:text-neutral-950 dark:bg-white/[0.06] dark:text-[#D5D7DE] dark:shadow-none dark:ring-white/[0.08] dark:hover:bg-white/[0.1] dark:hover:text-white"
-                >
-                  <span>Reply all</span>
-                  <kbd className="rounded bg-black/[0.05] px-1 py-0.25 font-mono text-[10px] leading-none text-neutral-500 dark:bg-white/[0.08] dark:text-[#8E9099]">
-                    A
-                  </kbd>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => void openReplyComposer(latestMessage.id, 'forward')}
-                  title="Forward (F)"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-[7px] bg-white px-3 text-[12.5px] font-medium text-neutral-700 shadow-[0_1px_1.5px_rgba(0,0,0,0.04)] ring-1 ring-black/[0.08] transition-all hover:bg-neutral-50 hover:text-neutral-950 dark:bg-white/[0.06] dark:text-[#D5D7DE] dark:shadow-none dark:ring-white/[0.08] dark:hover:bg-white/[0.1] dark:hover:text-white"
-                >
-                  <svg
-                    aria-hidden="true"
-                    className="h-3.5 w-3.5 text-neutral-500 dark:text-[#8E9099]"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M9.5 4.25 13.25 8 9.5 11.75" />
-                    <path d="M13 8H6.75a4 4 0 0 0-4 4v.5" />
-                  </svg>
-                  <span>Forward</span>
-                  <kbd className="rounded bg-black/[0.05] px-1 py-0.25 font-mono text-[10px] leading-none text-neutral-500 dark:bg-white/[0.08] dark:text-[#8E9099]">
-                    F
-                  </kbd>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={isDraftingReply}
-                  onClick={() => void openSmartDraftReply(latestMessage.id, detail.id)}
-                  title="Draft a reply to review before sending"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-[7px] bg-[#5E6AD2]/[0.08] px-3 text-[12.5px] font-medium text-[#4752B8] ring-1 ring-[#5E6AD2]/20 transition-all hover:bg-[#5E6AD2]/[0.14] hover:text-[#3A44A0] disabled:cursor-default disabled:opacity-55 dark:bg-[#717CE6]/[0.14] dark:text-[#A9B1FA] dark:ring-[#717CE6]/28 dark:hover:bg-[#717CE6]/[0.22] dark:hover:text-white"
-                >
-                  <svg
-                    aria-hidden="true"
-                    className="h-3.5 w-3.5"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.4"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M8 2.25 9.25 6l3.75 1.25-3.75 1.25L8 12.25 6.75 8.5 3 7.25 6.75 6 8 2.25Z" />
-                    <path d="M12.5 11.25v2.25M11.375 12.375h2.25" />
-                  </svg>
-                  <span>{isDraftingReply ? 'Drafting…' : 'Draft reply'}</span>
-                </button>
-              </div>
-            )}
+              return items;
+            })()}
 
             {showInlineComposer && (
               <div className="max-w-[736px] shrink-0 px-7 pt-2 pb-6">

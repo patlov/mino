@@ -2,6 +2,7 @@ import DOMPurify, {
   type Config as DOMPurifyConfig,
   type DOMPurify as DOMPurifyInstance,
 } from 'dompurify';
+import { foldQuotedHtmlInDom } from './cleanEmailBody.js';
 
 export interface DeceptiveLinkInfo {
   text: string;
@@ -15,6 +16,7 @@ export interface SanitizedEmailResult {
   headStyles?: string[];
   isRichHtml?: boolean;
   bodyBackground?: string | null;
+  hasQuotedHtml?: boolean;
 }
 
 export interface ReaderSrcDocOptions {
@@ -26,6 +28,7 @@ export interface ReaderSrcDocOptions {
 export interface SanitizeEmailOptions {
   allowRemoteImages: boolean;
   cidMap: Record<string, string>;
+  hideQuoted?: boolean;
 }
 
 export interface PurifyLike {
@@ -605,9 +608,15 @@ function stripDangerousHtmlInString(rawHtml: string): string {
 function postProcessDomTree(
   container: HTMLElement,
   opts: SanitizeEmailOptions,
+  isRichHtml: boolean,
 ): SanitizedEmailResult {
   let blockedRemoteImages = 0;
   const deceptiveLinks: DeceptiveLinkInfo[] = [];
+
+  const { hasQuotedHtml } = foldQuotedHtmlInDom(container, {
+    hideQuoted: Boolean(opts.hideQuoted),
+    isRichHtml,
+  });
 
   // Process images and sources: CID rewrite + remote image blocking.
   const mediaElements = container.querySelectorAll('img, source');
@@ -706,6 +715,7 @@ function postProcessDomTree(
     html: container.innerHTML,
     blockedRemoteImages,
     deceptiveLinks,
+    hasQuotedHtml,
   };
 }
 
@@ -763,11 +773,18 @@ export function sanitizeWithPurify(
       RETURN_DOM: true,
     });
     if (typeof purified !== 'string' && 'querySelectorAll' in purified && 'innerHTML' in purified) {
-      return finalize(postProcessDomTree(purified as HTMLElement, opts));
+      const container = purified as HTMLElement;
+      const isRich = detectRichHtmlEmail(container.innerHTML, headExtracted.styles, bodyBackground);
+      return finalize(postProcessDomTree(container, opts, isRich));
     }
     const cleanString = typeof purified === 'string' ? purified : '';
     const parsedDoc = new DOMParser().parseFromString(cleanString, 'text/html');
-    return finalize(postProcessDomTree(parsedDoc.body, opts));
+    const isRich = detectRichHtmlEmail(
+      parsedDoc.body.innerHTML,
+      headExtracted.styles,
+      bodyBackground,
+    );
+    return finalize(postProcessDomTree(parsedDoc.body, opts, isRich));
   }
 
   // String-based path (e.g. Node tests with a custom purify shim).
