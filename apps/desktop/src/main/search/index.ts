@@ -1,3 +1,4 @@
+import { DEFAULT_FLAG_COLOR, isFlagColor } from '../../shared/flags';
 import type { BucketSource, ThreadListItem, ThreadParticipant } from '../../shared/ipc';
 import type { MailDatabase } from '../db';
 import { listStacks } from '../db/queries';
@@ -94,7 +95,7 @@ export function parseSearchQuery(raw: string): ParsedSearchQuery {
           continue;
         }
       }
-      if (op === 'in' || op === 'stack' || op === 'bucket') {
+      if (op === 'in' || op === 'stack' || op === 'bucket' || op === 'is') {
         parsed.inFilters.push(val.toLowerCase());
         continue;
       }
@@ -216,7 +217,12 @@ export function resolveInFilters(db: MailDatabase, inFilters: string[]): Resolve
       result.requireInbox = true;
       continue;
     }
-    if (normalized === 'starred' || normalized === 'star') {
+    if (
+      normalized === 'starred' ||
+      normalized === 'star' ||
+      normalized === 'flagged' ||
+      normalized === 'flag'
+    ) {
       result.requireStarred = true;
       continue;
     }
@@ -276,6 +282,7 @@ export function hydrateThreadItems(db: MailDatabase, threadIds: number[]): Threa
       t.bucket_source AS bucketSource,
       t.bucket_reasons_json AS bucketReasonsJson,
       (SELECT MAX(m.is_starred) FROM messages m WHERE m.thread_id = t.id) AS isStarred,
+      (SELECT m.flag_color FROM messages m WHERE m.thread_id = t.id AND m.is_starred = 1 ORDER BY m.date DESC, m.id DESC LIMIT 1) AS flagColor,
       (SELECT MAX(m.has_attachments) FROM messages m WHERE m.thread_id = t.id) AS hasAttachments,
       (SELECT m.id FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC, m.id DESC LIMIT 1) AS latestMessageId,
       (SELECT m.from_addr FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC, m.id DESC LIMIT 1) AS fromAddr,
@@ -298,6 +305,7 @@ export function hydrateThreadItems(db: MailDatabase, threadIds: number[]): Threa
     bucketSource: BucketSource;
     bucketReasonsJson: string;
     isStarred: number | null;
+    flagColor: string | null;
     hasAttachments: number | null;
     latestMessageId: number | null;
     fromAddr: string | null;
@@ -328,6 +336,12 @@ export function hydrateThreadItems(db: MailDatabase, threadIds: number[]): Threa
       unreadCount: row.unreadCount,
       messageCount: row.messageCount,
       isStarred: row.isStarred === 1,
+      flagColor:
+        row.isStarred === 1
+          ? isFlagColor(row.flagColor)
+            ? row.flagColor
+            : DEFAULT_FLAG_COLOR
+          : null,
       hasAttachments: row.hasAttachments === 1,
       fromAddr: row.fromAddr ?? '',
       fromName: row.fromName ?? '',

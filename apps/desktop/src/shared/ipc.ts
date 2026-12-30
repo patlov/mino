@@ -1,3 +1,7 @@
+import type { FlagColor } from './flags.js';
+
+export type { FlagColor };
+
 export const IPC_CHANNELS = {
   getHealth: 'mail:get-health',
   listStacks: 'mail:list-stacks',
@@ -21,6 +25,7 @@ export const IPC_CHANNELS = {
   testAiClassifier: 'mail:test-ai-classifier',
   archiveThreads: 'mail:archive-threads',
   starThreads: 'mail:star-threads',
+  flagMessage: 'mail:flag-message',
   markThreadsRead: 'mail:mark-threads-read',
   trashThreads: 'mail:trash-threads',
   markThreadsSpam: 'mail:mark-threads-spam',
@@ -157,6 +162,7 @@ export interface MessageListItem {
   date: number;
   isRead: boolean;
   isStarred: boolean;
+  flagColor?: FlagColor | null;
   hasAttachments: boolean;
 }
 
@@ -248,6 +254,7 @@ export interface ThreadListItem {
   unreadCount: number;
   messageCount: number;
   isStarred: boolean;
+  flagColor?: FlagColor | null;
   hasAttachments: boolean;
   fromAddr: string;
   fromName: string;
@@ -619,7 +626,16 @@ export interface MailApi {
   cancelClassifier(): Promise<{ cancelled: boolean }>;
   testAiClassifier(): Promise<TestAiClassifierResult>;
   archiveThreads(threadIds: number[]): Promise<ActionResult>;
-  starThreads(threadIds: number[], starred: boolean): Promise<ActionResult>;
+  starThreads(
+    threadIds: number[],
+    starred: boolean,
+    flagColor?: FlagColor | null,
+  ): Promise<ActionResult>;
+  flagMessage(
+    messageId: number,
+    flagged: boolean,
+    flagColor?: FlagColor | null,
+  ): Promise<ActionResult>;
   markThreadsRead(threadIds: number[], read: boolean): Promise<ActionResult>;
   trashThreads(threadIds: number[]): Promise<ActionResult>;
   markThreadsSpam(threadIds: number[]): Promise<ActionResult>;

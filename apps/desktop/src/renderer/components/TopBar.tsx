@@ -3,7 +3,7 @@ import type { MailboxFolderView } from '../../shared/ipc.js';
 import { type ActiveView, isFolderView, useMailStore } from '../store.js';
 
 const VIEWS: Array<{ id: 'starred' | 'inbox' | 'search'; label: string; shortcut: string }> = [
-  { id: 'starred', label: 'Starred', shortcut: 'G S' },
+  { id: 'starred', label: 'Flagged', shortcut: 'G F' },
   { id: 'inbox', label: 'Inbox', shortcut: 'G I' },
   { id: 'search', label: 'Search', shortcut: '/' },
 ];
@@ -123,7 +123,8 @@ function ViewIcon({ view }: { view: ActiveView }) {
         strokeLinecap="round"
         strokeLinejoin="round"
       >
-        <path d="m8 2.25 1.72 3.48 3.84.56-2.78 2.71.66 3.82L8 11.02l-3.44 1.8.66-3.82-2.78-2.71 3.84-.56L8 2.25Z" />
+        <path d="M3.5 13.75V2.75" />
+        <path d="M3.5 3.25h8.25l-1.5 2.75 1.5 2.75H3.5" />
       </svg>
     );
   }

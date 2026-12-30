@@ -284,8 +284,8 @@ export function CommandPalette() {
 
     list.push({
       id: 'star',
-      label: allStarred ? 'Unstar selected thread' : 'Star selected thread',
-      keywords: 'star unstar favorite flag',
+      label: allStarred ? 'Remove flag from selected thread' : 'Flag selected thread',
+      keywords: 'flag unflag color star unstar favorite',
       shortcut: ['S'],
       disabled: targetThreadIds.length === 0,
       run: () => starThreads(targetThreadIds, !allStarred),
@@ -440,9 +440,9 @@ export function CommandPalette() {
       },
       {
         id: 'go-starred',
-        label: 'Go to Starred',
-        keywords: 'navigate view starred favorites',
-        shortcut: ['G', 'S'],
+        label: 'Go to Flagged',
+        keywords: 'navigate view flagged flags starred favorites',
+        shortcut: ['G', 'F'],
         run: () => setActiveView('starred'),
       },
       {

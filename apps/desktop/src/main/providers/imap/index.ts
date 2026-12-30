@@ -8,6 +8,7 @@ import {
 } from 'imapflow';
 import { type AddressObject, simpleParser } from 'mailparser';
 import nodemailer from 'nodemailer';
+import { APPLE_MAIL_FLAG_BITS, getAppleMailFlagBitDelta } from '../../../shared/flags.js';
 import type { ConnectionTestResult, TlsMode } from '../../../shared/ipc.js';
 import { buildImapSearchPlan } from '../../search/index.js';
 import type {
@@ -1076,6 +1077,27 @@ export class ImapProvider implements MailProvider {
               : await client.messageFlagsRemove(uids, ['\\Flagged'], { uid: true });
             if (ok === false) {
               throw new Error(`IMAP star update failed in ${folder}`);
+            }
+            // Sync Apple Mail `$MailFlagBit0..2` color keywords when a color was specified.
+            // Wrapped in try/catch because some non-iCloud IMAP servers reject custom keywords.
+            if (op.starred && op.flagColor) {
+              const { add, remove } = getAppleMailFlagBitDelta(op.flagColor);
+              try {
+                if (remove.length > 0) {
+                  await client.messageFlagsRemove(uids, remove, { uid: true });
+                }
+                if (add.length > 0) {
+                  await client.messageFlagsAdd(uids, add, { uid: true });
+                }
+              } catch {
+                // Keep standard \Flagged even if server does not support custom keywords.
+              }
+            } else if (!op.starred && op.flagColor === null) {
+              try {
+                await client.messageFlagsRemove(uids, [...APPLE_MAIL_FLAG_BITS], { uid: true });
+              } catch {
+                // Ignore custom keyword cleanup failure on servers without custom keywords.
+              }
             }
           } finally {
             lock.release();

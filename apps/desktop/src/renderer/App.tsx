@@ -307,7 +307,7 @@ export function App() {
           state.setActiveView('inbox');
           return;
         }
-        if (!event.shiftKey && lower === 's') {
+        if (!event.shiftKey && (lower === 's' || lower === 'f')) {
           event.preventDefault();
           state.setActiveView('starred');
           return;

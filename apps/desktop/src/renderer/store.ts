@@ -11,6 +11,7 @@ import type {
   ComposeDraftInput,
   ComposeMode,
   DraftRecord,
+  FlagColor,
   HealthResponse,
   MailboxFolderView,
   MailtoPayload,
@@ -166,7 +167,17 @@ export interface MailStoreState {
   cancelPendingSend: () => void;
   flushPendingSendNow: () => Promise<void>;
   archiveThreads: (threadIds: number[]) => Promise<void>;
-  starThreads: (threadIds: number[], starred: boolean) => Promise<void>;
+  starThreads: (
+    threadIds: number[],
+    starred: boolean,
+    flagColor?: FlagColor | null,
+  ) => Promise<void>;
+  flagMessage: (
+    messageId: number,
+    threadId: number,
+    flagged: boolean,
+    flagColor?: FlagColor | null,
+  ) => Promise<void>;
   markThreadsRead: (threadIds: number[], read: boolean) => Promise<void>;
   trashThreads: (threadIds: number[]) => Promise<void>;
   markThreadsSpam: (threadIds: number[]) => Promise<void>;
@@ -1108,13 +1119,32 @@ export const useMailStore = create<MailStoreState>((set, get) => ({
     await get().refreshInbox();
   },
 
-  starThreads: async (threadIds, starred) => {
+  starThreads: async (threadIds, starred, flagColor) => {
     if (threadIds.length === 0) {
       return;
     }
-    const res = await window.mail.starThreads(threadIds, starred);
+    const res = await window.mail.starThreads(threadIds, starred, flagColor);
     get().showToast(res.label, res.actionId, res.undoable);
     await get().refreshInbox();
+    const selectedId = get().selectedThreadId;
+    if (selectedId !== null && threadIds.includes(selectedId)) {
+      const detail = await window.mail.getThreadDetail(selectedId);
+      if (detail) {
+        set((s) => ({ threadDetails: { ...s.threadDetails, [detail.id]: detail } }));
+      }
+    }
+  },
+
+  flagMessage: async (messageId, threadId, flagged, flagColor) => {
+    const res = await window.mail.flagMessage(messageId, flagged, flagColor);
+    get().showToast(res.label, res.actionId, res.undoable);
+    const [, detail] = await Promise.all([
+      get().refreshInbox(),
+      window.mail.getThreadDetail(threadId),
+    ]);
+    if (detail) {
+      set((s) => ({ threadDetails: { ...s.threadDetails, [detail.id]: detail } }));
+    }
   },
 
   markThreadsRead: async (threadIds, read) => {

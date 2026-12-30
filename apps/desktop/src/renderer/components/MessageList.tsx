@@ -1,5 +1,11 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  DEFAULT_FLAG_COLOR,
+  FLAG_COLOR_META,
+  FLAG_COLORS,
+  type FlagColor,
+} from '../../shared/flags.js';
 import type {
   ComposeMode,
   MailboxFolderView,
@@ -659,11 +665,34 @@ function ThreadRowButton({
 
               <span className="flex shrink-0 items-center gap-1.5 tabular-nums text-[11px] text-neutral-500 group-hover:hidden group-focus-within:hidden dark:text-[#8E9099]">
                 {thread.hasAttachments && <PaperclipIcon />}
-                {thread.isStarred && (
-                  <span role="img" aria-label="Starred" className="text-amber-500">
-                    ★
-                  </span>
-                )}
+                {thread.isStarred &&
+                  (() => {
+                    const color = thread.flagColor ?? DEFAULT_FLAG_COLOR;
+                    const meta = FLAG_COLOR_META[color];
+                    return (
+                      <span
+                        role="img"
+                        aria-label={`Flagged (${meta.label})`}
+                        title={`Flagged (${meta.label})`}
+                        style={{ color: meta.dotHex }}
+                        className="inline-flex items-center"
+                      >
+                        <svg
+                          aria-hidden="true"
+                          className="h-3 w-3"
+                          viewBox="0 0 16 16"
+                          fill="currentColor"
+                          stroke="currentColor"
+                          strokeWidth="1.4"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <path d="M3.5 13.75V2.75" />
+                          <path d="M3.5 3.25h8.25l-1.5 2.75 1.5 2.75H3.5" />
+                        </svg>
+                      </span>
+                    );
+                  })()}
                 <span>{formatShortDate(thread.lastDate)}</span>
               </span>
             </div>
@@ -730,15 +759,20 @@ function ThreadRowButton({
           </button>
           <button
             type="button"
-            title={thread.isStarred ? 'Unstar (S)' : 'Star (S)'}
-            aria-label={thread.isStarred ? 'Unstar conversation' : 'Star conversation'}
+            title={thread.isStarred ? 'Remove flag (S)' : 'Flag (S)'}
+            aria-label={thread.isStarred ? 'Remove flag' : 'Flag conversation'}
             onClick={(e) => {
               e.stopPropagation();
               onQuickStar(thread.id, !thread.isStarred);
             }}
+            style={
+              thread.isStarred
+                ? { color: FLAG_COLOR_META[thread.flagColor ?? DEFAULT_FLAG_COLOR].dotHex }
+                : undefined
+            }
             className={`flex h-6 w-6 items-center justify-center rounded-[4px] transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08] ${
               thread.isStarred
-                ? 'text-amber-500'
+                ? ''
                 : 'text-neutral-500 hover:text-neutral-900 dark:text-[#9A9CA5] dark:hover:text-white'
             }`}
           >
@@ -748,11 +782,12 @@ function ThreadRowButton({
               viewBox="0 0 16 16"
               fill={thread.isStarred ? 'currentColor' : 'none'}
               stroke="currentColor"
-              strokeWidth="1.4"
+              strokeWidth="1.45"
               strokeLinecap="round"
               strokeLinejoin="round"
             >
-              <path d="m8 2.25 1.75 3.55 3.9.57-2.82 2.75.67 3.88L8 11.15 4.5 13l.67-3.88-2.82-2.75 3.9-.57L8 2.25Z" />
+              <path d="M3.5 13.75V2.75" />
+              <path d="M3.5 3.25h8.25l-1.5 2.75 1.5 2.75H3.5" />
             </svg>
           </button>
         </div>
@@ -818,6 +853,7 @@ export function MessageList({ width = 390 }: MessageListProps) {
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const [showBatchMoveMenu, setShowBatchMoveMenu] = useState(false);
   const [confirmingEmptyView, setConfirmingEmptyView] = useState<'trash' | 'spam' | null>(null);
+  const [flagColorFilter, setFlagColorFilter] = useState<FlagColor | 'all'>('all');
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -828,7 +864,27 @@ export function MessageList({ width = 390 }: MessageListProps) {
     if (confirmingEmptyView !== null && confirmingEmptyView !== activeView) {
       setConfirmingEmptyView(null);
     }
-  }, [activeView, confirmingEmptyView]);
+    if (activeView !== 'starred' && flagColorFilter !== 'all') {
+      setFlagColorFilter('all');
+    }
+  }, [activeView, confirmingEmptyView, flagColorFilter]);
+
+  const flagColorCounts = useMemo(() => {
+    const counts: Partial<Record<FlagColor, number>> = {};
+    for (const thread of starredThreads) {
+      const color = thread.flagColor ?? DEFAULT_FLAG_COLOR;
+      counts[color] = (counts[color] ?? 0) + 1;
+    }
+    return counts;
+  }, [starredThreads]);
+
+  const filteredStarredThreads = useMemo(
+    () =>
+      flagColorFilter === 'all'
+        ? starredThreads
+        : starredThreads.filter((t) => (t.flagColor ?? DEFAULT_FLAG_COLOR) === flagColorFilter),
+    [starredThreads, flagColorFilter],
+  );
 
   const displayRows = useMemo<DisplayRow[]>(
     () =>
@@ -838,7 +894,7 @@ export function MessageList({ width = 390 }: MessageListProps) {
         searchResults,
         personalThreads,
         stackGroups,
-        starredThreads,
+        starredThreads: filteredStarredThreads,
         folderThreads,
         expandedStackKey,
         stacksMeta,
@@ -849,7 +905,7 @@ export function MessageList({ width = 390 }: MessageListProps) {
       searchResults,
       personalThreads,
       stackGroups,
-      starredThreads,
+      filteredStarredThreads,
       folderThreads,
       expandedStackKey,
       stacksMeta,
@@ -1336,6 +1392,67 @@ export function MessageList({ width = 390 }: MessageListProps) {
         </div>
       )}
 
+      {activeView === 'starred' && (
+        <div
+          data-testid="flagged-filter-bar"
+          className="flex shrink-0 flex-col gap-1.5 border-b border-black/[0.065] px-3 py-2 dark:border-white/[0.07]"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-semibold tracking-[-0.01em] text-neutral-900 dark:text-[#EDEDEF]">
+              Flagged
+            </span>
+            <span className="tabular-nums text-[11px] text-neutral-400 dark:text-[#6B6E78]">
+              {filteredStarredThreads.length}
+            </span>
+          </div>
+          {starredThreads.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                data-testid="flagged-filter-all"
+                onClick={() => setFlagColorFilter('all')}
+                className={`inline-flex h-5 items-center rounded-[5px] px-1.5 text-[10.5px] font-medium transition-colors ${
+                  flagColorFilter === 'all'
+                    ? 'bg-black/[0.08] text-neutral-900 dark:bg-white/[0.12] dark:text-white'
+                    : 'text-neutral-500 hover:bg-black/[0.045] hover:text-neutral-800 dark:text-[#8E9099] dark:hover:bg-white/[0.06] dark:hover:text-[#E4E5E9]'
+                }`}
+              >
+                All
+              </button>
+              {FLAG_COLORS.filter(
+                (c) => (flagColorCounts[c] ?? 0) > 0 || flagColorFilter === c,
+              ).map((color) => {
+                const meta = FLAG_COLOR_META[color];
+                const count = flagColorCounts[color] ?? 0;
+                const active = flagColorFilter === color;
+                return (
+                  <button
+                    key={color}
+                    type="button"
+                    data-testid={`flagged-filter-${color}`}
+                    onClick={() => setFlagColorFilter(active ? 'all' : color)}
+                    title={`Filter ${meta.label} flags`}
+                    className={`inline-flex h-5 items-center gap-1 rounded-[5px] px-1.5 text-[10.5px] font-medium tabular-nums transition-colors ${
+                      active
+                        ? 'bg-black/[0.08] text-neutral-900 dark:bg-white/[0.12] dark:text-white'
+                        : 'text-neutral-500 hover:bg-black/[0.045] hover:text-neutral-800 dark:text-[#8E9099] dark:hover:bg-white/[0.06] dark:hover:text-[#E4E5E9]'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="h-2 w-2 rounded-full"
+                      style={{ backgroundColor: meta.dotHex }}
+                    />
+                    <span>{meta.label}</span>
+                    <span className="opacity-65">{count}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {activeView === 'search' && (
         <div className="shrink-0 border-b border-black/[0.065] px-2.5 py-2.5 dark:border-white/[0.07]">
           <div className="relative flex items-center">
@@ -1437,7 +1554,9 @@ export function MessageList({ width = 390 }: MessageListProps) {
         <div className="flex flex-1 flex-col items-center justify-center px-8 text-center">
           <p className="text-[14px] font-medium text-neutral-800 dark:text-neutral-200">
             {activeView === 'starred'
-              ? 'No starred conversations'
+              ? flagColorFilter === 'all'
+                ? 'No flagged conversations'
+                : `No ${FLAG_COLOR_META[flagColorFilter].label.toLowerCase()} flagged conversations`
               : activeView === 'sent'
                 ? 'No sent conversations'
                 : activeView === 'archive'
@@ -1850,10 +1969,10 @@ export function MessageList({ width = 390 }: MessageListProps) {
           role="menu"
           aria-label="Thread actions"
           style={{
-            left: Math.max(8, Math.min(contextMenu.x, window.innerWidth - 228)),
-            top: Math.max(8, Math.min(contextMenu.y, Math.max(8, window.innerHeight - 490))),
+            left: Math.max(8, Math.min(contextMenu.x, window.innerWidth - 256)),
+            top: Math.max(8, Math.min(contextMenu.y, Math.max(8, window.innerHeight - 560))),
           }}
-          className="fixed z-50 max-h-[calc(100vh-16px)] w-52 overflow-y-auto rounded-[9px] bg-white p-1 text-[12.5px] shadow-[0_12px_36px_rgba(0,0,0,0.18)] ring-1 ring-black/[0.08] dark:bg-[#1E2026] dark:shadow-[0_16px_44px_rgba(0,0,0,0.65)] dark:ring-white/[0.12]"
+          className="fixed z-50 max-h-[calc(100vh-16px)] w-60 overflow-y-auto rounded-[9px] bg-white p-1 text-[12.5px] shadow-[0_12px_36px_rgba(0,0,0,0.18)] ring-1 ring-black/[0.08] dark:bg-[#1E2026] dark:shadow-[0_16px_44px_rgba(0,0,0,0.65)] dark:ring-white/[0.12]"
         >
           {contextCount === 1 && (
             <>
@@ -1908,18 +2027,53 @@ export function MessageList({ width = 390 }: MessageListProps) {
             </span>
             <kbd className="font-mono text-[10.5px] text-neutral-400">U</kbd>
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setContextMenu(null);
-              void starThreads(contextTargetIds, !contextAllStarred);
-            }}
-            className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left text-neutral-800 transition-colors hover:bg-black/[0.05] dark:text-[#E4E5E9] dark:hover:bg-white/[0.08]"
+          <div
+            data-testid="context-flag-picker"
+            className="flex items-center justify-between gap-1.5 rounded-[5px] px-2.5 py-1.5"
           >
-            <span>{contextAllStarred ? 'Remove star' : 'Star'}</span>
-            <kbd className="font-mono text-[10.5px] text-neutral-400">S</kbd>
-          </button>
+            <span className="shrink-0 text-neutral-700 dark:text-[#C5C7D0]">Flag</span>
+            <div className="flex shrink-0 items-center gap-0.5">
+              {FLAG_COLORS.map((color) => {
+                const meta = FLAG_COLOR_META[color];
+                return (
+                  <button
+                    key={color}
+                    type="button"
+                    role="menuitem"
+                    data-testid={`context-flag-${color}`}
+                    aria-label={`Flag ${meta.label}`}
+                    title={`Flag ${meta.label}`}
+                    onClick={() => {
+                      setContextMenu(null);
+                      void starThreads(contextTargetIds, true, color);
+                    }}
+                    className="flex h-5 w-5 items-center justify-center rounded-full transition-transform hover:scale-115 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5E6AD2]"
+                  >
+                    <span
+                      className="h-3 w-3 rounded-full ring-1 ring-black/10 dark:ring-white/15"
+                      style={{ backgroundColor: meta.dotHex }}
+                    />
+                  </button>
+                );
+              })}
+              {contextAllStarred && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="context-flag-clear"
+                  aria-label="Remove flag"
+                  title="Remove flag (S)"
+                  onClick={() => {
+                    setContextMenu(null);
+                    void starThreads(contextTargetIds, false, null);
+                  }}
+                  className="ml-0.5 flex h-5 w-5 items-center justify-center rounded-[4px] text-neutral-400 transition-colors hover:bg-black/[0.06] hover:text-neutral-800 dark:text-[#7E818B] dark:hover:bg-white/[0.1] dark:hover:text-white"
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          </div>
           {activeView === 'spam' ? (
             <button
               type="button"

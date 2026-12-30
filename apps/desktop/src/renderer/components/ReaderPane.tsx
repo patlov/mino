@@ -1,4 +1,18 @@
-import { type MutableRefObject, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type CSSProperties,
+  type MutableRefObject,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  DEFAULT_FLAG_COLOR,
+  FLAG_COLOR_META,
+  FLAG_COLORS,
+  type FlagColor,
+} from '../../shared/flags.js';
 import type {
   BucketSource,
   CalendarInviteInfo,
@@ -520,6 +534,8 @@ function ConversationMessageCard({
 }: MessageCardProps) {
   const [viewMode, setViewMode] = useState<'html' | 'text'>('html');
   const [showQuoted, setShowQuoted] = useState(false);
+  const [showFlagPicker, setShowFlagPicker] = useState(false);
+  const flagPickerRef = useRef<HTMLDivElement>(null);
   const [allowRemoteImagesOnce, setAllowRemoteImagesOnce] = useState(false);
   const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
   const [unsubscribing, setUnsubscribing] = useState(false);
@@ -529,6 +545,28 @@ function ConversationMessageCard({
   const allowImageSender = useMailStore((s) => s.allowImageSender);
   const unsubscribeMessage = useMailStore((s) => s.unsubscribeMessage);
   const respondCalendarInvite = useMailStore((s) => s.respondCalendarInvite);
+  const flagMessage = useMailStore((s) => s.flagMessage);
+
+  useEffect(() => {
+    if (!showFlagPicker) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (flagPickerRef.current && !flagPickerRef.current.contains(event.target as Node)) {
+        setShowFlagPicker(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setShowFlagPicker(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [showFlagPicker]);
   const isJunkView = activeView === 'spam';
   const showUnsubscribeBanner =
     Boolean(message.unsubscribe) && activeView !== 'spam' && activeView !== 'trash';
@@ -647,6 +685,34 @@ function ConversationMessageCard({
           </span>
         </div>
         <span className="flex shrink-0 items-center gap-2 tabular-nums text-[11px] text-neutral-500 dark:text-[#8E9099]">
+          {message.isStarred &&
+            (() => {
+              const msgColor = message.flagColor ?? DEFAULT_FLAG_COLOR;
+              const meta = FLAG_COLOR_META[msgColor];
+              return (
+                <span
+                  role="img"
+                  aria-label={`Flagged (${meta.label})`}
+                  title={`Flagged (${meta.label})`}
+                  style={{ color: meta.dotHex }}
+                  className="inline-flex items-center"
+                >
+                  <svg
+                    aria-hidden="true"
+                    className="h-3 w-3"
+                    viewBox="0 0 16 16"
+                    fill="currentColor"
+                    stroke="currentColor"
+                    strokeWidth="1.45"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M3.5 13.75V2.75" />
+                    <path d="M3.5 3.25h8.25l-1.5 2.75 1.5 2.75H3.5" />
+                  </svg>
+                </span>
+              );
+            })()}
           {(collapsedAttachmentLabel || message.hasAttachments) && (
             <span className="inline-flex max-w-[160px] items-center gap-1 rounded-[4px] bg-black/[0.045] px-1.5 py-0.5 text-[10.5px] font-medium text-neutral-600 dark:bg-white/[0.07] dark:text-[#A9ACB5]">
               <svg
@@ -743,6 +809,111 @@ function ConversationMessageCard({
             <time className="tabular-nums text-[11.5px] text-neutral-400 dark:text-[#6B6E78]">
               {formatFullDate(message.date)}
             </time>
+
+            <div ref={flagPickerRef} className="relative">
+              <button
+                type="button"
+                data-testid={`message-flag-btn-${message.id}`}
+                onClick={() => setShowFlagPicker((prev) => !prev)}
+                aria-label={
+                  message.isStarred
+                    ? `Message flagged (${FLAG_COLOR_META[message.flagColor ?? DEFAULT_FLAG_COLOR].label})`
+                    : 'Flag this message'
+                }
+                aria-expanded={showFlagPicker}
+                aria-haspopup="menu"
+                title={
+                  message.isStarred
+                    ? `Flagged (${FLAG_COLOR_META[message.flagColor ?? DEFAULT_FLAG_COLOR].label}) — change or clear`
+                    : 'Flag this message'
+                }
+                style={
+                  message.isStarred
+                    ? {
+                        color: FLAG_COLOR_META[message.flagColor ?? DEFAULT_FLAG_COLOR].dotHex,
+                        backgroundColor:
+                          FLAG_COLOR_META[message.flagColor ?? DEFAULT_FLAG_COLOR].tintBg,
+                      }
+                    : undefined
+                }
+                className={`inline-flex h-6 w-6 items-center justify-center rounded-[5px] transition-colors ${
+                  message.isStarred
+                    ? 'hover:brightness-110'
+                    : 'text-neutral-400 hover:bg-black/[0.05] hover:text-neutral-700 dark:text-[#6B6E78] dark:hover:bg-white/[0.07] dark:hover:text-[#EDEDEF]'
+                }`}
+              >
+                <svg
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5"
+                  viewBox="0 0 16 16"
+                  fill={message.isStarred ? 'currentColor' : 'none'}
+                  stroke="currentColor"
+                  strokeWidth="1.45"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M3.5 13.75V2.75" />
+                  <path d="M3.5 3.25h8.25l-1.5 2.75 1.5 2.75H3.5" />
+                </svg>
+              </button>
+
+              {showFlagPicker && (
+                <div
+                  role="menu"
+                  aria-label="Flag message color"
+                  data-testid={`message-flag-picker-${message.id}`}
+                  className="animate-modal-in absolute top-7 right-0 z-30 flex items-center gap-1 rounded-[8px] bg-white p-1.5 shadow-[0_10px_30px_rgba(0,0,0,0.14)] ring-1 ring-black/[0.08] dark:bg-[#1C1D21] dark:shadow-[0_14px_38px_rgba(0,0,0,0.6)] dark:ring-white/[0.1]"
+                >
+                  {FLAG_COLORS.map((color) => {
+                    const meta = FLAG_COLOR_META[color];
+                    const isSelected =
+                      message.isStarred && (message.flagColor ?? DEFAULT_FLAG_COLOR) === color;
+                    return (
+                      <button
+                        key={color}
+                        type="button"
+                        role="menuitem"
+                        data-testid={`message-flag-color-${message.id}-${color}`}
+                        aria-label={`Flag message ${meta.label}`}
+                        title={meta.label}
+                        onClick={() => {
+                          setShowFlagPicker(false);
+                          if (message.threadId !== null) {
+                            void flagMessage(message.id, message.threadId, true, color);
+                          }
+                        }}
+                        className={`flex h-5 w-5 items-center justify-center rounded-full transition-transform hover:scale-115 ${
+                          isSelected ? 'ring-2 ring-neutral-900/40 dark:ring-white/60' : ''
+                        }`}
+                      >
+                        <span
+                          className="h-3 w-3 rounded-full ring-1 ring-black/10 dark:ring-white/15"
+                          style={{ backgroundColor: meta.dotHex }}
+                        />
+                      </button>
+                    );
+                  })}
+                  {message.isStarred && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid={`message-flag-clear-${message.id}`}
+                      aria-label="Remove message flag"
+                      title="Remove flag"
+                      onClick={() => {
+                        setShowFlagPicker(false);
+                        if (message.threadId !== null) {
+                          void flagMessage(message.id, message.threadId, false, null);
+                        }
+                      }}
+                      className="ml-0.5 flex h-5 w-5 items-center justify-center rounded-[4px] text-[12px] text-neutral-400 transition-colors hover:bg-black/[0.06] hover:text-neutral-800 dark:text-[#7E818B] dark:hover:bg-white/[0.1] dark:hover:text-white"
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
 
             {hasHtml && hasText && (
               <fieldset
@@ -1327,6 +1498,7 @@ interface ReaderActionButtonProps {
   disabled?: boolean;
   active?: boolean;
   tone?: 'default' | 'accent' | 'amber' | 'danger';
+  buttonStyle?: CSSProperties;
   tooltipAlign?: 'left' | 'center' | 'right';
   hideTooltip?: boolean;
   ariaPressed?: boolean;
@@ -1343,6 +1515,7 @@ function ReaderActionButton({
   disabled = false,
   active = false,
   tone = 'default',
+  buttonStyle,
   tooltipAlign = 'center',
   hideTooltip = false,
   ariaPressed,
@@ -1352,7 +1525,9 @@ function ReaderActionButton({
   children,
 }: ReaderActionButtonProps) {
   let toneClasses: string;
-  if (active) {
+  if (buttonStyle) {
+    toneClasses = 'hover:brightness-110';
+  } else if (active) {
     switch (tone) {
       case 'amber':
         toneClasses =
@@ -1404,6 +1579,7 @@ function ReaderActionButton({
         aria-pressed={ariaPressed}
         aria-expanded={ariaExpanded}
         aria-haspopup={ariaHaspopup}
+        style={buttonStyle}
         className={`inline-flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors disabled:cursor-default disabled:opacity-40 ${toneClasses}`}
       >
         {children}
@@ -1446,7 +1622,7 @@ function ThreadView({
   lastHandledMoveNonceRef,
   onMoveSender,
 }: ThreadViewProps) {
-  const [openPopover, setOpenPopover] = useState<'why' | 'move' | 'snooze' | null>(null);
+  const [openPopover, setOpenPopover] = useState<'why' | 'move' | 'snooze' | 'flag' | null>(null);
   const [moveScope, setMoveScope] = useState<'address' | 'domain'>('address');
   const [isMoving, setIsMoving] = useState(false);
   const [customSnoozeValue, setCustomSnoozeValue] = useState('');
@@ -1517,7 +1693,13 @@ function ThreadView({
   const bucketTitle = getBucketTitle(bucket, stacksMeta);
 
   const messages = detail?.messages ?? [];
-  const isStarred = summary ? summary.isStarred : messages.some((m) => m.isStarred);
+  const isStarred =
+    messages.length > 0 ? messages.some((m) => m.isStarred) : Boolean(summary?.isStarred);
+  const activeFlagColor: FlagColor | null = isStarred
+    ? ([...messages].reverse().find((m) => m.isStarred)?.flagColor ??
+      summary?.flagColor ??
+      DEFAULT_FLAG_COLOR)
+    : null;
   const isUnread = summary ? summary.unreadCount > 0 : messages.some((m) => !m.isRead);
 
   const accounts = useMailStore((s) => s.accounts);
@@ -1936,13 +2118,25 @@ function ThreadView({
             ) : null}
 
             <ReaderActionButton
-              testId="reader-star"
-              label={isStarred ? 'Remove star' : 'Star'}
+              testId="reader-flag"
+              label={
+                activeFlagColor ? `Flagged (${FLAG_COLOR_META[activeFlagColor].label})` : 'Flag'
+              }
               shortcut="S"
-              tone={isStarred ? 'amber' : 'default'}
-              active={isStarred}
+              active={isStarred || openPopover === 'flag'}
+              hideTooltip={openPopover === 'flag'}
+              buttonStyle={
+                activeFlagColor
+                  ? {
+                      color: FLAG_COLOR_META[activeFlagColor].dotHex,
+                      backgroundColor: FLAG_COLOR_META[activeFlagColor].tintBg,
+                    }
+                  : undefined
+              }
               ariaPressed={isStarred}
-              onClick={() => void starThreads([threadId], !isStarred)}
+              ariaExpanded={openPopover === 'flag'}
+              ariaHaspopup="dialog"
+              onClick={() => setOpenPopover((prev) => (prev === 'flag' ? null : 'flag'))}
             >
               <svg
                 aria-hidden="true"
@@ -1950,11 +2144,12 @@ function ThreadView({
                 viewBox="0 0 16 16"
                 fill={isStarred ? 'currentColor' : 'none'}
                 stroke="currentColor"
-                strokeWidth="1.4"
+                strokeWidth="1.45"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               >
-                <path d="m8 2.2 1.76 3.56 3.94.57-2.85 2.78.67 3.92L8 11.18l-3.52 1.85.67-3.92L2.3 6.33l3.94-.57L8 2.2Z" />
+                <path d="M3.5 13.75V2.75" />
+                <path d="M3.5 3.25h8.25l-1.5 2.75 1.5 2.75H3.5" />
               </svg>
             </ReaderActionButton>
 
@@ -2104,6 +2299,71 @@ function ThreadView({
                 <path d="M6.25 8.75h3.5M8.25 7.25 9.75 8.75l-1.5 1.5" />
               </svg>
             </ReaderActionButton>
+
+            {openPopover === 'flag' && (
+              <div
+                role="dialog"
+                aria-label="Flag conversation"
+                data-testid="flag-color-popover"
+                className="animate-modal-in absolute top-9 right-0 z-30 w-52 rounded-[10px] bg-white p-2 text-left shadow-[0_12px_36px_rgba(0,0,0,0.14)] ring-1 ring-black/[0.08] dark:bg-[#1C1D21] dark:shadow-[0_16px_44px_rgba(0,0,0,0.6)] dark:ring-white/[0.1]"
+              >
+                <div className="px-2 pt-0.5 pb-1.5 text-[11.5px] font-semibold text-neutral-900 dark:text-neutral-100">
+                  Flag conversation
+                </div>
+                <div className="space-y-0.5">
+                  {FLAG_COLORS.map((color) => {
+                    const meta = FLAG_COLOR_META[color];
+                    const isCurrent = activeFlagColor === color;
+                    return (
+                      <button
+                        key={color}
+                        type="button"
+                        data-testid={`reader-flag-color-${color}`}
+                        onClick={() => {
+                          setOpenPopover(null);
+                          void starThreads([threadId], true, color);
+                        }}
+                        className={`flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left text-[12.5px] transition-colors ${
+                          isCurrent
+                            ? 'bg-black/[0.06] font-medium text-neutral-950 dark:bg-white/[0.1] dark:text-white'
+                            : 'text-neutral-800 hover:bg-black/[0.045] dark:text-neutral-200 dark:hover:bg-white/[0.07]'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2">
+                          <span
+                            aria-hidden="true"
+                            className="h-2.5 w-2.5 rounded-full ring-1 ring-black/10 dark:ring-white/15"
+                            style={{ backgroundColor: meta.dotHex }}
+                          />
+                          <span>{meta.label}</span>
+                        </span>
+                        {isCurrent && (
+                          <span className="text-[11px] text-neutral-400 dark:text-[#8E9099]">
+                            ✓
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+                {isStarred && (
+                  <div className="mt-1.5 border-t border-black/[0.06] pt-1.5 dark:border-white/[0.07]">
+                    <button
+                      type="button"
+                      data-testid="reader-flag-clear"
+                      onClick={() => {
+                        setOpenPopover(null);
+                        void starThreads([threadId], false, null);
+                      }}
+                      className="flex w-full items-center justify-between rounded-[6px] px-2 py-1.5 text-left text-[12px] font-medium text-neutral-500 transition-colors hover:bg-black/[0.045] hover:text-neutral-900 dark:text-[#8E9099] dark:hover:bg-white/[0.07] dark:hover:text-white"
+                    >
+                      <span>Remove flag</span>
+                      <kbd className="font-mono text-[10px] opacity-75">S</kbd>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             {openPopover === 'snooze' && (
               <div
@@ -2368,6 +2628,27 @@ function ThreadView({
                   <span className={self ? 'font-medium text-[#4752B8] dark:text-[#A9B1FA]' : ''}>
                     {getShortSenderLabel(msg.fromName, msg.fromAddr, self)}
                   </span>
+                  {msg.isStarred && (
+                    <span
+                      aria-hidden="true"
+                      style={{ color: FLAG_COLOR_META[msg.flagColor ?? DEFAULT_FLAG_COLOR].dotHex }}
+                      className="inline-flex items-center"
+                    >
+                      <svg
+                        aria-hidden="true"
+                        className="h-2.5 w-2.5"
+                        viewBox="0 0 16 16"
+                        fill="currentColor"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M3.5 13.75V2.75" />
+                        <path d="M3.5 3.25h8.25l-1.5 2.75 1.5 2.75H3.5" />
+                      </svg>
+                    </span>
+                  )}
                   {hasAtt && (
                     <svg
                       aria-hidden="true"

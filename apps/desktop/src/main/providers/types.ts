@@ -1,3 +1,5 @@
+import type { FlagColor } from '../../shared/flags.js';
+
 export type FolderRole = 'inbox' | 'sent' | 'drafts' | 'archive' | 'trash' | 'spam' | 'other';
 
 export interface EmailAddress {
@@ -80,7 +82,7 @@ export type Change =
 export type OutboxOp =
   | { type: 'archive'; remoteIds: string[] }
   | { type: 'unarchive'; remoteIds: string[] }
-  | { type: 'star'; remoteIds: string[]; starred: boolean }
+  | { type: 'star'; remoteIds: string[]; starred: boolean; flagColor?: FlagColor | null }
   | { type: 'read'; remoteIds: string[]; read: boolean }
   | { type: 'trash'; remoteIds: string[] }
   | { type: 'untrash'; remoteIds: string[]; restoreInbox?: boolean }

@@ -1,4 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import {
+  DEFAULT_FLAG_COLOR,
+  FLAG_COLOR_META,
+  type FlagColor,
+  isFlagColor,
+} from '../../shared/flags.js';
 import type { ActionResult, EmptyFolderResult } from '../../shared/ipc.js';
 import type { MailDatabase } from '../db/index.js';
 import {
@@ -8,6 +14,7 @@ import {
   emptyFolderLocal,
   enqueueOutboxOp,
   ensureAccountFolderId,
+  getMessageSnapshotById,
   getMessagesForThreads,
   listPendingOutboxOps,
   listStackInboxThreadIds,
@@ -248,23 +255,81 @@ export class OutboxActionService {
     );
   }
 
-  starThreads(threadIds: number[], starred: boolean): ActionResult {
-    const snapshots = getMessagesForThreads(this.db, threadIds).filter(
-      (m) => (m.isStarred === 1) !== starred,
-    );
+  starThreads(threadIds: number[], starred: boolean, flagColor?: FlagColor | null): ActionResult {
+    const resolvedColor: FlagColor | null = starred
+      ? isFlagColor(flagColor)
+        ? flagColor
+        : DEFAULT_FLAG_COLOR
+      : null;
+
+    const snapshots = getMessagesForThreads(this.db, threadIds).filter((m) => {
+      if ((m.isStarred === 1) !== starred) return true;
+      if (starred) {
+        const currentColor = isFlagColor(m.flagColor) ? m.flagColor : DEFAULT_FLAG_COLOR;
+        return currentColor !== resolvedColor;
+      }
+      return false;
+    });
     const affectedThreads = new Set(snapshots.map((m) => m.threadId)).size;
-    const verb = starred ? 'Starred' : 'Removed star from';
+    const colorLabel =
+      resolvedColor && flagColor ? ` (${FLAG_COLOR_META[resolvedColor].label})` : '';
+    const verb = starred ? `Flagged` : 'Removed flag from';
     const label =
-      affectedThreads <= 1 ? `${verb} conversation` : `${verb} ${affectedThreads} conversations`;
+      affectedThreads <= 1
+        ? `${verb} conversation${colorLabel}`
+        : `${verb} ${affectedThreads} conversations${colorLabel}`;
 
     return this.executeAction(
       label,
       snapshots,
       (txSnapshots) => {
-        const stmt = this.db.prepare('UPDATE messages SET is_starred = ? WHERE id = ?');
-        for (const m of txSnapshots) stmt.run(starred ? 1 : 0, m.id);
+        const stmt = this.db.prepare(
+          'UPDATE messages SET is_starred = ?, flag_color = ? WHERE id = ?',
+        );
+        for (const m of txSnapshots) stmt.run(starred ? 1 : 0, resolvedColor, m.id);
       },
-      (remoteIds) => ({ type: 'star', remoteIds, starred }),
+      (remoteIds) => ({
+        type: 'star',
+        remoteIds,
+        starred,
+        flagColor: starred ? resolvedColor : null,
+      }),
+    );
+  }
+
+  flagMessage(messageId: number, flagged: boolean, flagColor?: FlagColor | null): ActionResult {
+    const snap = getMessageSnapshotById(this.db, messageId);
+    const resolvedColor: FlagColor | null = flagged
+      ? isFlagColor(flagColor)
+        ? flagColor
+        : DEFAULT_FLAG_COLOR
+      : null;
+
+    const shouldUpdate =
+      snap !== null &&
+      ((snap.isStarred === 1) !== flagged ||
+        (flagged &&
+          (isFlagColor(snap.flagColor) ? snap.flagColor : DEFAULT_FLAG_COLOR) !== resolvedColor));
+    const snapshots = shouldUpdate && snap ? [snap] : [];
+    const colorLabel =
+      resolvedColor && flagColor ? ` (${FLAG_COLOR_META[resolvedColor].label})` : '';
+    const label = flagged ? `Flagged message${colorLabel}` : 'Removed flag from message';
+
+    return this.executeAction(
+      label,
+      snapshots,
+      (txSnapshots) => {
+        const stmt = this.db.prepare(
+          'UPDATE messages SET is_starred = ?, flag_color = ? WHERE id = ?',
+        );
+        for (const m of txSnapshots) stmt.run(flagged ? 1 : 0, resolvedColor, m.id);
+      },
+      (remoteIds) => ({
+        type: 'star',
+        remoteIds,
+        starred: flagged,
+        flagColor: flagged ? resolvedColor : null,
+      }),
     );
   }
 
@@ -412,10 +477,10 @@ export class OutboxActionService {
         }
       }
       const restore = this.db.prepare(
-        'UPDATE messages SET in_inbox = ?, is_read = ?, is_starred = ? WHERE id = ?',
+        'UPDATE messages SET in_inbox = ?, is_read = ?, is_starred = ?, flag_color = ? WHERE id = ?',
       );
       for (const snap of entry.snapshots) {
-        restore.run(snap.inInbox, snap.isRead, snap.isStarred, snap.id);
+        restore.run(snap.inInbox, snap.isRead, snap.isStarred, snap.flagColor ?? null, snap.id);
         setMessageFolder(this.db, snap.id, snap.folderId);
         touchedThreads.add(snap.threadId);
         touchedAccounts.add(snap.accountId);

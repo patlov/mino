@@ -9,6 +9,7 @@ import {
   type ComposeAttachmentInput,
   type ComposeDraftInput,
   type ConnectionTestResult,
+  type FlagColor,
   type ImapAccountInput,
   type InstallUpdateResult,
   IPC_CHANNELS,
@@ -383,10 +384,21 @@ export function registerIpcHandlers(ipc: Pick<IpcMain, 'handle'>, deps: IpcDepen
     return deps.outbox.archiveThreads(threadIds);
   });
 
-  ipc.handle(IPC_CHANNELS.starThreads, (_event, threadIds: number[], starred: boolean) => {
-    if (!deps.outbox) throw new Error('Outbox service unavailable');
-    return deps.outbox.starThreads(threadIds, starred);
-  });
+  ipc.handle(
+    IPC_CHANNELS.starThreads,
+    (_event, threadIds: number[], starred: boolean, flagColor?: FlagColor | null) => {
+      if (!deps.outbox) throw new Error('Outbox service unavailable');
+      return deps.outbox.starThreads(threadIds, starred, flagColor);
+    },
+  );
+
+  ipc.handle(
+    IPC_CHANNELS.flagMessage,
+    (_event, messageId: number, flagged: boolean, flagColor?: FlagColor | null) => {
+      if (!deps.outbox) throw new Error('Outbox service unavailable');
+      return deps.outbox.flagMessage(messageId, flagged, flagColor);
+    },
+  );
 
   ipc.handle(IPC_CHANNELS.markThreadsRead, (_event, threadIds: number[], read: boolean) => {
     if (!deps.outbox) throw new Error('Outbox service unavailable');

@@ -1,3 +1,10 @@
+import {
+  DEFAULT_FLAG_COLOR,
+  extractFlagColorFromImapFlags,
+  type FlagColor,
+  hasAppleMailFlagColorBits,
+  isFlagColor,
+} from '../../shared/flags.js';
 import type {
   AccountSummary,
   AttachmentInfo,
@@ -295,12 +302,12 @@ export function upsertMessagesBatch(
       account_id, remote_id, thread_id, rfc_message_id, in_reply_to, references_json,
       from_addr, from_name, to_json, to_text, cc_json, subject, snippet,
       date, size, flags_json, has_attachments, headers_json,
-      is_read, is_starred, in_inbox, is_draft, is_sent
+      is_read, is_starred, flag_color, in_inbox, is_draft, is_sent
     ) VALUES (
       @account_id, @remote_id, @thread_id, @rfc_message_id, @in_reply_to, @references_json,
       @from_addr, @from_name, @to_json, @to_text, @cc_json, @subject, @snippet,
       @date, @size, @flags_json, @has_attachments, @headers_json,
-      @is_read, @is_starred, @in_inbox, @is_draft, @is_sent
+      @is_read, @is_starred, @flag_color, @in_inbox, @is_draft, @is_sent
     )
     ON CONFLICT (account_id, remote_id) DO UPDATE SET
       thread_id = COALESCE(excluded.thread_id, messages.thread_id),
@@ -308,6 +315,11 @@ export function upsertMessagesBatch(
       headers_json = excluded.headers_json,
       is_read = excluded.is_read,
       is_starred = excluded.is_starred,
+      flag_color = CASE
+        WHEN excluded.is_starred = 0 THEN NULL
+        WHEN @has_remote_flag_color = 1 THEN excluded.flag_color
+        ELSE COALESCE(messages.flag_color, excluded.flag_color, 'red')
+      END,
       in_inbox = excluded.in_inbox,
       is_draft = excluded.is_draft,
       is_sent = excluded.is_sent,
@@ -367,6 +379,8 @@ export function upsertMessagesBatch(
         headers_json: JSON.stringify(msg.headers),
         is_read: msg.isRead ? 1 : 0,
         is_starred: msg.isStarred ? 1 : 0,
+        flag_color: extractFlagColorFromImapFlags(msg.flags, msg.isStarred),
+        has_remote_flag_color: hasAppleMailFlagColorBits(msg.flags) ? 1 : 0,
         in_inbox: msg.inInbox ? 1 : 0,
         is_draft: msg.isDraft ? 1 : 0,
         is_sent: msg.isSent ? 1 : 0,
@@ -510,11 +524,30 @@ export function updateMessageFlagsByRemoteId(
   isStarred: boolean,
   flags: string[],
 ): void {
+  const remoteColor = extractFlagColorFromImapFlags(flags, isStarred);
+  const hasColorBits = hasAppleMailFlagColorBits(flags);
   db.prepare(`
     UPDATE messages
-    SET is_read = ?, is_starred = ?, flags_json = ?
+    SET is_read = ?,
+        is_starred = ?,
+        flag_color = CASE
+          WHEN ? = 0 THEN NULL
+          WHEN ? = 1 THEN ?
+          ELSE COALESCE(flag_color, ?, 'red')
+        END,
+        flags_json = ?
     WHERE account_id = ? AND remote_id = ?
-  `).run(isRead ? 1 : 0, isStarred ? 1 : 0, JSON.stringify(flags), accountId, remoteId);
+  `).run(
+    isRead ? 1 : 0,
+    isStarred ? 1 : 0,
+    isStarred ? 1 : 0,
+    hasColorBits ? 1 : 0,
+    remoteColor,
+    remoteColor ?? DEFAULT_FLAG_COLOR,
+    JSON.stringify(flags),
+    accountId,
+    remoteId,
+  );
 }
 
 export function listInboxMessages(
@@ -576,6 +609,7 @@ export interface RawMessageRow {
   body_html: string | null;
   is_read: number;
   is_starred: number;
+  flag_color?: string | null;
   has_attachments: number;
   headers_json?: string;
   rfc_message_id?: string | null;
@@ -783,6 +817,12 @@ export function toMessageDetail(
     date: row.date,
     isRead: row.is_read === 1,
     isStarred: row.is_starred === 1,
+    flagColor:
+      row.is_starred === 1
+        ? isFlagColor(row.flag_color)
+          ? row.flag_color
+          : DEFAULT_FLAG_COLOR
+        : null,
     hasAttachments: row.has_attachments === 1,
     bodyText: row.body_text,
     bodyHtml: row.body_html,
@@ -1194,6 +1234,7 @@ export function listInboxThreads(db: MailDatabase, accountId?: string | null): S
       t.bucket_reasons_json AS bucketReasonsJson,
       t.snoozed_until AS snoozedUntil,
       (SELECT MAX(m.is_starred) FROM messages m WHERE m.thread_id = t.id) AS isStarred,
+      (SELECT m.flag_color FROM messages m WHERE m.thread_id = t.id AND m.is_starred = 1 ORDER BY m.date DESC, m.id DESC LIMIT 1) AS flagColor,
       (SELECT MAX(m.has_attachments) FROM messages m WHERE m.thread_id = t.id) AS hasAttachments,
       (SELECT m.id FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC, m.id DESC LIMIT 1) AS latestMessageId,
       (SELECT m.from_addr FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC, m.id DESC LIMIT 1) AS fromAddr,
@@ -1221,6 +1262,7 @@ export function listInboxThreads(db: MailDatabase, accountId?: string | null): S
     bucketReasonsJson: string;
     snoozedUntil: number | null;
     isStarred: number | null;
+    flagColor: string | null;
     hasAttachments: number | null;
     latestMessageId: number | null;
     fromAddr: string | null;
@@ -1261,6 +1303,12 @@ export function listInboxThreads(db: MailDatabase, accountId?: string | null): S
       unreadCount: row.unreadCount,
       messageCount: row.messageCount,
       isStarred: row.isStarred === 1,
+      flagColor:
+        row.isStarred === 1
+          ? isFlagColor(row.flagColor)
+            ? row.flagColor
+            : DEFAULT_FLAG_COLOR
+          : null,
       hasAttachments: row.hasAttachments === 1,
       fromAddr: row.fromAddr ?? '',
       fromName: row.fromName ?? '',
@@ -1376,6 +1424,7 @@ interface ThreadListDbRow {
   bucketReasonsJson: string;
   snoozedUntil: number | null;
   isStarred: number | null;
+  flagColor: string | null;
   hasAttachments: number | null;
   latestMessageId: number | null;
   fromAddr: string | null;
@@ -1404,6 +1453,7 @@ function queryThreadListItems(
       t.bucket_reasons_json AS bucketReasonsJson,
       t.snoozed_until AS snoozedUntil,
       (SELECT MAX(m.is_starred) FROM messages m WHERE m.thread_id = t.id) AS isStarred,
+      (SELECT m.flag_color FROM messages m WHERE m.thread_id = t.id AND m.is_starred = 1 ORDER BY m.date DESC, m.id DESC LIMIT 1) AS flagColor,
       (SELECT MAX(m.has_attachments) FROM messages m WHERE m.thread_id = t.id) AS hasAttachments,
       (SELECT m.id FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC, m.id DESC LIMIT 1) AS latestMessageId,
       (SELECT m.from_addr FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC, m.id DESC LIMIT 1) AS fromAddr,
@@ -1446,6 +1496,12 @@ function queryThreadListItems(
       unreadCount: row.unreadCount,
       messageCount: row.messageCount,
       isStarred: row.isStarred === 1,
+      flagColor:
+        row.isStarred === 1
+          ? isFlagColor(row.flagColor)
+            ? row.flagColor
+            : DEFAULT_FLAG_COLOR
+          : null,
       hasAttachments: row.hasAttachments === 1,
       fromAddr: row.fromAddr ?? '',
       fromName: row.fromName ?? '',
@@ -1817,6 +1873,7 @@ export interface ActionMessageSnapshot {
   inInbox: number;
   isRead: number;
   isStarred: number;
+  flagColor: FlagColor | null;
   folderId: number | null;
   folderRole: string | null;
 }
@@ -1833,12 +1890,32 @@ export function getMessagesForThreads(
     .prepare(
       `SELECT m.id, m.account_id AS accountId, m.thread_id AS threadId, m.remote_id AS remoteId,
               m.in_inbox AS inInbox, m.is_read AS isRead, m.is_starred AS isStarred,
+              m.flag_color AS flagColor,
               (SELECT mf.folder_id FROM message_folders mf WHERE mf.message_id = m.id ORDER BY mf.folder_id ASC LIMIT 1) AS folderId,
               (SELECT f.role FROM message_folders mf JOIN folders f ON f.id = mf.folder_id WHERE mf.message_id = m.id ORDER BY mf.folder_id ASC LIMIT 1) AS folderRole
        FROM messages m
        WHERE m.thread_id IN (${placeholders})`,
     )
     .all(...threadIds) as ActionMessageSnapshot[];
+}
+
+export function getMessageSnapshotById(
+  db: MailDatabase,
+  messageId: number,
+): ActionMessageSnapshot | null {
+  return (
+    (db
+      .prepare(
+        `SELECT m.id, m.account_id AS accountId, m.thread_id AS threadId, m.remote_id AS remoteId,
+                m.in_inbox AS inInbox, m.is_read AS isRead, m.is_starred AS isStarred,
+                m.flag_color AS flagColor,
+                (SELECT mf.folder_id FROM message_folders mf WHERE mf.message_id = m.id ORDER BY mf.folder_id ASC LIMIT 1) AS folderId,
+                (SELECT f.role FROM message_folders mf JOIN folders f ON f.id = mf.folder_id WHERE mf.message_id = m.id ORDER BY mf.folder_id ASC LIMIT 1) AS folderRole
+         FROM messages m
+         WHERE m.id = ?`,
+      )
+      .get(messageId) as ActionMessageSnapshot | undefined) ?? null
+  );
 }
 
 export function recomputeThreadsUnreadCounts(db: MailDatabase, threadIds: Iterable<number>): void {

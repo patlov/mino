@@ -295,4 +295,84 @@ describe('OutboxActionService (offline queue, retries, reconnect replay, and und
       db.close();
     }
   });
+
+  it('supports colored thread flags, per-message flagging, and undo color restoration', async () => {
+    const db = openDatabase(':memory:');
+    try {
+      insertAccount(db, {
+        id: 'acc-1',
+        kind: 'imap',
+        email: 'me@example.com',
+        displayName: 'Me',
+        imapHost: '127.0.0.1',
+        imapPort: 1143,
+        smtpHost: '127.0.0.1',
+        smtpPort: 1025,
+        tlsMode: 'proton-bridge',
+      });
+      upsertMessagesBatch(db, 'acc-1', [
+        makeRaw(1, { rfcMessageId: '<c1@example.com>', subject: 'Contract thread' }),
+        makeRaw(2, {
+          rfcMessageId: '<c2@example.com>',
+          inReplyTo: '<c1@example.com>',
+          references: ['<c1@example.com>'],
+          subject: 'Re: Contract thread',
+        }),
+      ]);
+      rebuildImapThreads(db, 'acc-1');
+
+      const thread = listInboxThreads(db, 'acc-1').personal[0];
+      if (!thread) throw new Error('Expected seeded thread');
+      const msgs = getMessagesForThreads(db, [thread.id]);
+      expect(msgs).toHaveLength(2);
+
+      const appliedOps: OutboxOp[] = [];
+      const provider: MailProvider = {
+        connect: async () => {},
+        disconnect: async () => {},
+        listFolders: async () => [],
+        initialSync: async () => ({}),
+        incrementalSync: async (s) => ({ changes: [], state: s }),
+        watch: () => () => {},
+        fetchBody: async () => ({ bodyText: '', bodyHtml: null, attachments: [], cidMap: {} }),
+        fetchAttachment: async () => Buffer.alloc(0),
+        apply: async (op) => {
+          appliedOps.push(op);
+          return undefined;
+        },
+        send: async () => ({ remoteId: 's1' }),
+        saveDraft: async () => ({ remoteId: 'd1' }),
+      };
+      const service = new OutboxActionService(db, () => provider, { retryBaseMs: 60_000 });
+
+      // Flag only the second message as Orange
+      const msgFlagRes = service.flagMessage(msgs[1].id, true, 'orange');
+      expect(msgFlagRes.affectedThreads).toBe(1);
+      expect(msgFlagRes.label).toContain('Orange');
+      const afterMsgFlag = getMessagesForThreads(db, [thread.id]);
+      expect(afterMsgFlag.find((m) => m.id === msgs[0].id)?.isStarred).toBe(0);
+      expect(afterMsgFlag.find((m) => m.id === msgs[1].id)?.isStarred).toBe(1);
+      expect(afterMsgFlag.find((m) => m.id === msgs[1].id)?.flagColor).toBe('orange');
+
+      // Thread appears in Flagged view with Orange color
+      const flagged = listStarredThreads(db, 'acc-1');
+      expect(flagged).toHaveLength(1);
+      expect(flagged[0]?.flagColor).toBe('orange');
+
+      // Switch entire thread flag to Blue and undo back to Orange (only msg 2 flagged)
+      const threadBlue = service.starThreads([thread.id], true, 'blue');
+      expect(listStarredThreads(db, 'acc-1')[0]?.flagColor).toBe('blue');
+      const undoRes = service.undo(threadBlue.actionId);
+      expect(undoRes.ok).toBe(true);
+      const afterUndo = getMessagesForThreads(db, [thread.id]);
+      expect(afterUndo.find((m) => m.id === msgs[0].id)?.isStarred).toBe(0);
+      expect(afterUndo.find((m) => m.id === msgs[1].id)?.flagColor).toBe('orange');
+      await new Promise((r) => setTimeout(r, 20));
+      expect(appliedOps.some((op) => op.type === 'star' && op.flagColor === 'orange')).toBe(true);
+
+      service.stop();
+    } finally {
+      db.close();
+    }
+  });
 });

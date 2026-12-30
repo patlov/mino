@@ -339,4 +339,12 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_threads_snoozed_until ON threads(snoozed_until) WHERE snoozed_until IS NOT NULL;
     `,
   },
+  {
+    version: 9,
+    name: '0009_flag_colors',
+    sql: `
+      ALTER TABLE messages ADD COLUMN flag_color TEXT;
+      UPDATE messages SET flag_color = 'red' WHERE is_starred = 1 AND flag_color IS NULL;
+    `,
+  },
 ];

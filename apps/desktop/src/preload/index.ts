@@ -47,8 +47,10 @@ const mailApi: MailApi = {
   cancelClassifier: () => ipcRenderer.invoke(IPC_CHANNELS.cancelClassifier),
   testAiClassifier: () => ipcRenderer.invoke(IPC_CHANNELS.testAiClassifier),
   archiveThreads: (threadIds) => ipcRenderer.invoke(IPC_CHANNELS.archiveThreads, threadIds),
-  starThreads: (threadIds, starred) =>
-    ipcRenderer.invoke(IPC_CHANNELS.starThreads, threadIds, starred),
+  starThreads: (threadIds, starred, flagColor) =>
+    ipcRenderer.invoke(IPC_CHANNELS.starThreads, threadIds, starred, flagColor),
+  flagMessage: (messageId, flagged, flagColor) =>
+    ipcRenderer.invoke(IPC_CHANNELS.flagMessage, messageId, flagged, flagColor),
   markThreadsRead: (threadIds, read) =>
     ipcRenderer.invoke(IPC_CHANNELS.markThreadsRead, threadIds, read),
   trashThreads: (threadIds) => ipcRenderer.invoke(IPC_CHANNELS.trashThreads, threadIds),
